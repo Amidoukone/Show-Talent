@@ -827,6 +827,69 @@ await check('un joueur se masque lui-meme', 'allow', () =>
     updatedAt: serverTimestamp(),
   }));
 
+/* ---------------- Videos deposees par un club ---------------- */
+
+// Le club controle le dossier sportif, jamais la personne. Appliquee aux
+// videos, cette ligne veut dire que le joueur montre garde le dernier mot sur
+// ce qui le montre, meme quand c'est son club qui a depose.
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'videos', 'club_video'), {
+    uid: RECRUITER,
+    playerUid: PLAYER,
+    uploadedByClubUid: RECRUITER,
+    status: 'under_review',
+    playerConsentRequired: true,
+    playerConsentAt: null,
+    updatedAt: new Date(),
+  });
+});
+
+await check('le joueur montre lit une video deposee sur lui', 'allow', () =>
+  getDoc(doc(player, 'videos', 'club_video')));
+
+// Sans cela le club ne pourrait pas verifier que sa propre video est bien
+// partie, ni suivre son passage en moderation.
+await check('le club deposant relit sa video avant publication', 'allow', () =>
+  getDoc(doc(recruiter, 'videos', 'club_video')));
+
+await check('un tiers ne lit pas une video non publiee', 'deny', () =>
+  getDoc(doc(outsider, 'videos', 'club_video')));
+
+// Le point qui tient la ligne : laisser la suppression au seul auteur du
+// depot donnerait au club le dernier mot sur une sequence montrant quelqu'un
+// d'autre, et l'interesse n'aurait aucun recours.
+await check('le joueur montre retire une video de lui', 'allow', () =>
+  deleteDoc(doc(player, 'videos', 'club_video')));
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'videos', 'club_video_2'), {
+    uid: RECRUITER,
+    playerUid: PLAYER,
+    uploadedByClubUid: RECRUITER,
+    status: 'under_review',
+    updatedAt: new Date(),
+  });
+});
+
+// Le club garde la sienne : une erreur de saisie ou un mauvais fichier se
+// retire par celui qui l'a depose.
+await check('le club retire la video qu il a deposee', 'allow', () =>
+  deleteDoc(doc(recruiter, 'videos', 'club_video_2')));
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'videos', 'club_video_3'), {
+    uid: RECRUITER,
+    playerUid: PLAYER,
+    uploadedByClubUid: RECRUITER,
+    status: 'under_review',
+    updatedAt: new Date(),
+  });
+});
+
+await check('un tiers ne retire pas une video de club', 'deny', () =>
+  deleteDoc(doc(outsider, 'videos', 'club_video_3')));
+
 /* ---------------- Rattachements club-joueur ---------------- */
 
 // Zone de quarantaine : ce qu'un club declare vit la et nulle part ailleurs

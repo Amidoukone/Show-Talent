@@ -825,6 +825,29 @@ export const adminSetVideoStatus = onCall(
         );
       }
 
+      // Une video deposee par un club ne vaut pas consentement du joueur.
+      //
+      // C'est ecrit noir sur blanc au point 7 du document strategique, et
+      // c'est le seul endroit ou la regle peut tenir : la moderation est la
+      // derniere porte avant la publication. Sans ce controle, un club
+      // pourrait publier la video d'un joueur qui ne l'a jamais vue, et
+      // l'interesse la decouvrirait sur sa propre fiche.
+      //
+      // Le controle ne s'applique qu'aux depots de club : une video que le
+      // joueur a deposee lui-meme porte son consentement par construction, et
+      // lui demander de consentir a son propre geste serait absurde.
+      if (
+        status === "approved" &&
+        videoData.playerConsentRequired === true &&
+        videoData.playerConsentAt == null
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Le joueur concerne n'a pas encore accepte la publication de " +
+            "cette video.",
+        );
+      }
+
       const ownerUid = getString(videoData, "uid");
 
       const nextStatus = status === "approved" ?

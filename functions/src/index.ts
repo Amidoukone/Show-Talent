@@ -1206,6 +1206,9 @@ export {
   confirmClubLink,
   contestClubLink,
   endClubLink,
+  // Une video deposee par un club ne vaut pas consentement du joueur : il
+  // repond ici, et adminSetVideoStatus refuse de publier sans sa reponse.
+  respondToClubVideo,
 } from "./club_links";
 export {notifyContactIntakeCreated} from "./contact_intake_notifications";
 export {syncVideoAudience} from "./profile_access_sync";

@@ -34,6 +34,36 @@ import {db} from "./firebase";
 import {resolveCallableAuth} from "./callable_auth";
 import {normalizeRole} from "./admin_account_support";
 
+/** Collection des rattachements club-joueur. */
+export const CLUB_LINKS_COLLECTION = "player_club_links";
+
+/**
+ * Etats d'un rattachement.
+ *
+ * Ici et non dans club_links.ts, qui est le module des callables : ces
+ * constantes sont lues par upload_session.ts, et l'y faire importer
+ * club_links creerait un cycle, ce module important lui-meme
+ * managed_accounts. Un module feuille ne dependant de rien, tout le monde
+ * peut y lire sans rien entrainer.
+ */
+export const LINK_STATUS = {
+  /** Le club a declare le joueur, le joueur n'a pas encore repondu. */
+  declared: "declared",
+  /** Le joueur a confirme : l'affiliation est active. */
+  confirmed: "confirmed",
+  /** Le joueur conteste : l'etat public est gele, l'administration tranche. */
+  contested: "contested",
+  /** Le rattachement est termine et conserve en historique. */
+  ended: "ended",
+} as const;
+
+/** Etats dans lesquels un rattachement est encore en cours. */
+export const OPEN_LINK_STATUSES: readonly string[] = [
+  LINK_STATUS.declared,
+  LINK_STATUS.confirmed,
+  LINK_STATUS.contested,
+];
+
 /** Le seul role qui peut recevoir le droit d'enroler. */
 export const ENROLLER_ROLE = "club";
 

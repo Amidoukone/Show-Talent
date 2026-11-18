@@ -10,6 +10,12 @@ import {db, fieldValue, storage} from "./firebase";
 import {UPLOAD_CALLABLE_OPTIONS, logAppCheckState} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {resolveThumbnailDownloadUrl} from "./storage_download_url";
+import {
+  CLUB_LINKS_COLLECTION,
+  ENROLLER_ROLE,
+  LINK_STATUS,
+  readClubEnrollmentRight,
+} from "./club_enrollment";
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png"] as const;
 type AllowedImageType = (typeof ALLOWED_IMAGE_TYPES)[number];
 const VIDEO_UPLOADS_ENABLED = process.env.VIDEO_UPLOADS_ENABLED !== "false";
@@ -38,6 +44,25 @@ const MAX_VIDEO_UPLOAD_DURATION_SECONDS = parsePositiveIntEnv(
   180,
 );
 const VIDEO_UPLOAD_ROLE = "joueur";
+
+/**
+ * Plafond journalier propre au compte club qui depose.
+ *
+ * Le quota principal compte les videos du joueur concerne, ce qui est le
+ * bon denominateur : un club de quarante joueurs ne doit pas partager dix
+ * depots par jour entre eux. Mais ce choix retire au passage la borne que
+ * le quota par compte posait sur le cout : optimizeMp4Video encode chaque
+ * video avec deux vCPU, et quarante joueurs a dix videos font quatre cents
+ * encodages par jour.
+ *
+ * Ce plafond-ci est donc une borne de cout, pas une regle de produit. Il
+ * est volontairement large : il ne doit jamais gener un club qui filme son
+ * week-end, seulement arreter un script.
+ */
+const MAX_CLUB_VIDEO_UPLOADS_PER_DAY = parsePositiveIntEnv(
+  process.env.MAX_CLUB_VIDEO_UPLOADS_PER_DAY,
+  40,
+);
 
 /* -------------------------------------------------------------------------- */
 /* TYPES                                                                       */
@@ -259,9 +284,76 @@ function isPublicPlayerVideo(data: VideoDoc): boolean {
     data.isPublic === true;
 }
 
+/** Qui depose, et sur qui. */
+type UploadSubject = {
+  /** Compte dont la fiche portera la video. */
+  subjectUid: string;
+  /** uid du club deposant, null quand le joueur depose lui-meme. */
+  clubUid: string | null;
+};
+
+/**
+ * Determine sur qui porte le depot, et refuse ce qui ne tient pas.
+ *
+ * Deux chemins seulement. Un joueur depose sur lui-meme, ce qui est le cas
+ * majoritaire et reste inchange. Ou un club habilite depose sur un joueur
+ * dont le rattachement est **confirme** : declare ne suffit pas, le joueur
+ * ne s etant pas encore prononce sur son rattachement, et publier une video
+ * de lui avant qu il ait accepte d etre dans ce club prendrait les choses
+ * exactement a l envers.
+ *
+ * @param {string} callerUid Compte qui appelle.
+ * @param {unknown} data Charge utile du callable.
+ * @return {Promise<UploadSubject>} Sujet du depot.
+ */
+async function resolveUploadSubject(
+  callerUid: string,
+  data: unknown,
+): Promise<UploadSubject> {
+  const raw = (data as Record<string, unknown> | undefined)?.["playerUid"];
+  const playerUid = typeof raw === "string" ? raw.trim() : "";
+  if (!playerUid || playerUid === callerUid) {
+    return {subjectUid: callerUid, clubUid: null};
+  }
+
+  const clubSnap = await db.collection("users").doc(callerUid).get();
+  const clubData = clubSnap.data() ?? {};
+  if (clubData["role"] !== ENROLLER_ROLE) {
+    throw new HttpsError(
+      "permission-denied",
+      "Seul un compte club peut deposer une video sur un autre joueur.",
+    );
+  }
+
+  if (!readClubEnrollmentRight(clubData).active) {
+    throw new HttpsError(
+      "permission-denied",
+      "Votre club n est pas habilite, ou son habilitation a expire.",
+    );
+  }
+
+  const link = await db
+    .collection(CLUB_LINKS_COLLECTION)
+    .where("clubUid", "==", callerUid)
+    .where("playerUid", "==", playerUid)
+    .where("status", "==", LINK_STATUS.confirmed)
+    .limit(1)
+    .get();
+
+  if (link.empty) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Ce joueur n a pas confirme son rattachement a votre club.",
+    );
+  }
+
+  return {subjectUid: playerUid, clubUid: callerUid};
+}
+
 async function assertUploadCallerEligible(
   uid: string,
   authToken: Record<string, unknown> | undefined,
+  subjectUid: string,
 ): Promise<void> {
   if (!VIDEO_UPLOADS_ENABLED) {
     throw new HttpsError(
@@ -279,7 +371,11 @@ async function assertUploadCallerEligible(
   }
 
   const userData = (userSnap.data() ?? {}) as CallerProfile;
-  if (userData.role !== VIDEO_UPLOAD_ROLE) {
+  const byClub = subjectUid !== uid;
+  // Le role exige depend du chemin : un joueur depose sur lui-meme, un
+  // club sur un de ses joueurs confirmes. resolveUploadSubject a deja
+  // verifie l habilitation et le rattachement dans le second cas.
+  if (!byClub && userData.role !== VIDEO_UPLOAD_ROLE) {
     throw new HttpsError(
       "permission-denied",
       "Upload réservé aux comptes joueur.",
@@ -293,11 +389,20 @@ async function assertUploadCallerEligible(
     );
   }
 
+  // Les controles de protection portent sur le **sujet** de la video, pas
+  // sur le compte qui depose. Les lire sur le deposant donnerait la
+  // protection du club a une video de mineur, c est-a-dire aucune, et
+  // c est precisement le piege que ce lot ferme.
+  const subjectData = byClub ?
+    ((await db.collection("users").doc(subjectUid).get()).data() ??
+      {}) as CallerProfile :
+    userData;
+
   if (
-    userData.isMinorProfile === true &&
-    (userData.minorProfileApproved !== true ||
-      userData.minorMediaPurgePending === true ||
-      userData.minorMediaConsentApproved !== true)
+    subjectData.isMinorProfile === true &&
+    (subjectData.minorProfileApproved !== true ||
+      subjectData.minorMediaPurgePending === true ||
+      subjectData.minorMediaConsentApproved !== true)
   ) {
     throw new HttpsError(
       "failed-precondition",
@@ -331,12 +436,29 @@ async function assertUploadCallerEligible(
 // concurrentUploads/publicVideos checks, exceeding the configured caps.
 async function assertUploadRateLimits(
   transaction: FirebaseFirestore.Transaction,
-  uid: string,
+  subjectUid: string,
+  clubUid: string | null,
   currentSessionId: string,
 ): Promise<void> {
-  const snapshot = await transaction.get(
-    db.collection("videos").where("uid", "==", uid),
-  );
+  // Les quotas comptent les videos **du sujet**, pas celles du compte
+  // deposant. Compter sur le deposant partagerait dix depots par jour
+  // entre tous les joueurs d un club, ce qui l etrangle, et laisserait
+  // un joueur depasser son propre plafond des lors que son club depose
+  // pour lui.
+  //
+  // Deux requetes et une deduplication : une video du sujet peut avoir ete
+  // deposee par lui (`uid`) ou par son club (`playerUid`).
+  const [authored, featured] = await Promise.all([
+    transaction.get(db.collection("videos").where("uid", "==", subjectUid)),
+    transaction.get(
+      db.collection("videos").where("playerUid", "==", subjectUid),
+    ),
+  ]);
+  const byId = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+  for (const doc of [...authored.docs, ...featured.docs]) {
+    byId.set(doc.id, doc);
+  }
+  const snapshot = {docs: [...byId.values()]};
   const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
 
   let recentUploads = 0;
@@ -386,6 +508,30 @@ async function assertUploadRateLimits(
       "resource-exhausted",
       `Vous avez deja ${MAX_PENDING_VIDEO_REVIEWS} videos en revue admin.`,
     );
+  }
+
+  // Borne de cout, et non regle de produit : l encodage se paie par video,
+  // et le quota par sujet ne le borne plus des lors qu un club depose pour
+  // quarante joueurs. Large par construction, pour ne jamais gener un club
+  // qui filme son week-end.
+  if (clubUid) {
+    const clubRecent = await transaction.get(
+      db.collection("videos").where("uid", "==", clubUid),
+    );
+    let clubUploadsToday = 0;
+    for (const doc of clubRecent.docs) {
+      if (doc.id === currentSessionId) continue;
+      const data = (doc.data() ?? {}) as VideoDoc;
+      if (timestampToMillis(data.createdAt) >= cutoffMs) {
+        clubUploadsToday += 1;
+      }
+    }
+    if (clubUploadsToday >= MAX_CLUB_VIDEO_UPLOADS_PER_DAY) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "Limite quotidienne de depots atteinte pour ce club.",
+      );
+    }
   }
 
   if (publicVideos >= MAX_PUBLIC_PLAYER_VIDEOS) {
@@ -595,12 +741,15 @@ export const createUploadSession = onCall(
   async (request): Promise<Record<string, unknown>> => {
     const {uid, token} = await resolveCallableAuth(request);
     logAppCheckState("createUploadSession", request, uid);
+    const data = (request.data as Record<string, unknown>) ?? {};
+    // Le sujet se resout avant l eligibilite : les controles de protection
+    // portent sur lui, pas sur le compte qui depose.
+    const {subjectUid, clubUid} = await resolveUploadSubject(uid, data);
     await assertUploadCallerEligible(
       uid,
       token ?? undefined,
+      subjectUid,
     );
-
-    const data = (request.data as Record<string, unknown>) ?? {};
     const providedSessionId =
       typeof data.sessionId === "string" ? data.sessionId.trim() : "";
 
@@ -658,13 +807,34 @@ export const createUploadSession = onCall(
     }
 
     await db.runTransaction(async (transaction) => {
-      await assertUploadRateLimits(transaction, uid, sessionId);
+      await assertUploadRateLimits(
+        transaction,
+        subjectUid,
+        clubUid,
+        sessionId,
+      );
 
       transaction.set(
         videoRef,
         {
           id: sessionId,
           uid,
+          // Le joueur concerne, ecrit seulement quand un club depose. Absent
+          // du cas majoritaire ou le joueur depose sur lui-meme, pour que la
+          // forme du document ne change pas sous les lecteurs existants.
+          //
+          // C est ce champ qui decide de l audience de la video
+          // (videoSubjectUid dans profile_access_sync.ts) et de la fiche sur
+          // laquelle elle apparait.
+          ...(clubUid ? {
+            playerUid: subjectUid,
+            uploadedByClubUid: clubUid,
+            // Une video deposee par un club ne vaut pas consentement du
+            // joueur. Elle attend le sien avant toute publication, et
+            // adminSetVideoStatus refuse de la publier sans.
+            playerConsentRequired: true,
+            playerConsentAt: null,
+          } : {}),
           storagePath,
           thumbnailPath,
           status: lifecycle.status,
@@ -725,6 +895,7 @@ export const requestThumbnailUploadUrl = onCall(
     await assertUploadCallerEligible(
       uid,
       token ?? undefined,
+      uid,
     );
 
     const data = (request.data as Record<string, unknown>) ?? {};
@@ -804,6 +975,7 @@ export const finalizeUpload = onCall(
     await assertUploadCallerEligible(
       uid,
       token ?? undefined,
+      uid,
     );
 
     const data = (request.data as Record<string, unknown>) ?? {};

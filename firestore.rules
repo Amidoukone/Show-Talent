@@ -734,8 +734,23 @@ service cloud.firestore {
         canReadExistingVideo();
     }
 
+    // Le compte dont la protection decide de l'audience d'une video.
+    //
+    // Le joueur concerne, et non l'auteur du depot. Les deux coincidaient tant
+    // qu'un joueur etait seul a pouvoir deposer ; des lors qu'un club depose
+    // une video *sur* un de ses joueurs, partir de l'auteur donne la
+    // protection du club a une video de mineur, c'est-a-dire aucune.
+    //
+    // Miroir de videoSubjectUid() dans functions/src/profile_access_sync.ts.
+    // `get` avec defaut plutot qu'un `in` : lire un champ absent est une
+    // erreur d'evaluation en regles Firestore, donc un refus, et la quasi
+    // totalite des videos existantes ne portent pas ce champ.
+    function videoSubjectUid() {
+      return resource.data.get("playerUid", resource.data.uid);
+    }
+
     function canReadExistingVideo() {
-      let ownerUid = resource.data.uid;
+      let ownerUid = videoSubjectUid();
       let ownerExists = hasUserDoc(ownerUid);
       let owner = ownerExists ? userDoc(ownerUid).data : {};
       let ownerCanShareMedia = owner.get("isMinorProfile", null) == false ||
@@ -745,8 +760,13 @@ service cloud.firestore {
           owner.get("minorMediaPurgePending", false) != true &&
           owner.get("minorMediaConsentApproved", false) == true &&
           isVerifiedRecruiter());
+      // Le club deposant relit ce qu'il a soumis, meme avant publication :
+      // sans cela il ne pourrait pas verifier que sa propre video est bien
+      // partie, ni suivre son passage en moderation.
       return isAdminOperator() ||
         (signedInAndActive() && ownerUid == request.auth.uid) ||
+        (signedInAndActive() &&
+          resource.data.get("uploadedByClubUid", "") == request.auth.uid) ||
         (resource.data.status == "ready" && ownerCanShareMedia);
     }
 
@@ -882,8 +902,19 @@ service cloud.firestore {
       allow update: if canToggleVideoLike();
       allow update: if canIncrementVideoShareCount();
       allow update: if canReportVideo();
+      // Le joueur concerne peut retirer une video de lui, meme publiee par
+      // son club.
+      //
+      // C'est la ligne de ce lot appliquee au concret : le club controle le
+      // dossier sportif, jamais la personne. Laisser la suppression au seul
+      // auteur du depot donnerait au club le dernier mot sur une sequence qui
+      // montre quelqu'un d'autre, et l'interesse n'aurait aucun recours.
+      //
+      // Le club garde la sienne : il peut retirer ce qu'il a depose, ce qui
+      // est le cas d'une erreur de saisie ou d'un mauvais fichier.
       allow delete: if signedInAndActive() &&
-        resource.data.uid == request.auth.uid;
+        (resource.data.uid == request.auth.uid ||
+          videoSubjectUid() == request.auth.uid);
     }
 
     match /offres/{offreId} {

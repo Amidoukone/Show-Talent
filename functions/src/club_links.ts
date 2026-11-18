@@ -36,7 +36,13 @@ import {
   normalizeRole,
 } from "./admin_account_support";
 import {resolveCallableAuth} from "./callable_auth";
-import {ENROLLER_ROLE, assertEnrollerCaller} from "./club_enrollment";
+import {
+  CLUB_LINKS_COLLECTION,
+  ENROLLER_ROLE,
+  LINK_STATUS,
+  OPEN_LINK_STATUSES,
+  assertEnrollerCaller,
+} from "./club_enrollment";
 import {EMAIL_SECRETS} from "./email_delivery";
 import {provisionAccountCore} from "./managed_accounts";
 import {
@@ -50,26 +56,13 @@ import {
   toCountryCodeList,
 } from "./football_vocabulary";
 
-/** Etats d'un rattachement. */
-export const LINK_STATUS = {
-  /** Le club a declare le joueur, le joueur n'a pas encore repondu. */
-  declared: "declared",
-  /** Le joueur a confirme : l'affiliation est active. */
-  confirmed: "confirmed",
-  /** Le joueur conteste : l'etat public est gele, l'administration tranche. */
-  contested: "contested",
-  /** Le rattachement est termine et conserve en historique. */
-  ended: "ended",
-} as const;
+// Les etats et le nom de la collection vivent dans club_enrollment.ts, qui
+// est un module feuille : upload_session.ts en a besoin, et les lire depuis
+// ici l'aurait fait importer un module qui importe managed_accounts.
+export {LINK_STATUS} from "./club_enrollment";
 
-/** Etats dans lesquels un rattachement est encore en cours. */
-const OPEN_STATUSES: readonly string[] = [
-  LINK_STATUS.declared,
-  LINK_STATUS.confirmed,
-  LINK_STATUS.contested,
-];
-
-const LINKS = "player_club_links";
+const LINKS = CLUB_LINKS_COLLECTION;
+const OPEN_STATUSES = OPEN_LINK_STATUSES;
 
 /**
  * Faits sportifs qu'un club peut declarer.
@@ -807,3 +800,73 @@ export async function cascadeClubEnrollmentRevocation(
 
   return cascade;
 }
+
+/**
+ * Le joueur accepte ou refuse la publication d'une video deposee par son club.
+ *
+ * Une video soumise par un club ne vaut pas consentement du joueur. C'est
+ * ecrit au point 7 du document strategique, et c'est le seul garde-fou qui
+ * empeche un joueur de decouvrir sur sa propre fiche une sequence qu'il n'a
+ * jamais vue.
+ *
+ * `adminSetVideoStatus` refuse d'approuver une video qui attend ce
+ * consentement, donc accepter ici ne publie pas : cela debloque la moderation,
+ * qui reste la decision d'Adfoot. Deux portes, et aucune ne remplace l'autre.
+ *
+ * Refuser ne supprime pas la video, cela retire la demande et la laisse en
+ * moderation avec le refus inscrit. Supprimer donnerait au joueur un moyen
+ * d'effacer une piece d'un litige en cours, et son refus suffit a ce que rien
+ * ne soit publie.
+ */
+export const respondToClubVideo = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const {uid} = await resolveCallableAuth(request);
+    const videoId = getString(request.data, "videoId");
+    if (!videoId) {
+      throw new HttpsError("invalid-argument", "videoId est requis.");
+    }
+
+    const accepted =
+      (request.data as Record<string, unknown> | undefined)?.["accepted"] ===
+      true;
+
+    const videoRef = db.collection("videos").doc(videoId);
+    const snapshot = await videoRef.get();
+    if (!snapshot.exists) {
+      throw new HttpsError("not-found", "Video introuvable.");
+    }
+
+    const data = snapshot.data() ?? {};
+    if (data["playerUid"] !== uid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Seul le joueur concerne peut repondre sur cette video.",
+      );
+    }
+    if (data["playerConsentRequired"] !== true) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Cette video n'attend aucune reponse de votre part.",
+      );
+    }
+
+    await videoRef.set({
+      playerConsentAt: accepted ? fieldValue.serverTimestamp() : null,
+      playerConsentDecision: accepted ? "accepted" : "refused",
+      playerConsentDecidedAt: fieldValue.serverTimestamp(),
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+
+    logger.info("club video consent recorded", {videoId, uid, accepted});
+
+    return {
+      success: true,
+      code: accepted ? "club_video_accepted" : "club_video_refused",
+      message: accepted ?
+        "Accord enregistre. Adfoot examine la video avant publication." :
+        "Refus enregistre. Cette video ne sera pas publiee.",
+      data: {videoId, accepted},
+    };
+  },
+);
