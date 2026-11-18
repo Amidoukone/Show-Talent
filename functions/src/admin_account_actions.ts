@@ -10,6 +10,7 @@ import * as logger from "firebase-functions/logger";
 import {auth, db, fieldValue, storage} from "./firebase";
 import {cvObjectPath} from "./cv_view";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
+import {ENROLLER_ROLE, MAX_ENROLLMENT_VALIDITY_MS} from "./club_enrollment";
 import {
   LOW_CPU_CALLABLE_OPTIONS,
   assertAdminCaller,
@@ -1526,6 +1527,58 @@ function parseMembershipValidUntil(raw: unknown): Date | null {
 }
 
 /**
+ * Lit le terme d'une habilitation a enroler, qui est obligatoire.
+ *
+ * Contrairement a l'abonnement, qui accepte un droit sans terme, une
+ * habilitation sans date n'existe pas : elle adosse un accord signe, qui en a
+ * une, et un droit que personne ne revisite finit par survivre a l'accord
+ * qu'il represente.
+ *
+ * @param {unknown} raw Date ISO ou horodatage en millisecondes.
+ * @return {Date} Terme valide.
+ */
+function parseEnrollmentValidUntil(raw: unknown): Date {
+  if (raw === undefined || raw === null || raw === "") {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil est requis : une habilitation a toujours un terme.",
+    );
+  }
+
+  let parsed: Date | null = null;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    parsed = new Date(raw);
+  } else if (typeof raw === "string") {
+    const candidate = new Date(raw.trim());
+    if (!Number.isNaN(candidate.getTime())) parsed = candidate;
+  }
+
+  if (!parsed || Number.isNaN(parsed.getTime())) {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil doit etre une date ISO ou un horodatage en millisecondes.",
+    );
+  }
+
+  const now = Date.now();
+  if (parsed.getTime() <= now) {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil doit etre dans le futur. Pour retirer le droit, " +
+        "appelez avec granted: false.",
+    );
+  }
+  if (parsed.getTime() - now > MAX_ENROLLMENT_VALIDITY_MS) {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil ne peut pas depasser cinq ans.",
+    );
+  }
+
+  return parsed;
+}
+
+/**
  * Enregistre — ou retire — les droits d'accès d'un compte.
  *
  * Callable dédié plutôt qu'un champ ajouté à updateManagedAccountProfile :
@@ -1614,6 +1667,135 @@ export const setManagedAccountMembership = onCall(
         ...buildManagedAccountSummary(target),
         tier,
         validUntil: validUntil ? validUntil.toISOString() : null,
+      },
+    };
+  },
+);
+
+/* -------------------------------------------------------------------------- */
+/* HABILITATION A ENROLER DES JOUEURS                                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Accorde ou retire a un club le droit de declarer ses joueurs.
+ *
+ * Callable distinct de setManagedAccountMembership, et la distinction est le
+ * fond du sujet, pas un detail de rangement.
+ *
+ * L'enrolement ne s'achete pas. Un club qui declare quarante joueurs fait le
+ * travail de saisie a la place d'Adfoot, et facturer ce service-la serait
+ * facturer un fournisseur. L abonnement professionnel achete autre chose :
+ * publier des opportunites, chercher, recevoir des mises en relation. Un club
+ * peut donc declarer son effectif gratuitement et pour toujours, et payer le
+ * jour ou il veut recruter.
+ *
+ * Ces deux habilitations ne doivent jamais se conditionner l'une l'autre, ce
+ * qui est aussi la raison pour laquelle ce callable ne lit ni n ecrit
+ * membership.
+ *
+ * Le droit ne vient jamais du role : voir club_enrollment.ts, ou
+ * assertEnrollerCaller l'exige explicitement. Tous les clubs n'auront pas
+ * le meme accord, donc l'habilitation porte la reference de celui qui a
+ * ete signe,
+ * et elle a un terme.
+ *
+ * Comme pour labonnement, aucun montant nentre ici. Laccord est un document
+ * interne, televerse par le portail dans clubAgreements/, et
+ * l'application mobile n'en dit rien a personne.
+ */
+export const setClubEnrollmentRight = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const adminUid = await assertAdminCaller(request);
+    const uid = getTargetUid(request.data);
+
+    const granted = (request.data as Record<string, unknown> | undefined)?.
+      ["granted"] === true;
+
+    const target = await loadManagedTarget(uid);
+    assertSafeAdminMutation(target, adminUid);
+    assertManagedTarget(target);
+
+    if (target.role !== ENROLLER_ROLE) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Seul un compte club peut etre habilite a declarer des joueurs.",
+      );
+    }
+
+    if (!granted) {
+      // Efface, et non ramene a une forme expiree : un club dont
+      // l'habilitation est retiree doit etre indiscernable d'un club qui n'en
+      // a jamais eu, sinon chaque garde-fou devrait apprendre un troisieme
+      // etat dont il n'a pas besoin. Les fiches deja declarees ne sont pas
+      // touchees ici : leur sort est celui de la cascade de revocation, qui
+      // est une autre decision.
+      await target.userRef.set(
+        {
+          clubEnrollment: fieldValue.delete(),
+          clubEnrollmentUpdatedAt: fieldValue.serverTimestamp(),
+          clubEnrollmentUpdatedBy: adminUid,
+          updatedAt: fieldValue.serverTimestamp(),
+        },
+        {merge: true},
+      );
+
+      logger.info("club enrollment right cleared", {uid, adminUid});
+
+      return {
+        success: true,
+        code: "club_enrollment_cleared",
+        message: "Habilitation retiree.",
+        data: {...buildManagedAccountSummary(target), granted: false},
+      };
+    }
+
+    const agreementRef = getString(request.data, "agreementRef")
+      .trim()
+      .slice(0, 120);
+    if (!agreementRef) {
+      throw new HttpsError(
+        "invalid-argument",
+        "agreementRef est requis : l'habilitation doit pointer vers " +
+          "l'accord signe avec ce club.",
+      );
+    }
+
+    const validUntil = parseEnrollmentValidUntil(
+      (request.data as Record<string, unknown> | undefined)?.["validUntil"],
+    );
+
+    await target.userRef.set(
+      {
+        clubEnrollment: {
+          grantedAt: fieldValue.serverTimestamp(),
+          grantedBy: adminUid,
+          agreementRef,
+          validUntil: Timestamp.fromDate(validUntil),
+        },
+        clubEnrollmentUpdatedAt: fieldValue.serverTimestamp(),
+        clubEnrollmentUpdatedBy: adminUid,
+        updatedAt: fieldValue.serverTimestamp(),
+      },
+      {merge: true},
+    );
+
+    logger.info("club enrollment right granted", {
+      uid,
+      adminUid,
+      validUntil: validUntil.toISOString(),
+    });
+
+    return {
+      success: true,
+      code: "club_enrollment_granted",
+      message:
+        `Habilitation accordee jusqu'au ${validUntil.toISOString().slice(0, 10)}.`,
+      data: {
+        ...buildManagedAccountSummary(target),
+        granted: true,
+        agreementRef,
+        validUntil: validUntil.toISOString(),
       },
     };
   },

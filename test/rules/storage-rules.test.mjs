@@ -337,6 +337,30 @@ await check("un mineur avec accord média depose son passeport", 'allow', () =>
     JPEG,
   ));
 
+/* ---------------- Accords signes avec les clubs ---------------- */
+
+// Un acte signe entre deux parties, pas une piece que son proprietaire
+// depose. L'administration le televerse et le conserve ; le club en a son
+// exemplaire, et l'application mobile n'en parle a personne.
+
+await check("un operateur admin televerse un accord de club", 'allow', () =>
+  uploadBytes(ref(admin, `clubAgreements/${RECRUITER}/accord_2026.pdf`), bytes(2048), PDF));
+
+await check("un operateur admin relit un accord de club", 'allow', () =>
+  getBytes(ref(admin, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
+await check("le club concerne ne lit pas son propre accord", 'deny', () =>
+  getBytes(ref(recruiter, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
+await check("le club concerne ne televerse pas son accord", 'deny', () =>
+  uploadBytes(ref(recruiter, `clubAgreements/${RECRUITER}/accord_bis.pdf`), bytes(1024), PDF));
+
+await check("un tiers ne lit pas l accord d un club", 'deny', () =>
+  getBytes(ref(player, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
+await check("un accord n est pas lisible sans compte", 'deny', () =>
+  getBytes(ref(anonymous, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
 /* ---------------- Video objects ---------------- */
 
 // Uploads go through a signed session minted by createUploadSession, never

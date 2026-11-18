@@ -343,6 +343,24 @@ service firebase.storage {
       allow delete: if isActiveProfileOwner(uid);
     }
 
+    // Accords signes avec les clubs partenaires : administration seule, dans
+    // les deux sens.
+    //
+    // Tous les clubs n'auront pas le meme accord, donc chacun a le sien, et
+    // l'habilitation a enroler (`clubEnrollment` sur le document du club)
+    // porte la reference de celui qui a ete signe. Le document lui-meme reste
+    // interne : le club n'a pas a le relire ici, il en a un exemplaire, et
+    // l'application mobile n'en parle a personne.
+    //
+    // Pas de `isActiveProfileOwner(clubUid)` en lecture, volontairement. Ce
+    // n'est pas une piece que son proprietaire depose, comme un CV ou un
+    // passeport : c'est un acte signe entre deux parties, que seule
+    // l'administration televerse et conserve. Ouvrir la lecture au club
+    // inviterait un jour a ouvrir l'ecriture.
+    match /clubAgreements/{clubUid}/{fileName} {
+      allow read, write: if isAdminOperator();
+    }
+
     // Lecture reservee aux comptes connectes, contrairement aux avatars et aux
     // vignettes. Un evenement n'est lisible que par `signedInAndActive()` dans
     // firestore.rules ; servir son affiche au monde entier serait plus large

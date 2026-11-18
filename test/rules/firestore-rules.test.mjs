@@ -807,6 +807,37 @@ await check('un joueur se masque lui-meme', 'allow', () =>
     updatedAt: serverTimestamp(),
   }));
 
+/* ---------------- Habilitation a enroler ---------------- */
+
+// Le droit de declarer des joueurs ne vient jamais du role : un compte club
+// doit recevoir une habilitation, accordee par l'administration contre un
+// accord signe. Si ce champ etait ecrivable par son porteur, l'accord
+// deviendrait une formalite que le club pourrait se dispenser de signer.
+
+await check('un club s habilite lui-meme a enroler', 'deny', () =>
+  updateDoc(doc(recruiter, 'users', RECRUITER), {
+    clubEnrollment: {
+      agreementRef: 'ACCORD-AUTO',
+      validUntil: new Date('2030-01-01T00:00:00Z'),
+    },
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un joueur s habilite a enroler', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    clubEnrollment: {agreementRef: 'ACCORD-AUTO'},
+    updatedAt: serverTimestamp(),
+  }));
+
+// Et il ne peut pas davantage voyager en passager d'une mise a jour de profil
+// par ailleurs legitime.
+await check('glisser une habilitation dans une edition de profil', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    bio: 'Attaquant rapide',
+    clubEnrollment: {agreementRef: 'ACCORD-AUTO'},
+    updatedAt: serverTimestamp(),
+  }));
+
 /* ---------------- Droits d'acces (membership) ---------------- */
 
 // Le mecanisme de droits vaut ce que vaut cette garantie : si un joueur peut

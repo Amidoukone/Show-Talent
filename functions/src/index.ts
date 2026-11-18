@@ -1154,6 +1154,11 @@ export {
   updateManagedAccountProfile,
   withdrawManagedMinorConsent,
   setManagedAccountMembership,
+  // Habilitation a enroler des joueurs. Volontairement distincte de
+  // l'abonnement juste au-dessus : l'enrolement ne s'achete pas, un club qui
+  // declare ses joueurs faisant le travail de saisie a la place d'Adfoot.
+  // Voir club_enrollment.ts.
+  setClubEnrollmentRight,
 } from "./admin_account_actions";
 export {
   adminDeleteVideo,
