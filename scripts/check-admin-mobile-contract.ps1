@@ -238,7 +238,14 @@ $requiredCallables = @(
     # would only have failed the guardrail. The interface exists now
     # (ManagedAccountService + user_management_widget), so it is held to the
     # same standard as the rest.
-    "setManagedAccountMembership"
+    "setManagedAccountMembership",
+    # Habilitation a enroler des joueurs, distincte de l'abonnement ci-dessus :
+    # l'enrolement ne s'achete pas. Elles entrent ici maintenant, et pas a leur
+    # creation, suivant la meme regle que setManagedAccountMembership : un
+    # callable est tenu a ce standard des que le portail a une interface qui
+    # l'appelle, et l'y mettre avant n'aurait fait qu'echouer le garde-fou.
+    "setClubEnrollmentRight",
+    "revokeClubEnrollment"
 )
 
 # Content-moderation callables (video/offer/event/contact-intake). These are

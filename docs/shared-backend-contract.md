@@ -72,6 +72,8 @@ Gestion de comptes :
 - `updateManagedAccountProfile`
 - `withdrawManagedMinorConsent`
 - `setManagedAccountMembership`
+- `setClubEnrollmentRight`
+- `revokeClubEnrollment`
 
 Moderation de contenu (appelees depuis `AdminContentService` cote admin) :
 
@@ -116,6 +118,51 @@ Le portail admin l appelle depuis « Gestion des utilisateurs » (action
 Il est donc dans `$requiredCallables` de
 `scripts/check-admin-mobile-contract.ps1`, avec son entree dans
 `lib/utils/admin_callable_action_catalog.dart` cote admin.
+
+### Habilitation a enroler : `setClubEnrollmentRight` et `revokeClubEnrollment`
+
+Deux habilitations vivent sur un compte club, et elles ne se conditionnent
+jamais l une l autre.
+
+`clubEnrollment` est le droit de declarer des joueurs, et il ne s achete pas :
+un club qui enrole quarante joueurs fait le travail de saisie a la place
+d Adfoot. `membership`, decrit au-dessus, est l abonnement professionnel, qui
+achete de publier des opportunites, de chercher et de recevoir des mises en
+relation. Un club peut donc declarer son effectif gratuitement et pour
+toujours, et payer le jour ou il veut recruter.
+
+Le droit ne vient jamais du role. Un compte de role `club` sans habilitation
+n enrole personne : `assertEnrollerCaller` l exige, et `firestore.rules`
+refuse qu un club se l accorde lui-meme, y compris en passager d une edition
+de profil par ailleurs legitime.
+
+`setClubEnrollmentRight` n accorde que. Charge utile : `{uid, granted: true,
+agreementRef, validUntil}`. Les deux derniers sont obligatoires : tous les
+clubs n ont pas le meme accord, donc l habilitation pointe vers celui qui a
+ete signe, et elle a un terme, parce qu un droit que personne ne revisite
+finit par survivre a l accord qu il represente. Cinq ans maximum. Un
+`granted: false` envoye ici est refuse avec un message qui renvoie vers le
+callable de retrait.
+
+`revokeClubEnrollment` est la seule porte de retrait, parce qu il traite aussi
+ce que le club a declare pendant qu il etait habilite. Charge utile :
+`{uid, reason}`. Trois traitements : une declaration non confirmee est annulee,
+elle n a jamais commence ; une affiliation confirmee n est pas defaite, le
+joueur l ayant acceptee, mais elle est signalee pour reexamen et la fiche cesse
+d etre presentee comme adossee a un club habilite ; une contestation est
+laissee a l administration, qui l examinait deja. Le droit part avant la
+cascade, qui est paginee et idempotente.
+
+Les accords signes eux-memes vivent dans `clubAgreements/{clubUid}` sur le
+stockage, en lecture et ecriture administration seule. Ce n est pas une piece
+que son proprietaire depose, comme un CV ou un passeport : c est un acte signe
+entre deux parties.
+
+Le portail admin appelle les deux depuis « Gestion des utilisateurs » (action
+« Habiliter le club »), via `ManagedAccountService.grantClubEnrollment` et
+`ManagedAccountService.revokeClubEnrollment`. Ils sont donc dans
+`$requiredCallables` de `scripts/check-admin-mobile-contract.ps1`, avec leurs
+entrees dans `lib/utils/admin_callable_action_catalog.dart` cote admin.
 
 ### Liste verifiee par le garde-fou
 
