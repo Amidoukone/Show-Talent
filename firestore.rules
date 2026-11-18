@@ -1155,6 +1155,43 @@ service cloud.firestore {
       allow update, delete: if isAdminOperator();
     }
 
+    // Rattachements club-joueur. Zone de quarantaine : ce qu'un club declare
+    // vit ici et nulle part ailleurs jusqu'a confirmation du joueur.
+    //
+    // Aucune ecriture cliente, dans aucun cas. Les transitions autorisees sont
+    // connues des seuls callables de functions/src/club_links.ts, et un club
+    // qui pourrait ecrire ici pourrait se declarer confirme. Le club n'ecrit
+    // pas davantage dans le document du joueur : c'est une fonction serveur
+    // qui recopie le sous-ensemble confirme, ce qui evite d'ouvrir le profil
+    // d'un utilisateur a un tiers et de heurter l'invariant d'invalidation du
+    // badge verifie.
+    //
+    // En lecture, trois parties et pas une de plus : le joueur concerne, le
+    // club declarant, l'administration. Un club ne voit donc pas les
+    // rattachements d'un autre club, ce qui serait une carte de son effectif.
+    //
+    // `resource == null` est autorise en `get` : un rattachement clos puis
+    // purge, ou un identifiant devenu faux dans une notification, doit pouvoir
+    // repondre « rien » plutot que « refuse ». Un refus se lit cote client
+    // comme une perte de droits, et le chat de ce depot en a deja fait
+    // l'experience.
+    match /player_club_links/{linkId} {
+      allow get: if signedInAndActive() &&
+        (
+          resource == null ||
+          resource.data.playerUid == request.auth.uid ||
+          resource.data.clubUid == request.auth.uid ||
+          isAdminOperator()
+        );
+      allow list: if signedInAndActive() &&
+        (
+          resource.data.playerUid == request.auth.uid ||
+          resource.data.clubUid == request.auth.uid ||
+          isAdminOperator()
+        );
+      allow write: if false;
+    }
+
     match /contact_intake_limits/{uid} {
       allow read: if isOwner(uid);
       allow write: if isOwner(uid) &&

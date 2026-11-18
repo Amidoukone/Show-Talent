@@ -1,0 +1,512 @@
+/* eslint-disable linebreak-style */
+
+/**
+ * Le rattachement d'un joueur a un club, de la declaration a la cloture.
+ *
+ * Le club declare, le joueur confirme, et la fiche se publie sans qu'Adfoot
+ * intervienne. C'est ce qui fait passer la charge de verification du nombre de
+ * joueurs au nombre de clubs.
+ *
+ * **Le club n'ecrit jamais dans le document du joueur.** Ses declarations
+ * vivent ici, dans `player_club_links`, qui est une zone de quarantaine : rien
+ * de ce qu'il saisit ne touche le profil public avant confirmation. Ouvrir
+ * l'ecriture du document d'un utilisateur a un tiers entrerait en collision
+ * frontale avec l'invariant d'invalidation du badge verifie, qui suppose que
+ * seul le proprietaire ou l'administration y touche.
+ *
+ * Aucune ecriture cliente n'est permise sur cette collection : tout passe par
+ * les callables de ce fichier, qui sont les seuls a connaitre les transitions
+ * autorisees.
+ *
+ * Le joueur peut mettre fin a son rattachement quand il veut, sans l'accord du
+ * club. Le club peut contester, ce qui ouvre une exception pour
+ * l'administration, jamais un blocage. C'est le point qui tient toute la ligne
+ * de ce lot : un rattachement qu'on ne peut quitter qu'avec l'accord de celui
+ * qu'on quitte n'est plus une plateforme.
+ */
+
+import {HttpsError, onCall} from "firebase-functions/v2/https";
+import * as logger from "firebase-functions/logger";
+
+import {db, fieldValue} from "./firebase";
+import {LOW_CPU_CALLABLE_OPTIONS, getString, normalizeRole} from
+  "./admin_account_support";
+import {resolveCallableAuth} from "./callable_auth";
+import {assertEnrollerCaller} from "./club_enrollment";
+import {
+  CLUB_LEVEL_CODES,
+  MAX_NATIONALITIES,
+  MAX_POSITION_CODES,
+  POSITION_CODES,
+  STRONG_FOOT_CODES,
+  toCode,
+  toCodeList,
+  toCountryCodeList,
+} from "./football_vocabulary";
+
+/** Etats d'un rattachement. */
+export const LINK_STATUS = {
+  /** Le club a declare le joueur, le joueur n'a pas encore repondu. */
+  declared: "declared",
+  /** Le joueur a confirme : l'affiliation est active. */
+  confirmed: "confirmed",
+  /** Le joueur conteste : l'etat public est gele, l'administration tranche. */
+  contested: "contested",
+  /** Le rattachement est termine et conserve en historique. */
+  ended: "ended",
+} as const;
+
+/** Etats dans lesquels un rattachement est encore en cours. */
+const OPEN_STATUSES: readonly string[] = [
+  LINK_STATUS.declared,
+  LINK_STATUS.confirmed,
+  LINK_STATUS.contested,
+];
+
+const LINKS = "player_club_links";
+
+/**
+ * Faits sportifs qu'un club peut declarer.
+ *
+ * Volontairement restreint a des champs qui existent deja et sont deja
+ * mirrores entre les deux depots. Ajouter un fait footballistique traverse les
+ * cinq endroits documentes dans CLAUDE.md, et ce lot n'a pas besoin d'en
+ * ajouter un : ce que le club connait par coeur est deja modelise.
+ *
+ * `currentClubName` n'est pas dans cette liste et c'est voulu : il est deduit
+ * du club declarant a la confirmation, et le laisser declarer librement
+ * permettrait a un club de rattacher un joueur a un autre club que lui.
+ *
+ * @param {unknown} raw Charge utile du callable.
+ * @return {Record<string, unknown>} Faits retenus, canonises.
+ */
+export function sanitizeDeclaredFacts(
+  raw: unknown,
+): Record<string, unknown> {
+  const source = (typeof raw === "object" && raw !== null ?
+    raw :
+    {}) as Record<string, unknown>;
+  const facts: Record<string, unknown> = {};
+
+  const positionCodes = toCodeList(
+    POSITION_CODES,
+    source["positionCodes"],
+    MAX_POSITION_CODES,
+  );
+  if (positionCodes.length > 0) facts["positionCodes"] = positionCodes;
+
+  const nationalities = toCountryCodeList(
+    source["nationalities"],
+    MAX_NATIONALITIES,
+  );
+  if (nationalities.length > 0) facts["nationalities"] = nationalities;
+
+  const strongFoot = toCode(STRONG_FOOT_CODES, source["strongFoot"]);
+  if (strongFoot) facts["strongFoot"] = strongFoot;
+
+  const clubLevel = toCode(CLUB_LEVEL_CODES, source["currentClubLevel"]);
+  if (clubLevel) facts["currentClubLevel"] = clubLevel;
+
+  // Un gabarit hors de ces bornes est une faute de saisie, pas un joueur. Le
+  // refus silencieux vaut mieux qu'un refus global : le club corrige un seul
+  // champ sans perdre le reste de sa declaration.
+  const heightCm = Number(source["heightCm"]);
+  if (Number.isFinite(heightCm) && heightCm >= 120 && heightCm <= 230) {
+    facts["heightCm"] = Math.round(heightCm);
+  }
+
+  const weightKg = Number(source["weightKg"]);
+  if (Number.isFinite(weightKg) && weightKg >= 30 && weightKg <= 150) {
+    facts["weightKg"] = Math.round(weightKg);
+  }
+
+  return facts;
+}
+
+/**
+ * Lit l'identite du club declarant, et son nom affichable.
+ * @param {string} clubUid uid du club.
+ * @return {Promise<{nom: string}>} Nom du club.
+ */
+async function loadClub(clubUid: string): Promise<{nom: string}> {
+  const snapshot = await db.collection("users").doc(clubUid).get();
+  if (!snapshot.exists) {
+    throw new HttpsError("not-found", "Club introuvable.");
+  }
+  const data = snapshot.data() ?? {};
+  if (normalizeRole(String(data["role"] ?? "")) !== "club") {
+    throw new HttpsError(
+      "failed-precondition",
+      "Le declarant doit etre un compte club.",
+    );
+  }
+  const nom = String(data["nomClub"] ?? data["nom"] ?? "").trim();
+  return {nom};
+}
+
+/**
+ * Lit le joueur vise, et refuse ce qui n'est pas un joueur rattachable.
+ * @param {string} playerUid uid du joueur.
+ * @return {Promise<Record<string, unknown>>} Document du joueur.
+ */
+async function loadPlayer(
+  playerUid: string,
+): Promise<Record<string, unknown>> {
+  const snapshot = await db.collection("users").doc(playerUid).get();
+  if (!snapshot.exists) {
+    throw new HttpsError("not-found", "Joueur introuvable.");
+  }
+  const data = snapshot.data() ?? {};
+  if (normalizeRole(String(data["role"] ?? "")) !== "joueur") {
+    throw new HttpsError(
+      "failed-precondition",
+      "Seul un compte joueur peut etre rattache a un club.",
+    );
+  }
+  if (data["authDisabled"] === true) {
+    throw new HttpsError("failed-precondition", "Ce compte est inactif.");
+  }
+  return data;
+}
+
+/**
+ * Refuse un second rattachement en cours sur le meme joueur.
+ *
+ * Un joueur n'a qu'un club a la fois. Deux clubs qui le declarent est
+ * exactement le litige que l'administration doit trancher, et le detecter ici
+ * evite de le decouvrir sur une fiche qui affiche deux affiliations.
+ *
+ * @param {string} playerUid uid du joueur.
+ * @param {string} clubUid uid du club declarant.
+ * @return {Promise<void>} Rien, ou une erreur.
+ */
+async function assertNoOpenLink(
+  playerUid: string,
+  clubUid: string,
+): Promise<void> {
+  const existing = await db
+    .collection(LINKS)
+    .where("playerUid", "==", playerUid)
+    .where("status", "in", OPEN_STATUSES)
+    .limit(1)
+    .get();
+
+  if (existing.empty) return;
+
+  const current = existing.docs[0].data();
+  if (current["clubUid"] === clubUid) {
+    throw new HttpsError(
+      "already-exists",
+      "Ce joueur est deja rattache a votre club.",
+    );
+  }
+  throw new HttpsError(
+    "failed-precondition",
+    "Ce joueur est deja rattache a un autre club. Adfoot doit trancher " +
+      "avant un nouveau rattachement.",
+  );
+}
+
+/** Un rattachement charge, avec de quoi le reecrire. */
+type LoadedLink = {
+  ref: FirebaseFirestore.DocumentReference;
+  data: Record<string, unknown>;
+};
+
+/**
+ * Charge un rattachement, sans decider qui a le droit d'agir dessus.
+ *
+ * L'autorisation appartient a chaque callable, parce qu'elle n'est pas la
+ * meme : confirmer et contester sont reserves au joueur, clore est ouvert au
+ * joueur, a son club et a l'administration.
+ *
+ * @param {string} linkId Identifiant du rattachement.
+ * @return {Promise<LoadedLink>} Rattachement charge.
+ */
+async function loadLink(linkId: string): Promise<LoadedLink> {
+  const ref = db.collection(LINKS).doc(linkId);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) {
+    throw new HttpsError("not-found", "Rattachement introuvable.");
+  }
+  return {ref, data: snapshot.data() ?? {}};
+}
+
+/**
+ * Un club propose un rattachement a un joueur qui a deja un compte.
+ *
+ * La seconde des deux entrees prevues : le joueur existe, donc rien n'est cree
+ * sinon le rattachement, en attente de sa reponse. Aucun fait ne touche son
+ * profil a cette etape.
+ */
+export const proposeClubLink = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await assertEnrollerCaller(request);
+    const playerUid = getString(request.data, "playerUid");
+    if (!playerUid) {
+      throw new HttpsError("invalid-argument", "playerUid est requis.");
+    }
+
+    // Un administrateur agit pour le compte d'un club, qu'il doit donc nommer.
+    // Un club habilite ne peut declarer que pour lui-meme : laisser passer un
+    // clubUid dans sa charge utile lui permettrait de declarer au nom d'un
+    // autre club.
+    const clubUid = caller.isAdmin ?
+      getString(request.data, "clubUid") :
+      caller.clubUid;
+    if (!clubUid) {
+      throw new HttpsError(
+        "invalid-argument",
+        "clubUid est requis quand l'administration declare pour un club.",
+      );
+    }
+
+    const club = await loadClub(clubUid);
+    await loadPlayer(playerUid);
+    await assertNoOpenLink(playerUid, clubUid);
+
+    const declaredFacts = sanitizeDeclaredFacts(request.data ?
+      (request.data as Record<string, unknown>)["declaredFacts"] :
+      null);
+
+    const linkRef = db.collection(LINKS).doc();
+    await linkRef.set({
+      id: linkRef.id,
+      clubUid,
+      clubName: club.nom,
+      playerUid,
+      status: LINK_STATUS.declared,
+      declaredFacts,
+      // La reference de l'accord sous lequel cette declaration a ete faite.
+      // C'est elle qui rend la cascade de revocation possible : retirer
+      // l'habilitation d'un club doit pouvoir retrouver ce qu'il a declare.
+      declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
+      declaredAt: fieldValue.serverTimestamp(),
+      declaredBy: caller.uid,
+      updatedAt: fieldValue.serverTimestamp(),
+    });
+
+    logger.info("club link proposed", {
+      linkId: linkRef.id,
+      clubUid,
+      playerUid,
+      byAdmin: caller.isAdmin,
+    });
+
+    return {
+      success: true,
+      code: "club_link_proposed",
+      message: "Rattachement propose. Le joueur doit le confirmer.",
+      data: {linkId: linkRef.id, status: LINK_STATUS.declared},
+    };
+  },
+);
+
+/**
+ * Le joueur confirme le rattachement, et corrige au besoin.
+ *
+ * C'est le seul geste qui fait passer les faits declares dans son profil, et
+ * c'est lui qui supprime le double travail : le joueur ne ressaisit rien, il
+ * accepte ou corrige ce que le club a ecrit.
+ *
+ * Les corrections qu'il envoie remplacent les faits declares, champ par champ.
+ * Il reste le dernier mot sur ce qui le concerne, et une correction ne
+ * transforme pas le rattachement en litige : contester le rattachement
+ * lui-meme est une autre action.
+ */
+export const confirmClubLink = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const {uid} = await resolveCallableAuth(request);
+    const linkId = getString(request.data, "linkId");
+    if (!linkId) {
+      throw new HttpsError("invalid-argument", "linkId est requis.");
+    }
+
+    const {ref, data} = await loadLink(linkId);
+    if (data["playerUid"] !== uid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Seul le joueur concerne peut confirmer son rattachement.",
+      );
+    }
+    if (data["status"] !== LINK_STATUS.declared &&
+      data["status"] !== LINK_STATUS.contested) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Ce rattachement n'est plus en attente de confirmation.",
+      );
+    }
+
+    const corrections = sanitizeDeclaredFacts(request.data ?
+      (request.data as Record<string, unknown>)["corrections"] :
+      null);
+    const declared = (data["declaredFacts"] ?? {}) as Record<string, unknown>;
+    const accepted = {...declared, ...corrections};
+
+    const playerRef = db.collection("users").doc(uid);
+    const batch = db.batch();
+
+    batch.set(ref, {
+      status: LINK_STATUS.confirmed,
+      confirmedFacts: accepted,
+      corrections,
+      confirmedAt: fieldValue.serverTimestamp(),
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+
+    // Les faits acceptes entrent dans le profil, et le nom du club vient du
+    // club declarant, jamais de sa declaration : c'est ce qui empeche un club
+    // de rattacher un joueur a un autre club que lui.
+    batch.set(playerRef, {
+      ...accepted,
+      currentClubName: data["clubName"] ?? null,
+      clubAffiliation: {
+        linkId,
+        clubUid: data["clubUid"],
+        clubName: data["clubName"] ?? null,
+        status: LINK_STATUS.confirmed,
+        confirmedAt: fieldValue.serverTimestamp(),
+      },
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+
+    await batch.commit();
+
+    logger.info("club link confirmed", {linkId, playerUid: uid});
+
+    return {
+      success: true,
+      code: "club_link_confirmed",
+      message: "Rattachement confirme.",
+      data: {linkId, status: LINK_STATUS.confirmed},
+    };
+  },
+);
+
+/**
+ * Le joueur conteste le rattachement.
+ *
+ * L'etat public ne bouge pas : une contestation ne publie ni ne depublie, elle
+ * gele. Depublier donnerait a un tiers le moyen de faire disparaitre une fiche
+ * en la contestant, publier donnerait au club le benefice du doute.
+ */
+export const contestClubLink = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const {uid} = await resolveCallableAuth(request);
+    const linkId = getString(request.data, "linkId");
+    if (!linkId) {
+      throw new HttpsError("invalid-argument", "linkId est requis.");
+    }
+
+    const {ref, data} = await loadLink(linkId);
+    if (data["playerUid"] !== uid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Seul le joueur concerne peut contester son rattachement.",
+      );
+    }
+    if (!OPEN_STATUSES.includes(String(data["status"] ?? ""))) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Ce rattachement est deja clos.",
+      );
+    }
+
+    const reason = getString(request.data, "reason").slice(0, 500);
+
+    await ref.set({
+      status: LINK_STATUS.contested,
+      contestReason: reason || null,
+      contestedAt: fieldValue.serverTimestamp(),
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+
+    logger.info("club link contested", {linkId, playerUid: uid});
+
+    return {
+      success: true,
+      code: "club_link_contested",
+      message: "Contestation enregistree. Adfoot va examiner le dossier.",
+      data: {linkId, status: LINK_STATUS.contested},
+    };
+  },
+);
+
+/**
+ * Met fin a un rattachement.
+ *
+ * Le joueur le fait seul, sans l'accord du club, et c'est le point qui tient
+ * toute la ligne de ce lot. Le club peut contester ensuite, ce qui ouvre une
+ * exception, jamais un blocage.
+ *
+ * L'affiliation passe en historique avec ses dates et n'est pas effacee : le
+ * parcours d'un joueur est precisement ce qu'un recruteur vient lire.
+ */
+export const endClubLink = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const {uid, token} = await resolveCallableAuth(request);
+    const linkId = getString(request.data, "linkId");
+    if (!linkId) {
+      throw new HttpsError("invalid-argument", "linkId est requis.");
+    }
+
+    const {ref, data} = await loadLink(linkId);
+    const claims = token as Record<string, unknown> | null;
+    const isAdmin = claims?.["admin"] === true ||
+      claims?.["platformAdmin"] === true ||
+      claims?.["superAdmin"] === true;
+
+    // Le club declarant peut aussi clore, pour enregistrer un depart qu'il
+    // constate. Ce qu'il ne peut pas faire, c'est empecher le joueur de clore.
+    const isPlayer = data["playerUid"] === uid;
+    const isClub = data["clubUid"] === uid;
+    if (!isPlayer && !isClub && !isAdmin) {
+      throw new HttpsError(
+        "permission-denied",
+        "Seuls le joueur, son club ou Adfoot peuvent clore un rattachement.",
+      );
+    }
+    if (!OPEN_STATUSES.includes(String(data["status"] ?? ""))) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Ce rattachement est deja clos.",
+      );
+    }
+
+    const playerUid = String(data["playerUid"] ?? "");
+    const batch = db.batch();
+
+    batch.set(ref, {
+      status: LINK_STATUS.ended,
+      endedAt: fieldValue.serverTimestamp(),
+      endedBy: uid,
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+
+    // Le club courant disparait de la fiche, l'historique reste dans le
+    // rattachement clos. Les faits sportifs restent au joueur : son poste et
+    // sa nationalite ne changent pas parce qu'il a quitte un club.
+    if (playerUid) {
+      batch.set(db.collection("users").doc(playerUid), {
+        currentClubName: fieldValue.delete(),
+        clubAffiliation: fieldValue.delete(),
+        updatedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+    }
+
+    await batch.commit();
+
+    logger.info("club link ended", {linkId, endedBy: uid, isAdmin});
+
+    return {
+      success: true,
+      code: "club_link_ended",
+      message: "Rattachement clos et conserve en historique.",
+      data: {linkId, status: LINK_STATUS.ended},
+    };
+  },
+);

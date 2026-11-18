@@ -38,6 +38,7 @@ const OUTSIDER = 'wQwEeVMa5reprTpScRlm7rWy6Ol1';
 const MINOR = 'minor_player_1';
 const VERIFIED_SCOUT = 'verified_scout_1';
 const LEGACY_PROFILE = 'legacy_profile_without_minor_marker';
+const ADMIN = 'admin_operator_1';
 
 const OFFER = 'offer_1';
 const EVENT = 'event_1';
@@ -125,6 +126,13 @@ async function seed() {
     delete legacy.isMinorProfile;
     await setDoc(doc(db, 'users', LEGACY_PROFILE), legacy);
     await setDoc(doc(db, 'public_profiles', LEGACY_PROFILE), legacy);
+    await setDoc(doc(db, 'users', ADMIN), {
+      uid: ADMIN,
+      nom: 'Operateur Adfoot',
+      role: 'admin',
+      authDisabled: false,
+      emailVerified: true,
+    });
     await setDoc(doc(db, 'users', PLAYER, 'private', 'contact'), {phone: '+000000'});
     await setDoc(doc(db, 'users', PLAYER, 'following', RIVAL), {
       followerUid: PLAYER, followingUid: RIVAL, active: true,
@@ -172,6 +180,17 @@ const recruiter = env.authenticatedContext(RECRUITER).firestore();
 const outsider = env.authenticatedContext(OUTSIDER).firestore();
 const verifiedScout = env.authenticatedContext(VERIFIED_SCOUT).firestore();
 const minor = env.authenticatedContext(MINOR).firestore();
+
+// Un operateur Adfoot, reconnu a son claim signe et non au champ `role`, qui
+// est modifiable par une console ou une mauvaise fusion.
+//
+// Il porte aussi un document users/, parce que la regle de lecture des
+// rattachements exige `signedInAndActive()` comme le fait deja celle des
+// demandes professionnelles, qui est l'analogue le plus proche : une file
+// examinee par l'administration. Un operateur reel a un compte, cree par
+// admin/scripts/create_admin_account.mjs, donc l'exiger decrit la realite
+// plutot qu'elle ne la contraint.
+const admin = env.authenticatedContext(ADMIN, {admin: true}).firestore();
 
 const rivalRow = embedded(RIVAL, 'joueur');
 const playerRow = embedded(PLAYER, 'joueur');
@@ -806,6 +825,65 @@ await check('un joueur se masque lui-meme', 'allow', () =>
     profilePublic: false,
     updatedAt: serverTimestamp(),
   }));
+
+/* ---------------- Rattachements club-joueur ---------------- */
+
+// Zone de quarantaine : ce qu'un club declare vit la et nulle part ailleurs
+// jusqu'a confirmation. Aucune ecriture cliente, et une lecture limitee aux
+// trois parties concernees.
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'player_club_links', 'lien_1'), {
+    id: 'lien_1',
+    clubUid: RECRUITER,
+    clubName: 'AS Test',
+    playerUid: PLAYER,
+    status: 'declared',
+    declaredFacts: {positionCodes: ['ST']},
+  });
+});
+
+await check('le joueur concerne lit son rattachement', 'allow', () =>
+  getDoc(doc(player, 'player_club_links', 'lien_1')));
+
+await check('le club declarant lit le rattachement', 'allow', () =>
+  getDoc(doc(recruiter, 'player_club_links', 'lien_1')));
+
+// Un club qui verrait les rattachements d'un autre club lirait la carte de son
+// effectif.
+await check('un tiers ne lit pas un rattachement', 'deny', () =>
+  getDoc(doc(outsider, 'player_club_links', 'lien_1')));
+
+await check('un operateur admin lit un rattachement', 'allow', () =>
+  getDoc(doc(admin, 'player_club_links', 'lien_1')));
+
+// Un rattachement purge, ou un identifiant devenu faux dans une notification,
+// doit repondre « rien » plutot que « refuse » : un refus se lit cote client
+// comme une perte de droits.
+await check('un rattachement absent repond rien, pas refuse', 'allow', () =>
+  getDoc(doc(player, 'player_club_links', 'lien_inexistant')));
+
+// Les transitions ne sont connues que des callables. Un club qui pourrait
+// ecrire ici pourrait se declarer confirme.
+await check('le club se declare confirme lui-meme', 'deny', () =>
+  updateDoc(doc(recruiter, 'player_club_links', 'lien_1'), {
+    status: 'confirmed',
+  }));
+
+await check('le joueur ecrit directement son rattachement', 'deny', () =>
+  updateDoc(doc(player, 'player_club_links', 'lien_1'), {
+    status: 'confirmed',
+  }));
+
+await check('un club cree un rattachement sans passer par le callable', 'deny', () =>
+  setDoc(doc(recruiter, 'player_club_links', 'lien_direct'), {
+    clubUid: RECRUITER,
+    playerUid: PLAYER,
+    status: 'confirmed',
+  }));
+
+await check('le club supprime un rattachement conteste', 'deny', () =>
+  deleteDoc(doc(recruiter, 'player_club_links', 'lien_1')));
 
 /* ---------------- Habilitation a enroler ---------------- */
 

@@ -1193,6 +1193,16 @@ export {
   syncPublicProfileOnContactWrite,
   syncPublicProfileOnUserWrite,
 } from "./public_profile_projection";
+// Cycle de vie du rattachement club-joueur. Le club declare, le joueur
+// confirme, conteste ou clot. Aucune ecriture cliente n'est permise sur
+// player_club_links : ces callables sont les seuls a connaitre les
+// transitions autorisees.
+export {
+  proposeClubLink,
+  confirmClubLink,
+  contestClubLink,
+  endClubLink,
+} from "./club_links";
 export {notifyContactIntakeCreated} from "./contact_intake_notifications";
 export {syncVideoAudience} from "./profile_access_sync";
 
