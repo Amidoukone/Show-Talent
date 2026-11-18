@@ -59,6 +59,80 @@ class AdDialogs {
     return result == true;
   }
 
+  /// Demande une confirmation accompagnee d'une explication libre.
+  ///
+  /// [confirm] suffit quand il n'y a qu'un oui ou un non a recueillir. Ici
+  /// l'explication fait partie de la decision : une contestation de
+  /// rattachement sans un mot oblige l'administration a rappeler le joueur
+  /// pour lui demander ce qu'il reproche, ce qui transforme un geste de dix
+  /// secondes en echange de deux jours.
+  ///
+  /// Renvoie le texte saisi, vide compris quand le champ est facultatif, et
+  /// null si l'utilisateur referme. Ces deux cas ne veulent pas dire la meme
+  /// chose : le premier confirme sans expliquer, le second renonce.
+  ///
+  /// Vit ici et non dans l'ecran appelant parce que le garde-fou du systeme de
+  /// design interdit `showDialog` ailleurs, et il a raison : c'est ce qui a
+  /// evite au portail les treize tailles de police eparpillees que
+  /// l'historique raconte.
+  static Future<String?> promptForReason({
+    required BuildContext context,
+    required String title,
+    required String message,
+    required String fieldLabel,
+    String confirmLabel = 'Confirmer',
+    String cancelLabel = 'Annuler',
+    int maxLines = 3,
+    bool danger = false,
+  }) async {
+    final controller = TextEditingController();
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(message),
+              const SizedBox(height: AdSpacing.md),
+              TextField(
+                controller: controller,
+                maxLines: maxLines,
+                decoration: InputDecoration(
+                  labelText: fieldLabel,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actionsAlignment: MainAxisAlignment.end,
+          actionsPadding: const EdgeInsets.fromLTRB(
+            AdSpacing.md,
+            0,
+            AdSpacing.md,
+            AdSpacing.md,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(cancelLabel),
+            ),
+            AdButton(
+              label: confirmLabel,
+              expanded: false,
+              kind: danger ? AdButtonKind.danger : AdButtonKind.primary,
+              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
   static Future<void> info({
     required BuildContext context,
     required String title,

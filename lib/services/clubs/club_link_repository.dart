@@ -1,0 +1,170 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+
+import 'package:adfoot/config/app_environment.dart';
+import 'package:adfoot/models/action_response.dart';
+import 'package:adfoot/models/club_link.dart';
+import 'package:adfoot/services/app_logger.dart';
+import 'package:adfoot/services/callable_auth_guard.dart';
+
+/// Lecture des rattachements, et les trois gestes du joueur.
+///
+/// Lecture directe sur Firestore, ecriture par callable exclusivement : les
+/// regles refusent toute ecriture cliente sur `player_club_links`, et les
+/// transitions autorisees ne sont connues que du serveur. Un joueur qui
+/// pourrait ecrire ici pourrait se declarer confirme, et un club aussi.
+class ClubLinkRepository {
+  ClubLinkRepository({
+    FirebaseFirestore? firestore,
+    FirebaseFunctions? functions,
+  }) : _firestore = firestore ?? FirebaseFirestore.instance,
+       _injectedFunctions = functions;
+
+  final FirebaseFirestore _firestore;
+  final FirebaseFunctions? _injectedFunctions;
+
+  /// Resolu au premier appel, et pas a la construction.
+  ///
+  /// Les lectures de ce depot n'ont besoin que de Firestore, et un test qui
+  /// verifie une banniere ne doit pas avoir a fournir une instance de
+  /// Functions pour y arriver. Resoudre a la construction rendait la lecture
+  /// intestable sans Firebase, ce qui est une contrainte inventee.
+  ///
+  /// La region vient de la configuration et non d'une constante locale : les
+  /// callables sont epingles a europe-west1 par le contrat inter-depots, et
+  /// une seconde source de verite s'en ecarterait un jour sans que rien ne le
+  /// signale.
+  FirebaseFunctions get _functions =>
+      _injectedFunctions ??
+      FirebaseFunctions.instanceFor(
+        region: AppEnvironmentConfig.functionsRegion,
+      );
+
+  CollectionReference<Map<String, dynamic>> get _links =>
+      _firestore.collection('player_club_links');
+
+  /// Les rattachements qui attendent une reponse de [playerUid].
+  ///
+  /// `declared` et `contested` : le premier est une declaration a laquelle le
+  /// joueur n'a pas encore repondu, le second un litige qu'il a ouvert et
+  /// qu'il peut encore confirmer s'il change d'avis. Les deux l'attendent, et
+  /// les deux doivent se voir.
+  ///
+  /// Un flux et non une lecture ponctuelle : la declaration arrive pendant que
+  /// le joueur utilise l'application, sans qu'il ait fait quoi que ce soit, et
+  /// une banniere qui n'apparait qu'au prochain demarrage se remarque mal.
+  Stream<List<ClubLink>> watchPendingLinks(String playerUid) {
+    if (playerUid.isEmpty) {
+      return Stream<List<ClubLink>>.value(const <ClubLink>[]);
+    }
+
+    return _links
+        .where('playerUid', isEqualTo: playerUid)
+        .where('status', whereIn: const <String>['declared', 'contested'])
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .map(
+                (doc) => ClubLink.fromMap(doc.data(), fallbackId: doc.id),
+              )
+              .toList(growable: false);
+        })
+        .handleError((Object error, StackTrace stackTrace) {
+          // Un refus de lecture ne doit pas remonter en exception non
+          // rattrapee dans un flux que l'interface ecoute en permanence : la
+          // banniere disparait, ce qui est le bon echec, et la trace part
+          // dans les journaux plutot que dans la figure de l'utilisateur.
+          AppLogger.warning(
+            'pending club links stream error',
+            source: 'ClubLinkRepository.watchPendingLinks',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        });
+  }
+
+  /// Le rattachement actif de [playerUid], s'il en a un.
+  Stream<ClubLink?> watchActiveLink(String playerUid) {
+    if (playerUid.isEmpty) return Stream<ClubLink?>.value(null);
+
+    return _links
+        .where('playerUid', isEqualTo: playerUid)
+        .where('status', isEqualTo: 'confirmed')
+        .limit(1)
+        .snapshots()
+        .map((snapshot) {
+          if (snapshot.docs.isEmpty) return null;
+          final doc = snapshot.docs.first;
+          return ClubLink.fromMap(doc.data(), fallbackId: doc.id);
+        })
+        .handleError((Object error, StackTrace stackTrace) {
+          AppLogger.warning(
+            'active club link stream error',
+            source: 'ClubLinkRepository.watchActiveLink',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        });
+  }
+
+  /// Confirme un rattachement, avec les corrections du joueur.
+  ///
+  /// [corrections] ne porte que ce que le joueur a change : le serveur les
+  /// fusionne sur la declaration du club, donc un champ omis veut dire « je
+  /// garde ce que le club a ecrit » et non « efface-le ».
+  ///
+  /// Confirmer vaut soumission du dossier cote serveur, et c'est ce qui publie
+  /// la fiche. Le joueur n'a pas un second geste a faire.
+  Future<ActionResponse> confirm({
+    required String linkId,
+    Map<String, dynamic> corrections = const <String, dynamic>{},
+  }) {
+    return _call('confirmClubLink', <String, dynamic>{
+      'linkId': linkId,
+      if (corrections.isNotEmpty) 'corrections': corrections,
+    });
+  }
+
+  /// Conteste un rattachement.
+  ///
+  /// L'etat public ne bouge pas : une contestation gele, elle ne depublie
+  /// pas. Adfoot examine ensuite.
+  Future<ActionResponse> contest({
+    required String linkId,
+    String? reason,
+  }) {
+    final normalized = reason?.trim();
+    return _call('contestClubLink', <String, dynamic>{
+      'linkId': linkId,
+      if (normalized != null && normalized.isNotEmpty) 'reason': normalized,
+    });
+  }
+
+  /// Met fin a un rattachement.
+  ///
+  /// Le joueur le fait seul, sans l'accord de son club. L'affiliation passe en
+  /// historique avec ses dates, elle n'est pas effacee : le parcours d'un
+  /// joueur est precisement ce qu'un recruteur vient lire.
+  Future<ActionResponse> end({required String linkId}) {
+    return _call('endClubLink', <String, dynamic>{'linkId': linkId});
+  }
+
+  Future<ActionResponse> _call(
+    String name,
+    Map<String, dynamic> payload,
+  ) async {
+    final callable = _functions.httpsCallable(
+      name,
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+    );
+
+    final raw =
+        await CallableAuthGuard.callDataWithHttpFallback<Map<String, dynamic>>(
+          callable,
+          name,
+          payload,
+        );
+
+    return ActionResponse.fromMap(raw, toastOverride: ToastLevel.none);
+  }
+}

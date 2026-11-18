@@ -1190,5 +1190,42 @@
   "contactIntakeSheetReasonTrialDescription": "Invitation, observation ou mise à l’essai.",
   "contactIntakeSheetReasonApplicationDescription": "Présentation de profil ou manifestation d’intérêt.",
   "contactIntakeSheetReasonFollowUpDescription": "Relance ou suivi d’un échange déjà engagé.",
-  "contactIntakeSheetReasonInformationDescription": "Question ou demande de précision."
+  "contactIntakeSheetReasonInformationDescription": "Question ou demande de précision.",
+  "clubLinkConfirmationTitle": "Votre rattachement",
+  "clubLinkDeclaredByTitle": "Déclaré par {club}",
+  "@clubLinkDeclaredByTitle": {
+    "description": "club is the declaring club's display name.",
+    "placeholders": {
+      "club": {
+        "type": "String"
+      }
+    }
+  },
+  "clubLinkDeclaredBySubtitle": "Relisez ces informations. Vous n’avez rien à ressaisir.",
+  "clubLinkCorrectTitle": "Corriger si besoin",
+  "clubLinkCorrectSubtitle": "Vous avez le dernier mot sur ce qui vous concerne.",
+  "clubLinkAddNationality": "Ajouter une nationalité",
+  "clubLinkOtherFieldsNotice": "Le pied fort, la taille et le poids se modifient dans votre profil, après confirmation.",
+  "clubLinkConfirmAction": "Confirmer mon rattachement",
+  "clubLinkConfirmNotice": "En confirmant, votre fiche devient visible des recruteurs. Aucune autre étape n’est nécessaire.",
+  "clubLinkContestAction": "Je ne suis pas dans ce club",
+  "clubLinkContestDialogTitle": "Contester ce rattachement",
+  "clubLinkContestDialogBody": "Adfoot examinera votre contestation. Votre fiche ne change pas d’ici là.",
+  "clubLinkContestReasonLabel": "Expliquez en quelques mots",
+  "clubLinkConfirmedTitle": "Rattachement confirmé",
+  "clubLinkContestedTitle": "Contestation enregistrée",
+  "clubLinkActionFailedTitle": "Action impossible",
+  "clubLinkUnknownClub": "votre club",
+  "clubLinkFieldNotDeclared": "Non renseigné",
+  "clubLinkPendingNoticeTitle": "{club} vous a déclaré dans son effectif",
+  "@clubLinkPendingNoticeTitle": {
+    "description": "club is the declaring club's display name.",
+    "placeholders": {
+      "club": {
+        "type": "String"
+      }
+    }
+  },
+  "clubLinkPendingNoticeBody": "Relisez ce que votre club a renseigné, puis confirmez. Votre fiche sera visible des recruteurs ensuite.",
+  "clubLinkPendingNoticeAction": "Relire et confirmer"
 }

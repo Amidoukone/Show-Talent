@@ -37,6 +37,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/utils/country_codes.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
+import 'package:adfoot/widgets/club_link_pending_notice.dart';
 
 part 'profile_screen_widgets.dart';
 
@@ -408,6 +409,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: _buildNetworkStatsCard(user, l10n),
                     ),
                   ),
+
+                  // Un club a declare ce joueur et attend sa reponse.
+                  //
+                  // Place avant le reste de la fiche parce que c'est l'action
+                  // qui debloque la publication : la projection refuse un
+                  // profil majeur non soumis, et confirmer vaut soumission.
+                  // Le widget ne rend rien quand il n'y a rien, donc cette
+                  // ligne ne coute rien aux autres profils.
+                  if (isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ClubLinkPendingNotice(playerUid: user.uid),
+                      ),
+                    ),
 
                   if (!isOwnProfile)
                     SliverToBoxAdapter(
