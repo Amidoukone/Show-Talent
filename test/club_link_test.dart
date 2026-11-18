@@ -1,3 +1,4 @@
+import 'package:adfoot/models/club_enrollment.dart';
 import 'package:adfoot/models/club_link.dart';
 import 'package:adfoot/models/football_vocabulary.dart';
 import 'package:adfoot/services/clubs/club_link_repository.dart';
@@ -182,6 +183,120 @@ void main() {
 
       expect(active, isNotNull);
       expect(active!.clubName, 'AS Test');
+    });
+  });
+
+  group('ClubEnrollment', () {
+    final now = DateTime(2026, 11, 18, 12);
+
+    test('un club sans habilitation n autorise rien', () {
+      // Champ absent ou illisible : aucune habilitation n'a jamais ete
+      // enregistree, ce qui n'est pas la meme chose qu'une habilitation echue.
+      for (final raw in <Object?>[null, 'texte', 42, <String>[]]) {
+        final enrollment = ClubEnrollment.fromMap(raw);
+        expect(enrollment.granted, isFalse, reason: '${raw.runtimeType}');
+        expect(enrollment.activeAt(now), isFalse);
+        expect(enrollment.expiredAt(now), isFalse);
+      }
+    });
+
+    test('une habilitation vide est accordee mais inactive', () {
+      // Une carte presente mais sans terme : l'habilitation existe dans le
+      // document, elle n'autorise rien. C'est ce que `granted` sans `active`
+      // raconte, et l'ecran le traduit par « habilitation echue » plutot que
+      // par « non habilite ».
+      final enrollment = ClubEnrollment.fromMap(<String, dynamic>{});
+
+      expect(enrollment.granted, isTrue);
+      expect(enrollment.activeAt(now), isFalse);
+      expect(enrollment.expiredAt(now), isTrue);
+    });
+
+    test('une habilitation en cours autorise, et porte sa reference', () {
+      final enrollment = ClubEnrollment.fromMap(<String, dynamic>{
+        'agreementRef': 'ACCORD-2026-011',
+        'validUntil': now.add(const Duration(days: 180)),
+      });
+
+      expect(enrollment.granted, isTrue);
+      expect(enrollment.activeAt(now), isTrue);
+      expect(enrollment.agreementRef, 'ACCORD-2026-011');
+    });
+
+    test('une habilitation echue est accordee mais inactive', () {
+      // « Pas habilite » demande un accord signe, « echue » un
+      // renouvellement : l'ecran dit deux choses differentes, donc le modele
+      // doit les distinguer.
+      final enrollment = ClubEnrollment.fromMap(<String, dynamic>{
+        'agreementRef': 'ACCORD-2025-003',
+        'validUntil': now.subtract(const Duration(days: 1)),
+      });
+
+      expect(enrollment.granted, isTrue);
+      expect(enrollment.expiredAt(now), isTrue);
+      expect(enrollment.activeAt(now), isFalse);
+    });
+
+    test('une habilitation sans terme lisible ne vaut pas autorisation', () {
+      // Meme sens sur que cote serveur : un document a moitie ecrit ne doit
+      // pas valoir un oui, sinon l'application propose un enrolement que le
+      // callable refusera.
+      for (final value in <Object?>[null, '', 'bientot', <String>[]]) {
+        final enrollment = ClubEnrollment.fromMap(<String, dynamic>{
+          'agreementRef': 'ACCORD-X',
+          'validUntil': value,
+        });
+        expect(enrollment.granted, isTrue);
+        expect(
+          enrollment.activeAt(now),
+          isFalse,
+          reason: 'autorise a tort avec ${value.runtimeType}',
+        );
+      }
+    });
+
+    test('une reference vide se lit comme absente', () {
+      final enrollment = ClubEnrollment.fromMap(<String, dynamic>{
+        'agreementRef': '   ',
+        'validUntil': now.add(const Duration(days: 10)),
+      });
+
+      expect(enrollment.activeAt(now), isTrue);
+      expect(enrollment.agreementRef, isNull);
+    });
+  });
+
+  group('ClubLinkRepository, cote club', () {
+    test('l effectif remonte tous les etats, departs compris', () async {
+      // L'historique est ce qui permet au club de repondre a « ou est passe
+      // untel ». Le masquer l'obligerait a tenir sa propre liste a cote.
+      final firestore = FakeFirebaseFirestore();
+      final links = firestore.collection('player_club_links');
+
+      await links.doc('a').set(<String, dynamic>{
+        'id': 'a', 'clubUid': 'club-1', 'playerUid': 'p1',
+        'status': 'declared', 'declaredAt': DateTime(2026, 11, 1),
+      });
+      await links.doc('b').set(<String, dynamic>{
+        'id': 'b', 'clubUid': 'club-1', 'playerUid': 'p2',
+        'status': 'ended', 'declaredAt': DateTime(2026, 10, 1),
+      });
+      await links.doc('c').set(<String, dynamic>{
+        'id': 'c', 'clubUid': 'club-2', 'playerUid': 'p3',
+        'status': 'confirmed', 'declaredAt': DateTime(2026, 11, 10),
+      });
+
+      final repository = ClubLinkRepository(firestore: firestore);
+      final squad = await repository.watchClubSquad('club-1').first;
+
+      expect(squad.map((link) => link.id).toList(), <String>['a', 'b']);
+    });
+
+    test('un club sans uid ne declenche aucune requete', () async {
+      final repository = ClubLinkRepository(
+        firestore: FakeFirebaseFirestore(),
+      );
+      expect(await repository.watchClubSquad('').first, isEmpty);
     });
   });
 }

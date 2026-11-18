@@ -1,0 +1,215 @@
+import 'package:flutter/material.dart';
+
+import 'package:adfoot/l10n/generated/app_localizations.dart';
+import 'package:adfoot/models/club_link.dart';
+import 'package:adfoot/models/user.dart';
+import 'package:adfoot/screens/club_player_declaration_screen.dart';
+import 'package:adfoot/services/clubs/club_link_repository.dart';
+import 'package:adfoot/theme/ad_colors.dart';
+import 'package:adfoot/widgets/ad_app_bar.dart';
+import 'package:adfoot/widgets/ad_button.dart';
+import 'package:adfoot/widgets/ad_state_panel.dart';
+
+/// L'effectif qu'un club a déclaré, et le bouton pour en déclarer un de plus.
+///
+/// Un écran et non deux. Un formulaire de déclaration sans la liste déclare
+/// dans le vide : le club ne voit pas ce qu'il a déjà saisi, ne sait pas qui
+/// attend encore une confirmation, et finit par tenir sa propre liste à côté.
+///
+/// Tous les états sont affichés, départs compris. L'historique est ce qui
+/// permet au club de répondre à « où est passé untel », et le masquer ne
+/// gagnerait qu'une liste plus courte.
+class ClubSquadScreen extends StatefulWidget {
+  const ClubSquadScreen({required this.club, this.repository, super.key});
+
+  final AppUser club;
+
+  /// Injectable pour les tests ; l'écran construit le sien par défaut.
+  final ClubLinkRepository? repository;
+
+  @override
+  State<ClubSquadScreen> createState() => _ClubSquadScreenState();
+}
+
+class _ClubSquadScreenState extends State<ClubSquadScreen> {
+  late final ClubLinkRepository _repository;
+  late final Stream<List<ClubLink>> _squad;
+
+  @override
+  void initState() {
+    super.initState();
+    _repository = widget.repository ?? ClubLinkRepository();
+    _squad = _repository.watchClubSquad(widget.club.uid);
+  }
+
+  bool get _canDeclare =>
+      widget.club.clubEnrollment.activeAt(DateTime.now());
+
+  Future<void> _declare() async {
+    final declared = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => ClubPlayerDeclarationScreen(
+          repository: _repository,
+        ),
+      ),
+    );
+    if (declared == true && mounted) setState(() {});
+  }
+
+  String _statusLabel(ClubLinkStatus status, AppLocalizations l10n) {
+    switch (status) {
+      case ClubLinkStatus.declared:
+        return l10n.clubSquadStatusDeclared;
+      case ClubLinkStatus.confirmed:
+        return l10n.clubSquadStatusConfirmed;
+      case ClubLinkStatus.contested:
+        return l10n.clubSquadStatusContested;
+      case ClubLinkStatus.ended:
+        return l10n.clubSquadStatusEnded;
+      case ClubLinkStatus.unknown:
+        return l10n.clubSquadStatusUnknown;
+    }
+  }
+
+  Color _statusColor(ClubLinkStatus status) {
+    switch (status) {
+      case ClubLinkStatus.confirmed:
+        return AdColors.brand;
+      case ClubLinkStatus.declared:
+        return AdColors.warning;
+      case ClubLinkStatus.contested:
+        return AdColors.error;
+      case ClubLinkStatus.ended:
+      case ClubLinkStatus.unknown:
+        return AdColors.onSurfaceMuted;
+    }
+  }
+
+  Widget _row(ClubLink link, AppLocalizations l10n) {
+    final facts = link.status == ClubLinkStatus.confirmed
+        ? link.confirmedFacts
+        : link.declaredFacts;
+    final positions = facts.positionCodes
+        .map((position) => position.code)
+        .join(' · ');
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AdColors.surfaceCard,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  // Le club ne voit pas le nom du joueur depuis ce document :
+                  // il porte l'identifiant, pas l'identite. L'afficher
+                  // demanderait de lire la fiche du joueur, qui n'est pas
+                  // publiee avant confirmation. L'etat et les postes suffisent
+                  // a reconnaitre une ligne qu'on vient de saisir.
+                  positions.isEmpty ? l10n.clubSquadNoPositions : positions,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _statusLabel(link.status, l10n),
+                  style: TextStyle(
+                    color: _statusColor(link.status),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (link.reviewRequired) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    l10n.clubSquadReviewRequired,
+                    style: const TextStyle(
+                      color: AdColors.warning,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+
+    return Scaffold(
+      appBar: AdAppBar(title: l10n.clubSquadTitle),
+      body: SafeArea(
+        child: Column(
+          children: [
+            if (!_canDeclare)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AdColors.surfaceCardAlt,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AdColors.warning.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Text(
+                  widget.club.clubEnrollment.granted
+                      ? l10n.clubSquadEnrollmentExpired
+                      : l10n.clubSquadEnrollmentMissing,
+                  style: const TextStyle(
+                    color: AdColors.onSurfaceMuted,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            Expanded(
+              child: StreamBuilder<List<ClubLink>>(
+                stream: _squad,
+                builder: (context, snapshot) {
+                  if (snapshot.connectionState == ConnectionState.waiting) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+
+                  final squad = snapshot.data ?? const <ClubLink>[];
+                  if (squad.isEmpty) {
+                    return AdStatePanel.empty(
+                      title: l10n.clubSquadEmptyTitle,
+                      message: l10n.clubSquadEmptyMessage,
+                    );
+                  }
+
+                  return ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    children: squad
+                        .map((link) => _row(link, l10n))
+                        .toList(growable: false),
+                  );
+                },
+              ),
+            ),
+            if (_canDeclare)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: AdButton(
+                  label: l10n.clubSquadDeclareAction,
+                  leading: Icons.person_add_alt_1_outlined,
+                  onPressed: _declare,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

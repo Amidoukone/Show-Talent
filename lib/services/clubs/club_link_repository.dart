@@ -107,6 +107,60 @@ class ClubLinkRepository {
         });
   }
 
+  /// L'effectif declare par [clubUid], du plus recent au plus ancien.
+  ///
+  /// Tous les etats, y compris les departs : l'historique d'un club est ce qui
+  /// lui permet de repondre a « ou est passe untel », et le masquer
+  /// l'obligerait a tenir sa propre liste a cote.
+  Stream<List<ClubLink>> watchClubSquad(String clubUid) {
+    if (clubUid.isEmpty) {
+      return Stream<List<ClubLink>>.value(const <ClubLink>[]);
+    }
+
+    return _links
+        .where('clubUid', isEqualTo: clubUid)
+        .orderBy('declaredAt', descending: true)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .map((doc) => ClubLink.fromMap(doc.data(), fallbackId: doc.id))
+              .toList(growable: false);
+        })
+        .handleError((Object error, StackTrace stackTrace) {
+          AppLogger.warning(
+            'club squad stream error',
+            source: 'ClubLinkRepository.watchClubSquad',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        });
+  }
+
+  /// Declare un joueur qui n'a pas encore de compte.
+  ///
+  /// Le compte nait, la fiche est declaree, l'invitation part. Le joueur n'a
+  /// plus qu'a confirmer, et c'est sa confirmation qui publie la fiche.
+  ///
+  /// Une adresse deja connue est refusee par le serveur, qui renvoie vers une
+  /// proposition de rattachement : sans ce refus, declarer un joueur deja
+  /// inscrit renommerait son compte et lui enverrait un e-mail de
+  /// reinitialisation.
+  Future<ActionResponse> enrollPlayer({
+    required String email,
+    required String displayName,
+    required DateTime birthDate,
+    String? phone,
+    Map<String, dynamic> declaredFacts = const <String, dynamic>{},
+  }) {
+    return _call('enrollClubPlayer', <String, dynamic>{
+      'email': email.trim().toLowerCase(),
+      'nom': displayName.trim(),
+      'birthDate': birthDate.toUtc().toIso8601String(),
+      if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+      if (declaredFacts.isNotEmpty) 'declaredFacts': declaredFacts,
+    });
+  }
+
   /// Confirme un rattachement, avec les corrections du joueur.
   ///
   /// [corrections] ne porte que ce que le joueur a change : le serveur les

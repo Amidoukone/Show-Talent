@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:get/get.dart';
 
 import 'package:adfoot/models/event.dart';
+import 'package:adfoot/models/club_enrollment.dart';
 import 'package:adfoot/models/membership.dart';
 import 'package:adfoot/models/offre.dart';
 import 'package:adfoot/models/org_football_profile.dart';
@@ -231,6 +232,13 @@ class AppUser {
   /// l'acceptation des CGU — voir [acceptedTermsVersion].
   Membership membership;
 
+  /// L'habilitation a declarer des joueurs, pour un compte club.
+  ///
+  /// Distincte de [membership] par decision : l'enrolement ne s'achete
+  /// pas. Lecture seule ici pour la meme raison, et refusee au client par
+  /// les regles. Voir club_enrollment.dart.
+  ClubEnrollment clubEnrollment;
+
   AppUser({
     required this.uid,
     required this.nom,
@@ -317,6 +325,7 @@ class AppUser {
 
     // Droits
     this.membership = Membership.none,
+    this.clubEnrollment = ClubEnrollment.absent,
   });
 
   // =========================
@@ -508,6 +517,7 @@ class AppUser {
       ),
       acceptedTermsAt: _parseNullableDate(map['acceptedTermsAt']),
       membership: Membership.fromMap(map['membership']),
+      clubEnrollment: ClubEnrollment.fromMap(map['clubEnrollment']),
       profilePublic: _toBool(map['profilePublic'], true),
       allowMessages: _toBool(map['allowMessages'], true),
       isMinorProfile: map['isMinorProfile'] == true,

@@ -37,6 +37,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/utils/country_codes.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
+import 'package:adfoot/screens/club_squad_screen.dart';
 import 'package:adfoot/widgets/club_link_pending_notice.dart';
 
 part 'profile_screen_widgets.dart';
@@ -422,6 +423,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                         child: ClubLinkPendingNotice(playerUid: user.uid),
+                      ),
+                    ),
+
+                  // L'acces a l'effectif, pour un club sur son propre profil.
+                  //
+                  // Affiche des que le compte est un club, habilite ou non :
+                  // l'ecran dit lui-meme ce qui manque quand l'habilitation
+                  // n'est pas la, ce qui vaut mieux qu'un bouton absent dont
+                  // personne ne peut deviner la raison.
+                  if (isOwnProfile && user.isClub)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: AdButton(
+                          label: l10n.clubSquadTitle,
+                          leading: Icons.groups_rounded,
+                          kind: AdButtonKind.tonal,
+                          onPressed: () => unawaited(
+                            Get.to(() => ClubSquadScreen(club: user)),
+                          ),
+                        ),
                       ),
                     ),
 
