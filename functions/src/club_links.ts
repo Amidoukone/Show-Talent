@@ -28,11 +28,17 @@
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
-import {db, fieldValue} from "./firebase";
-import {LOW_CPU_CALLABLE_OPTIONS, getString, normalizeRole} from
-  "./admin_account_support";
+import {auth, db, fieldValue} from "./firebase";
+import {
+  LOW_CPU_CALLABLE_OPTIONS,
+  getString,
+  isUserNotFound,
+  normalizeRole,
+} from "./admin_account_support";
 import {resolveCallableAuth} from "./callable_auth";
-import {assertEnrollerCaller} from "./club_enrollment";
+import {ENROLLER_ROLE, assertEnrollerCaller} from "./club_enrollment";
+import {EMAIL_SECRETS} from "./email_delivery";
+import {provisionAccountCore} from "./managed_accounts";
 import {
   CLUB_LEVEL_CODES,
   MAX_NATIONALITIES,
@@ -346,6 +352,9 @@ export const confirmClubLink = onCall(
     const accepted = {...declared, ...corrections};
 
     const playerRef = db.collection("users").doc(uid);
+    const playerSnapshot = await playerRef.get();
+    const alreadySubmitted =
+      (playerSnapshot.data() ?? {})["profileSubmittedAt"] != null;
     const batch = db.batch();
 
     batch.set(ref, {
@@ -359,8 +368,25 @@ export const confirmClubLink = onCall(
     // Les faits acceptes entrent dans le profil, et le nom du club vient du
     // club declarant, jamais de sa declaration : c'est ce qui empeche un club
     // de rattacher un joueur a un autre club que lui.
+    //
+    // Confirmer vaut soumission du dossier, et c'est ce qui publie la fiche.
+    //
+    // Sans cette ligne, le lot perdrait son objet : la projection refuse un
+    // profil majeur sans `profileSubmittedAt` depuis le lot precedent, donc un
+    // joueur enrole par son club aurait confirme ses faits sans jamais
+    // apparaitre nulle part, et il aurait fallu lui demander un second geste
+    // dont il ne comprendrait pas la necessite. Le geste existe deja : il
+    // vient de relire ce que son club a declare et de l'accepter.
+    //
+    // `profileSubmittedAt` n'ecrase pas une soumission plus ancienne : un
+    // joueur deja publie n'a pas a voir sa date de soumission avancer parce
+    // qu'il rejoint un club, cette date servant a mesurer un delai de
+    // traitement.
     batch.set(playerRef, {
       ...accepted,
+      ...(alreadySubmitted ? {} : {
+        profileSubmittedAt: fieldValue.serverTimestamp(),
+      }),
       currentClubName: data["clubName"] ?? null,
       clubAffiliation: {
         linkId,
@@ -507,6 +533,138 @@ export const endClubLink = onCall(
       code: "club_link_ended",
       message: "Rattachement clos et conserve en historique.",
       data: {linkId, status: LINK_STATUS.ended},
+    };
+  },
+);
+
+/**
+ * Un club declare un joueur qui n'a pas encore de compte.
+ *
+ * La premiere des deux entrees prevues par la conception. Le compte nait, la
+ * fiche est declaree, l'invitation part, et le joueur n'a plus qu'a reclamer
+ * puis confirmer.
+ *
+ * **Le compte est cree par le meme chemin que celui de l'administration.**
+ * provisionAccountCore est le seul endroit de la plateforme ou un compte nait.
+ * Le dupliquer pour les clubs aurait cree un second chemin ou chaque garde-fou
+ * lie aux mineurs serait a reimplementer, et ou l'oubli d'un seul ne se
+ * verrait pas.
+ *
+ * Un mineur peut etre declare avant que l'accord parental soit recueilli, et
+ * ce n'est pas une entorse a la regle « pas de fiche sans consentement ». Le
+ * compte existe, la fiche publique non : la projection d'un mineur exige
+ * minorProfileApproved, que seule l'administration accorde, et le depot de
+ * media exige un accord distinct. Exiger l'accord au moment de la saisie
+ * pousserait surtout les clubs a cocher une case qu'ils n'ont pas obtenue.
+ *
+ * Une adresse deja connue est refusee, et c'est deliberement plus strict que
+ * le chemin administrateur. provisionAccountCore met a jour un compte existant
+ * quand il en trouve un : un club pourrait alors renommer le compte d'un
+ * joueur deja inscrit et declencher chez lui un e-mail de reinitialisation. Un
+ * joueur deja inscrit se rattache par proposeClubLink, qui ne touche pas a son
+ * compte.
+ */
+export const enrollClubPlayer = onCall(
+  {...LOW_CPU_CALLABLE_OPTIONS, secrets: EMAIL_SECRETS},
+  async (request) => {
+    const caller = await assertEnrollerCaller(request);
+
+    const clubUid = caller.isAdmin ?
+      getString(request.data, "clubUid") :
+      caller.clubUid;
+    if (!clubUid) {
+      throw new HttpsError(
+        "invalid-argument",
+        "clubUid est requis quand l'administration declare pour un club.",
+      );
+    }
+
+    const email = getString(request.data, "email").toLowerCase();
+    const displayName =
+      getString(request.data, "nom") || getString(request.data, "displayName");
+    if (!email || !displayName) {
+      throw new HttpsError(
+        "invalid-argument",
+        "L'adresse e-mail et le nom du joueur sont requis.",
+      );
+    }
+
+    const clubSnapshot = await db.collection("users").doc(clubUid).get();
+    if (!clubSnapshot.exists) {
+      throw new HttpsError("not-found", "Club introuvable.");
+    }
+    const clubData = clubSnapshot.data() ?? {};
+    if (normalizeRole(String(clubData["role"] ?? "")) !== ENROLLER_ROLE) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Le declarant doit etre un compte club.",
+      );
+    }
+    const clubName = String(
+      clubData["nomClub"] ?? clubData["nom"] ?? "",
+    ).trim();
+
+    // Voir le commentaire de tete : refuser une adresse connue evite qu'un
+    // club touche au compte d'un joueur deja inscrit.
+    try {
+      await auth.getUserByEmail(email);
+      throw new HttpsError(
+        "already-exists",
+        "Un compte existe deja avec cette adresse. Proposez-lui un " +
+          "rattachement plutot que de le declarer a nouveau.",
+      );
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      if (!isUserNotFound(error)) {
+        logger.error("club enrollment email lookup failed", error);
+        throw error;
+      }
+    }
+
+    const payload = (request.data ?? {}) as Record<string, unknown>;
+    const provisioned = await provisionAccountCore({
+      email,
+      displayName,
+      role: "joueur",
+      phone: getString(request.data, "phone"),
+      rawBirthDate: payload["birthDate"],
+      rawGuardianConsent: payload["guardianConsent"],
+      actor: {uid: caller.uid, kind: caller.isAdmin ? "admin" : "club"},
+    });
+
+    const playerUid = provisioned.data.uid;
+    const declaredFacts = sanitizeDeclaredFacts(payload["declaredFacts"]);
+
+    const linkRef = db.collection("player_club_links").doc();
+    await linkRef.set({
+      id: linkRef.id,
+      clubUid,
+      clubName,
+      playerUid,
+      status: LINK_STATUS.declared,
+      declaredFacts,
+      declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
+      declaredAt: fieldValue.serverTimestamp(),
+      declaredBy: caller.uid,
+      updatedAt: fieldValue.serverTimestamp(),
+    });
+
+    logger.info("club player enrolled", {
+      clubUid,
+      playerUid,
+      linkId: linkRef.id,
+      byAdmin: caller.isAdmin,
+    });
+
+    return {
+      success: true,
+      code: "club_player_enrolled",
+      message: "Joueur declare. Son invitation est partie.",
+      data: {
+        ...provisioned.data,
+        linkId: linkRef.id,
+        status: LINK_STATUS.declared,
+      },
     };
   },
 );

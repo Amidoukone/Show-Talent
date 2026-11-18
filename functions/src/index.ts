@@ -1198,6 +1198,7 @@ export {
 // player_club_links : ces callables sont les seuls a connaitre les
 // transitions autorisees.
 export {
+  enrollClubPlayer,
   proposeClubLink,
   confirmClubLink,
   contestClubLink,

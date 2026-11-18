@@ -16,6 +16,7 @@ import { readFileSync } from 'fs';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {checkManagedProfiles} from './managed-profile.integration.mjs';
+import {checkClubEnrollment} from './club-enrollment.integration.mjs';
 import {
   initializeTestEnvironment,
   assertSucceeds,
@@ -947,6 +948,7 @@ await check("glisser un droit dans une mise a jour de profil", 'deny', () =>
 /* ---------------- Report ---------------- */
 
 await checkManagedProfiles(check);
+await checkClubEnrollment(check);
 
 let failed = 0;
 console.log('');
