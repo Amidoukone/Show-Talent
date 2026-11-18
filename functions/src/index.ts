@@ -1159,6 +1159,9 @@ export {
   // declare ses joueurs faisant le travail de saisie a la place d'Adfoot.
   // Voir club_enrollment.ts.
   setClubEnrollmentRight,
+  // Seule porte de retrait : elle traite aussi ce que le club a declare
+  // pendant qu'il etait habilite. setClubEnrollmentRight n'accorde que.
+  revokeClubEnrollment,
 } from "./admin_account_actions";
 export {
   adminDeleteVideo,

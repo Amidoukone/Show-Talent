@@ -28,6 +28,10 @@ export async function checkClubEnrollment(check) {
     confirmClubLink,
     endClubLink,
   } = require('../../functions/lib/club_links.js');
+  const {
+    setClubEnrollmentRight,
+    revokeClubEnrollment,
+  } = require('../../functions/lib/admin_account_actions.js');
   const email = require('../../functions/lib/email_delivery.js');
 
   const CLUB = 'integration_club_1';
@@ -206,6 +210,117 @@ export async function checkClubEnrollment(check) {
           return true;
         },
       );
+    });
+
+    /* ---------------- Cascade de revocation ---------------- */
+
+    const adminRequest = (data) => ({
+      auth: {uid: 'admin_operator_1', token: {admin: true}},
+      data,
+    });
+
+    // Une seule porte pour retirer le droit. Deux chemins dont l'un oublie la
+    // cascade est exactement ce que cette verification empeche de reintroduire.
+    await check('setClubEnrollmentRight ne retire pas le droit', 'allow', async () => {
+      await assert.rejects(
+        setClubEnrollmentRight.run(
+          adminRequest({uid: CLUB, granted: false}),
+        ),
+        (error) => {
+          assert.equal(error.code, 'invalid-argument');
+          assert.match(error.message, /revokeClubEnrollment/);
+          return true;
+        },
+      );
+    });
+
+    const declaredUid = 'integration_player_declared';
+    const confirmedUid = 'integration_player_confirmed';
+    const contestedUid = 'integration_player_contested';
+
+    await check('la revocation traite les trois etats differemment', 'allow', async () => {
+      const links = db.collection('player_club_links');
+      const base = {
+        clubUid: CLUB,
+        clubName: 'AS Integration',
+        declaredAt: new Date(),
+        declaredBy: CLUB,
+        declaredUnderAgreementRef: 'ACCORD-INT-001',
+      };
+      await links.doc('revoke_declared').set({
+        ...base, id: 'revoke_declared',
+        playerUid: declaredUid, status: 'declared',
+      });
+      await links.doc('revoke_confirmed').set({
+        ...base, id: 'revoke_confirmed',
+        playerUid: confirmedUid, status: 'confirmed',
+      });
+      await links.doc('revoke_contested').set({
+        ...base, id: 'revoke_contested',
+        playerUid: contestedUid, status: 'contested',
+      });
+      await db.collection('users').doc(confirmedUid).set({
+        uid: confirmedUid, role: 'joueur', authDisabled: false,
+        currentClubName: 'AS Integration',
+        clubAffiliation: {clubUid: CLUB, status: 'confirmed'},
+      });
+
+      const result = await revokeClubEnrollment.run(
+        adminRequest({uid: CLUB, reason: 'accord non renouvele'}),
+      );
+
+      assert.equal(result.data.cancelled, 1);
+      assert.equal(result.data.flaggedForReview, 1);
+      assert.equal(result.data.leftContested, 1);
+
+      // Le droit est parti : le club ne declare plus personne.
+      const club = (await db.collection('users').doc(CLUB).get()).data();
+      assert.equal(club.clubEnrollment ?? null, null);
+      assert.equal(club.clubEnrollmentRevokedReason, 'accord non renouvele');
+
+      // Une declaration non confirmee n'a jamais commence.
+      const declared = (await links.doc('revoke_declared').get()).data();
+      assert.equal(declared.status, 'ended');
+      assert.equal(declared.endedReason, 'club_enrollment_revoked');
+
+      // Une affiliation confirmee n'est pas defaite : le joueur l'a acceptee,
+      // et le lui retirer serait le punir d'une paperasse qui n'est pas la
+      // sienne. Elle est signalee, et la fiche cesse d'etre presentee comme
+      // adossee a un club habilite.
+      const confirmed = (await links.doc('revoke_confirmed').get()).data();
+      assert.equal(confirmed.status, 'confirmed');
+      assert.equal(confirmed.reviewRequired, true);
+      assert.equal(confirmed.reviewReason, 'club_enrollment_revoked');
+
+      const player = (await db.collection('users').doc(confirmedUid).get()).data();
+      assert.equal(player.currentClubName, 'AS Integration');
+      assert.equal(player.clubAffiliation.provenanceRevoked, true);
+
+      // Une contestation attendait deja l'administration.
+      const contested = (await links.doc('revoke_contested').get()).data();
+      assert.equal(contested.status, 'contested');
+      assert.equal(contested.reviewRequired ?? null, null);
+    });
+
+    await check('un club revoque ne declare plus personne', 'deny', () =>
+      enrollClubPlayer.run({
+        auth: {uid: CLUB, token: {}},
+        data: {
+          email: 'apres.revocation@example.invalid',
+          nom: 'Apres Revocation',
+          birthDate: adultBirthDate,
+        },
+      }));
+
+    // Relancer doit etre sans effet : une cascade interrompue se reprend, et
+    // une cascade rejouee ne doit pas recompter ni reecrire.
+    await check('la revocation est idempotente', 'allow', async () => {
+      const again = await revokeClubEnrollment.run(
+        adminRequest({uid: CLUB, reason: 'relance'}),
+      );
+      assert.equal(again.data.cancelled, 0);
+      assert.equal(again.data.flaggedForReview, 1);
+      assert.equal(again.data.leftContested, 1);
     });
   } finally {
     for (const stub of stubs) stub.mock.restore();

@@ -668,3 +668,142 @@ export const enrollClubPlayer = onCall(
     };
   },
 );
+
+/** Motif inscrit sur ce qu'une revocation a touche. */
+export const REVOCATION_REASON = "club_enrollment_revoked";
+
+/** Ce qu'une revocation a change. */
+export type RevocationCascade = {
+  /** Declarations annulees faute d'avoir ete confirmees. */
+  cancelled: number;
+  /** Affiliations confirmees signalees pour reexamen. */
+  flaggedForReview: number;
+  /** Contestations laissees en place pour l'administration. */
+  leftContested: number;
+};
+
+/**
+ * Applique a l'existant le retrait de l'habilitation d'un club.
+ *
+ * Retirer le droit d'enroler empeche les declarations futures, et cela seul ne
+ * suffit pas : il reste ce que le club a declare pendant qu'il etait habilite.
+ * Trois cas, et trois traitements differents.
+ *
+ * **Une declaration non confirmee est annulee.** Elle n'a jamais commence : le
+ * joueur ne s'est pas prononce, et la faire vivre reviendrait a laisser un
+ * club sans accord obtenir une affiliation apres coup. Statut `ended` plutot
+ * qu'un etat neuf, avec le motif en clair : un quatrieme etat obligerait
+ * chaque garde-fou a apprendre une nuance dont il n'a pas besoin, et tout ce
+ * qui compte ici est « ce rattachement n'est plus en cours ».
+ *
+ * **Une affiliation confirmee n'est pas defaite**, et c'est une correction de
+ * ce que le document de conception annoncait.
+ *
+ * Le joueur a lu ce que son club declarait et l'a accepte. Sa confirmation ne
+ * devient pas fausse parce que l'accord de son club a ete retire : il est bien
+ * dans ce club, et le lui retirer serait le punir d'une paperasse qui n'est pas
+ * la sienne. Ce que la revocation retire, c'est la caution d'Adfoot sur cette
+ * provenance, pas le fait lui-meme. L'affiliation reste donc en place,
+ * signalee pour reexamen, et la fiche cesse de presenter ce rattachement comme
+ * adosse a un club habilite.
+ *
+ * **Une contestation est laissee telle quelle.** Elle attend deja
+ * l'administration, et la clore ferait perdre la parole du joueur.
+ *
+ * Idempotent, et pagine : un club peut avoir declare des centaines de joueurs,
+ * et une revocation interrompue doit pouvoir etre relancee.
+ *
+ * @param {string} clubUid Club dont l'habilitation est retiree.
+ * @param {string} reason Motif saisi par l'administration.
+ * @param {string} adminUid Operateur qui revoque.
+ * @return {Promise<RevocationCascade>} Compte de ce qui a change.
+ */
+export async function cascadeClubEnrollmentRevocation(
+  clubUid: string,
+  reason: string,
+  adminUid: string,
+): Promise<RevocationCascade> {
+  const cascade: RevocationCascade = {
+    cancelled: 0,
+    flaggedForReview: 0,
+    leftContested: 0,
+  };
+
+  const pageSize = 200;
+  let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+
+  for (;;) {
+    let query = db
+      .collection(LINKS)
+      .where("clubUid", "==", clubUid)
+      .where("status", "in", OPEN_STATUSES)
+      .orderBy("declaredAt", "desc")
+      .limit(pageSize);
+    if (cursor) query = query.startAfter(cursor);
+
+    const page = await query.get();
+    if (page.empty) break;
+
+    const batch = db.batch();
+    for (const document of page.docs) {
+      const data = document.data();
+      const status = String(data["status"] ?? "");
+
+      if (status === LINK_STATUS.contested) {
+        cascade.leftContested += 1;
+        continue;
+      }
+
+      if (status === LINK_STATUS.declared) {
+        batch.set(document.ref, {
+          status: LINK_STATUS.ended,
+          endedReason: REVOCATION_REASON,
+          endedAt: fieldValue.serverTimestamp(),
+          endedBy: adminUid,
+          revocationReason: reason || null,
+          updatedAt: fieldValue.serverTimestamp(),
+        }, {merge: true});
+        cascade.cancelled += 1;
+        continue;
+      }
+
+      // Confirme : signale, pas defait.
+      batch.set(document.ref, {
+        reviewRequired: true,
+        reviewReason: REVOCATION_REASON,
+        reviewRequestedAt: fieldValue.serverTimestamp(),
+        reviewRequestedBy: adminUid,
+        revocationReason: reason || null,
+        updatedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+
+      const playerUid = String(data["playerUid"] ?? "");
+      if (playerUid) {
+        // La fiche garde le nom du club, qui est vrai, et cesse d'etre
+        // presentee comme adossee a un club habilite.
+        // Carte imbriquee et non cle pointee : `set` prend une cle contenant
+        // un point pour un nom de champ, la ou seul `update` y voit un chemin.
+        // La premiere version creait donc un champ litteralement appele
+        // « clubAffiliation.provenanceRevoked », a cote de l'affiliation,
+        // qu'aucun lecteur n'aurait trouve. Avec `merge: true`, une carte
+        // imbriquee se fond clef par clef, donc le nom du club et l'identifiant
+        // du rattachement survivent.
+        batch.set(db.collection("users").doc(playerUid), {
+          clubAffiliation: {
+            provenanceRevoked: true,
+            provenanceRevokedAt: fieldValue.serverTimestamp(),
+          },
+          updatedAt: fieldValue.serverTimestamp(),
+        }, {merge: true});
+      }
+      cascade.flaggedForReview += 1;
+    }
+
+    await batch.commit();
+
+    if (page.size < pageSize) break;
+    cursor = page.docs[page.size - 1];
+  }
+
+  return cascade;
+}

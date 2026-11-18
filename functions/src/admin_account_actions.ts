@@ -11,6 +11,7 @@ import {auth, db, fieldValue, storage} from "./firebase";
 import {cvObjectPath} from "./cv_view";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
 import {ENROLLER_ROLE, MAX_ENROLLMENT_VALIDITY_MS} from "./club_enrollment";
+import {cascadeClubEnrollmentRevocation} from "./club_links";
 import {
   LOW_CPU_CALLABLE_OPTIONS,
   assertAdminCaller,
@@ -1723,31 +1724,21 @@ export const setClubEnrollmentRight = onCall(
       );
     }
 
+    // Une seule porte pour retirer le droit, et c'est revokeClubEnrollment.
+    //
+    // Ce callable a d'abord accepte `granted: false`, ce qui donnait deux
+    // chemins de retrait dont un seul applique la cascade sur ce que le club a
+    // declare pendant qu'il etait habilite. Deux chemins dont l'un oublie
+    // l'essentiel est exactement le genre de choix qui se paie une fois en
+    // production : l'operateur prend celui qui ne cascade pas, les
+    // declarations non confirmees continuent de vivre, et personne ne voit
+    // l'ecart avant qu'un joueur apparaisse rattache a un club sans accord.
     if (!granted) {
-      // Efface, et non ramene a une forme expiree : un club dont
-      // l'habilitation est retiree doit etre indiscernable d'un club qui n'en
-      // a jamais eu, sinon chaque garde-fou devrait apprendre un troisieme
-      // etat dont il n'a pas besoin. Les fiches deja declarees ne sont pas
-      // touchees ici : leur sort est celui de la cascade de revocation, qui
-      // est une autre decision.
-      await target.userRef.set(
-        {
-          clubEnrollment: fieldValue.delete(),
-          clubEnrollmentUpdatedAt: fieldValue.serverTimestamp(),
-          clubEnrollmentUpdatedBy: adminUid,
-          updatedAt: fieldValue.serverTimestamp(),
-        },
-        {merge: true},
+      throw new HttpsError(
+        "invalid-argument",
+        "Pour retirer l'habilitation, utilisez revokeClubEnrollment : le " +
+          "retrait doit aussi traiter ce que le club a deja declare.",
       );
-
-      logger.info("club enrollment right cleared", {uid, adminUid});
-
-      return {
-        success: true,
-        code: "club_enrollment_cleared",
-        message: "Habilitation retiree.",
-        data: {...buildManagedAccountSummary(target), granted: false},
-      };
     }
 
     const agreementRef = getString(request.data, "agreementRef")
@@ -1796,6 +1787,84 @@ export const setClubEnrollmentRight = onCall(
         granted: true,
         agreementRef,
         validUntil: validUntil.toISOString(),
+      },
+    };
+  },
+);
+
+/**
+ * Retire a un club son habilitation, et traite ce qu'il a deja declare.
+ *
+ * C'est le levier qui rend la delegation sure. Habiliter dix clubs a creer des
+ * comptes sans pouvoir revenir dessus serait un cheque en blanc ; pouvoir
+ * retirer l'habilitation d'un seul geste, et voir cette decision s'appliquer a
+ * ce qui a ete declare, en fait une delegation surveillee.
+ *
+ * Le detail des trois traitements est dans
+ * cascadeClubEnrollmentRevocation, et le resume tient en trois phrases. Une
+ * declaration non confirmee est annulee, elle n'a jamais commence. Une
+ * affiliation confirmee n'est pas defaite, le joueur l'ayant acceptee, mais
+ * elle est signalee pour reexamen et la fiche cesse d'etre presentee comme
+ * adossee a un club habilite. Une contestation est laissee a
+ * l'administration, qui l'examinait deja.
+ *
+ * Le compte du club n'est pas touche, et celui des joueurs encore moins : ils
+ * appartiennent aux joueurs. Ce callable retire un droit, il ne supprime
+ * personne.
+ */
+export const revokeClubEnrollment = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const adminUid = await assertAdminCaller(request);
+    const uid = getTargetUid(request.data);
+    const reason = getString(request.data, "reason").trim().slice(0, 500);
+
+    const target = await loadManagedTarget(uid);
+    assertSafeAdminMutation(target, adminUid);
+    assertManagedTarget(target);
+
+    if (target.role !== ENROLLER_ROLE) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Seul un compte club porte une habilitation a declarer des joueurs.",
+      );
+    }
+
+    // Le droit part d'abord, la cascade ensuite. Dans cet ordre, une cascade
+    // interrompue laisse un club sans droit et des declarations a reprendre,
+    // ce qui se relance ; l'ordre inverse laisserait un club encore habilite
+    // declarer pendant qu'on nettoie derriere lui.
+    await target.userRef.set(
+      {
+        clubEnrollment: fieldValue.delete(),
+        clubEnrollmentUpdatedAt: fieldValue.serverTimestamp(),
+        clubEnrollmentUpdatedBy: adminUid,
+        clubEnrollmentRevokedAt: fieldValue.serverTimestamp(),
+        clubEnrollmentRevokedBy: adminUid,
+        clubEnrollmentRevokedReason: reason || null,
+        updatedAt: fieldValue.serverTimestamp(),
+      },
+      {merge: true},
+    );
+
+    const cascade = await cascadeClubEnrollmentRevocation(
+      uid,
+      reason,
+      adminUid,
+    );
+
+    logger.info("club enrollment revoked", {uid, adminUid, ...cascade});
+
+    return {
+      success: true,
+      code: "club_enrollment_revoked",
+      message:
+        `Habilitation retiree. ${cascade.cancelled} declaration(s) annulee(s), ` +
+        `${cascade.flaggedForReview} affiliation(s) a reexaminer.`,
+      data: {
+        ...buildManagedAccountSummary(target),
+        granted: false,
+        ...cascade,
       },
     };
   },
