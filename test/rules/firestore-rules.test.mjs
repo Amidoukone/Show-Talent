@@ -23,7 +23,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   doc, getDoc, getDocs, collection, query, where, orderBy, limit, setDoc, updateDoc, deleteDoc,
-  serverTimestamp, increment, arrayUnion, writeBatch,
+  serverTimestamp, increment, arrayUnion, writeBatch, deleteField,
 } from 'firebase/firestore';
 
 const REPO = path.resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -79,8 +79,20 @@ async function seed() {
       [RIVAL, 'joueur'], [OUTSIDER, 'joueur'], [MINOR, 'joueur'],
       [VERIFIED_SCOUT, 'recruteur'],
     ]) {
+      // Dossier soumis pour tous les comptes semes.
+      //
+      // Sans cette date, buildPublicProfileProjection ne projette plus un
+      // profil majeur, et les deux appels a syncPublicProfile plus bas
+      // effacaient alors la projection du recruteur. Tout ce qui en depend
+      // tombait en cascade, a commencer par l'envoi d'un message, puisque
+      // canReceiveMessages() exige justement l'existence de cette projection.
+      //
+      // Ces comptes representent des utilisateurs etablis, donc la soumission
+      // fait partie de leur etat normal. Le cas inverse a son propre controle,
+      // juste apres les deux synchronisations.
       const profile = {
         ...embedded(uid, role),
+        profileSubmittedAt: new Date(),
         authDisabled: false,
         ...(uid === MINOR ? {
           isMinorProfile: true,
@@ -174,6 +186,46 @@ await env.withSecurityRulesDisabled(async (ctx) => {
 });
 await syncPublicProfile(PLAYER);
 await syncPublicProfile(RECRUITER);
+
+// La porte de publication, prouvee par la vraie fonction et non par un
+// document seme a la main : un compte cree et actif qui n'a jamais soumis son
+// dossier n'obtient aucune projection, donc il n'est ni liste dans l'annuaire,
+// ni consultable par son uid, ni joignable par messagerie.
+await check('un dossier jamais soumis ne produit aucune projection', 'allow', async () => {
+  const uid = 'jamais_soumis_1';
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'users', uid), {
+      ...embedded(uid, 'joueur'),
+      authDisabled: false,
+      profilePublic: true,
+      isMinorProfile: false,
+    });
+    await setDoc(doc(ctx.firestore(), 'users', uid, 'private', 'contact'), {
+      birthDate: new Date('1998-04-12T00:00:00Z'),
+    });
+  });
+  await syncPublicProfile(uid);
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const projection = await getDoc(doc(ctx.firestore(), 'public_profiles', uid));
+    assert.equal(projection.exists(), false);
+  });
+});
+
+// Et la soumission la fait apparaitre, sans aucune autre intervention.
+await check('soumettre son dossier publie la projection', 'allow', async () => {
+  const uid = 'jamais_soumis_1';
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await updateDoc(doc(ctx.firestore(), 'users', uid), {
+      profileSubmittedAt: new Date(),
+    });
+  });
+  await syncPublicProfile(uid);
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const projection = await getDoc(doc(ctx.firestore(), 'public_profiles', uid));
+    assert.equal(projection.exists(), true);
+    assert.equal(projection.data().uid, uid);
+  });
+});
 await check('le flux de videos adultes reste accessible par requete', 'allow', () =>
   getDocs(query(collection(player, 'videos'), where('status', '==', 'ready'), where('publicFeedVisible', '==', true), limit(20))));
 await check('la recherche multi-auteurs publique exclut les videos protegees', 'allow', async () => {
@@ -695,6 +747,64 @@ await check("glisser une verification de profil dans l'acceptation", 'deny', () 
     acceptedTermsVersion: '1.0',
     acceptedTermsAt: serverTimestamp(),
     profileVerified: true,
+  }));
+
+/* ---------------- Soumission du dossier ---------------- */
+
+// Ce champ est la decision de publication : buildPublicProfileProjection
+// refuse de projeter un profil majeur qui ne le porte pas. La porte d'ecriture
+// doit donc etre aussi etroite que celle des CGU juste au-dessus.
+
+await check('un joueur soumet son dossier a l examen', 'allow', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    profileSubmittedAt: serverTimestamp(),
+  }));
+
+await check('resoumettre un dossier corrige', 'allow', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    profileSubmittedAt: serverTimestamp(),
+  }));
+
+await check('une soumission sans horodatage serveur', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    profileSubmittedAt: new Date('2020-01-01T00:00:00Z'),
+  }));
+
+// Pas de desoumission : la valeur se remplace, elle ne s'effface pas. Un
+// profil publie ne doit pas pouvoir redevenir invisible par ce chemin-la,
+// l'ecran de reglages servant deja a se masquer.
+await check('effacer sa date de soumission', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    profileSubmittedAt: deleteField(),
+  }));
+
+await check('soumettre le dossier d un autre', 'deny', () =>
+  updateDoc(doc(player, 'users', RIVAL), {
+    profileSubmittedAt: serverTimestamp(),
+  }));
+
+// Meme garde que pour les CGU : la porte n'autorise que ce champ, jamais un
+// champ sensible qui voyagerait avec.
+await check('glisser une verification dans la soumission', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    profileSubmittedAt: serverTimestamp(),
+    profileVerified: true,
+  }));
+
+await check('glisser un role dans la soumission', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    profileSubmittedAt: serverTimestamp(),
+    role: 'admin',
+  }));
+
+// profilePublic reste une preference, ecrite par l'ecran de reglages. La
+// retirer au proprietaire aurait ete une regression de confidentialite
+// deguisee en durcissement : elle n'accorde plus aucune publication, puisque
+// seule la soumission la declenche.
+await check('un joueur se masque lui-meme', 'allow', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    profilePublic: false,
+    updatedAt: serverTimestamp(),
   }));
 
 /* ---------------- Droits d'acces (membership) ---------------- */

@@ -121,6 +121,36 @@ service cloud.firestore {
         request.resource.data.acceptedTermsAt == request.time;
     }
 
+    // Soumettre son dossier a l'examen est une ecriture a part, pour la meme
+    // raison que l'acceptation des CGU juste au-dessus : canUpdateOwnProfile()
+    // porte l'invariant d'invalidation du badge verifie, et personne ne doit
+    // perdre son badge pour avoir appuye sur « soumettre ».
+    //
+    // Ce champ est la decision de publication, et il est la seule porte.
+    // buildPublicProfileProjection() refuse de projeter un profil majeur qui
+    // ne l'a pas. profilePublic et allowMessages restent, eux, modifiables par
+    // leur proprietaire : ce sont des preferences de confidentialite, ecrites
+    // par l'ecran de reglages, et elles ne peuvent plus accorder une
+    // publication que ce champ seul declenche. Retirer au joueur le droit de
+    // se masquer aurait ete une regression de confidentialite deguisee en
+    // durcissement.
+    //
+    // L'horodatage doit etre celui du serveur. Une valeur fournie par le
+    // client ferait de la date de soumission une declaration de l'interesse,
+    // alors qu'elle sert a mesurer un delai de traitement.
+    //
+    // Pas de desoumission : la valeur peut etre remplacee par une plus recente
+    // (un dossier corrige est resoumis), jamais effacee. La presence du champ
+    // est exigee explicitement, et non deduite de la comparaison : lire un
+    // champ absent est une erreur d'evaluation en regles Firestore, donc un
+    // refus, mais un refus par accident se transforme un jour en autorisation
+    // par accident.
+    function canSubmitOwnProfileForReview() {
+      return changesOnly(["profileSubmittedAt"]) &&
+        "profileSubmittedAt" in request.resource.data &&
+        request.resource.data.profileSubmittedAt == request.time;
+    }
+
     function canUpdateOwnChatPresence() {
       return changesOnly(["activeConversationId", "activeAt"]) &&
         (
@@ -730,6 +760,7 @@ service cloud.firestore {
         (
           canUpdateOwnChatPresence() ||
           canAcceptOwnTerms() ||
+          canSubmitOwnProfileForReview() ||
           canUpdateOwnProfile()
         );
       // Account deletion must pass through deleteOwnAccount so Auth, Storage,

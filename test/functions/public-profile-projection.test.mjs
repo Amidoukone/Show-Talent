@@ -48,8 +48,64 @@ test('adult birth date remains eligible for the existing projection', () => {
   birthday.setUTCFullYear(birthday.getUTCFullYear() - 18);
   assert.equal(requiresMinorProtection(birthday), false);
   assert.ok(buildPublicProfileProjection('adult-1', {
-    nom: 'Joueur adulte', role: 'joueur',
+    nom: 'Joueur adulte', role: 'joueur', profileSubmittedAt: new Date(),
   }, false));
+});
+
+test('aucune projection avant soumission du dossier', () => {
+  // Le cas que ce controle existe pour fermer : un compte cree, actif, jamais
+  // soumis. Il etait projete par defaut, donc liste dans l'annuaire de
+  // contact des sa creation. Inoffensif tant qu'un administrateur decidait de
+  // chaque compte ; intenable des que des clubs enrolent leurs joueurs.
+  const neuf = {nom: 'Joueur neuf', role: 'joueur', profilePublic: true};
+  assert.equal(buildPublicProfileProjection('new-1', neuf, false), null);
+
+  // Demander la visibilite ne l'accorde pas. profilePublic reste une
+  // preference ecrite par l'ecran de reglages, et la soumission est la porte.
+  assert.equal(
+    buildPublicProfileProjection('new-2', {...neuf, allowMessages: true}, false),
+    null,
+  );
+
+  // Un dossier refuse a ete decide, et decide contre.
+  assert.equal(
+    buildPublicProfileProjection(
+      'new-3', {...neuf, profileVerificationStatus: 'rejected'}, false,
+    ),
+    null,
+  );
+});
+
+test('trois etats valent soumission, et le troisieme est une transition', () => {
+  const base = {nom: 'Joueur', role: 'joueur'};
+
+  // Le chemin normal.
+  assert.ok(buildPublicProfileProjection(
+    'ok-1', {...base, profileSubmittedAt: new Date()}, false,
+  ));
+
+  // L'administration a tranche, ce qui vaut mieux qu'une soumission.
+  assert.ok(buildPublicProfileProjection(
+    'ok-2', {...base, profileVerified: true}, false,
+  ));
+  assert.ok(buildPublicProfileProjection(
+    'ok-3', {...base, profileVerificationStatus: 'verified'}, false,
+  ));
+
+  // Tolerance de transition : l'etat dans lequel tombe un profil verifie que
+  // son proprietaire vient de modifier. Ces comptes avaient soumis avant que
+  // le champ existe, et les depublier au deploiement serait gratuit.
+  assert.ok(buildPublicProfileProjection(
+    'ok-4', {...base, profileVerificationStatus: 'pending'}, false,
+  ));
+});
+
+test('soumettre un dossier reveille la synchronisation', () => {
+  // Sans cela la soumission n'aurait aucun effet visible : le declencheur ne
+  // se reveille que lorsque publicProfileChanged repond vrai.
+  const avant = {nom: 'Awa', role: 'joueur'};
+  const apres = {...avant, profileSubmittedAt: new Date()};
+  assert.equal(publicProfileChanged('player-9', avant, apres), true);
 });
 
 test('search index retains complete football terms after a long name and bio', () => {
@@ -64,6 +120,7 @@ test('search index retains complete football terms after a long name and bio', (
     nationalities: ['BF', 'CI'],
     bio: Array.from({length: 50}, (_, i) => `performance${i}`).join(' '),
     isSearchable: true,
+    profileSubmittedAt: new Date(),
   });
 
   assert.ok(profile);
@@ -74,7 +131,11 @@ test('search index retains complete football terms after a long name and bio', (
 });
 
 test('chat presence does not rewrite the public profile', () => {
-  const before = {nom: 'Awa', role: 'joueur', activeAt: 1};
+  // Le dossier est soumis : sans cela les deux projections seraient nulles et
+  // ce test comparerait deux absences, ce qui ne dit rien de la presence.
+  const before = {
+    nom: 'Awa', role: 'joueur', activeAt: 1, profileSubmittedAt: new Date(),
+  };
   const after = {...before, activeAt: 2, activeConversationId: 'chat-1'};
   assert.equal(publicProfileChanged('player-1', before, after), false);
   assert.equal(publicProfileChanged('player-1', before, {...after, city: 'Bamako'}), true);

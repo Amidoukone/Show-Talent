@@ -444,6 +444,29 @@ class UserRepository {
         .timeout(firestoreWriteTimeout);
   }
 
+  /// Soumet le dossier de [uid] a l'examen d'Adfoot.
+  ///
+  /// C'est la decision de publication, et le seul geste qui la declenche :
+  /// `buildPublicProfileProjection` refuse de projeter un profil majeur sans
+  /// cette date, donc un dossier jamais soumis n'est ni liste dans
+  /// l'annuaire, ni consultable, ni joignable par messagerie.
+  ///
+  /// Ecriture isolee, comme [acceptTerms] : la regle qui l'autorise
+  /// (`canSubmitOwnProfileForReview`) n'accepte que ce seul champ, ce qui
+  /// evite a la soumission de traverser l'invariant d'invalidation du badge
+  /// verifie. Resoumettre est permis, effacer ne l'est pas.
+  ///
+  /// L'horodatage est celui du serveur, parce qu'il sert a mesurer un delai de
+  /// traitement et non a enregistrer ce que l'interesse declare.
+  Future<void> submitProfileForReview({required String uid}) async {
+    await _usersCollection
+        .doc(uid)
+        .update(<String, dynamic>{
+          'profileSubmittedAt': FieldValue.serverTimestamp(),
+        })
+        .timeout(firestoreWriteTimeout);
+  }
+
   /// How many further goes the background retry gets after the first failure.
   static const int _fcmTokenRetryAttempts = 3;
 

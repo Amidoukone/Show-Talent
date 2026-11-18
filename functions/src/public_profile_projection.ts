@@ -191,6 +191,48 @@ function copyField(
 }
 
 /**
+ * Si le dossier est entre dans le circuit d'examen.
+ *
+ * C'est la decision de publication, et la seule. Jusqu'ici un compte adulte
+ * actif etait projete par defaut (`profilePublic !== false`), ce qui etait
+ * sans danger tant que chaque compte existait parce qu'un administrateur
+ * l'avait cree : l'invitation etait la decision. Des lors que des clubs
+ * enrolent eux-memes leurs joueurs, la decision doit redevenir explicite,
+ * faute de quoi chaque fiche declaree devient publique au passage.
+ *
+ * Trois etats comptent comme soumis, et le troisieme est une tolerance de
+ * transition :
+ *
+ * - `profileSubmittedAt` present : le proprietaire a soumis son dossier. C'est
+ *   le chemin normal, et la regle canSubmitOwnProfileForReview() en est la
+ *   seule porte d'ecriture.
+ * - `profileVerified` vrai, ou le statut « verified » : l'administration a
+ *   tranche, ce qui vaut mieux qu'une soumission.
+ * - le statut « pending » : l'etat dans lequel tombe un profil verifie que son
+ *   proprietaire vient de modifier. Ces comptes avaient soumis avant que ce
+ *   champ existe, et les depublier au deploiement serait une regression
+ *   gratuite.
+ *
+ * « rejected » n'est volontairement pas de la liste : un dossier refuse a ete
+ * decide, et decide contre. Et un compte « unverified » sans date de
+ * soumission n'a jamais rien demande, ce qui est exactement le cas que cette
+ * fonction existe pour fermer.
+ *
+ * @param {FirebaseFirestore.DocumentData} source Document utilisateur interne.
+ * @return {boolean} Si le profil peut etre publie.
+ */
+function hasSubmittedProfileForReview(
+  source: FirebaseFirestore.DocumentData,
+): boolean {
+  if (source.profileSubmittedAt != null) return true;
+  if (source.profileVerified === true) return true;
+  const status = String(source.profileVerificationStatus ?? "")
+    .trim()
+    .toLowerCase();
+  return status === "pending" || status === "verified";
+}
+
+/**
  * Builds the only user shape mobile clients may read for another account.
  * Private profiles keep a small messaging directory identity; their profile,
  * CV reference, social graph and account administration data are omitted.
@@ -246,6 +288,16 @@ export function buildPublicProfileProjection(
     });
     return minorProjection;
   }
+
+  // Aucune projection avant soumission du dossier. Un profil non soumis
+  // n'existe pas publiquement : il n'est ni liste dans l'annuaire, ni
+  // consultable par son uid, ni joignable par messagerie, puisque
+  // canReceiveMessages() exige justement l'existence de cette projection.
+  //
+  // La branche mineur au-dessus n'a pas besoin de ce controle : elle exige
+  // deja minorProfileApproved, qui est une decision d'administration, donc une
+  // decision de publication plus forte que la soumission.
+  if (!hasSubmittedProfileForReview(source)) return null;
 
   const projection: FirebaseFirestore.DocumentData = {uid};
   for (const field of DIRECTORY_FIELDS) copyField(source, projection, field);
