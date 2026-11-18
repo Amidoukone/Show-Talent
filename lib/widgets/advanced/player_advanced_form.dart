@@ -6,6 +6,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/football_vocabulary.dart';
 import '../../models/player_football_profile.dart';
 import '../../models/user.dart';
+import '../../utils/contact_redaction.dart';
 import '../../utils/country_codes.dart';
 import '../../utils/football_vocabulary_labels.dart';
 import '../ad_button.dart';
@@ -431,6 +432,14 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
                 labelText: l10n.profileCurrentClubLabel,
               ),
               textCapitalization: TextCapitalization.words,
+              // Ce champ ecrit `currentClubName`, que la projection expurge
+              // avant publication. Sans ce refus, un numero glisse ici
+              // disparaissait de la fiche publique sans un mot, et c'est le
+              // seul champ libre de ce formulaire qui parte dans une surface
+              // publique.
+              validator: (value) => containsContactDetails(value)
+                  ? l10n.editProfileContactDetailsValidator
+                  : null,
             ),
             const SizedBox(height: 12),
 

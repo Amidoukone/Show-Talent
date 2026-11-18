@@ -991,6 +991,7 @@
   "editProfileDisplayNameLabel": "Nom affiché",
   "editProfileFullNameLabel": "Nom complet",
   "editProfileNameRequiredValidator": "Le nom est requis.",
+  "editProfileContactDetailsValidator": "Retirez le numéro ou l'adresse e-mail de ce champ. Les prises de contact passent par Adfoot, qui transmet aux personnes concernées.",
   "editProfileHeaderTitlePlayer": "Profil joueur",
   "editProfileHeaderTitleClub": "Profil club",
   "editProfileHeaderTitleAgent": "Profil agent",

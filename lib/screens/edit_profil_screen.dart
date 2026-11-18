@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/controller/profile_controller.dart';
 import 'package:adfoot/theme/ad_colors.dart';
+import 'package:adfoot/utils/contact_redaction.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
 import 'package:adfoot/widgets/ad_button.dart';
 import 'package:adfoot/widgets/ad_dialogs.dart';
@@ -214,12 +215,32 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     int maxLines = 1,
     String? Function(String?)? validator,
     String? hint,
+    bool screenForContactDetails = true,
   }) {
     return TextFormField(
       controller: controller,
       keyboardType: keyboardType,
       maxLines: maxLines,
-      validator: validator,
+      // Le refus des coordonnees est porte ici, et non champ par champ.
+      //
+      // Le serveur expurge avant de publier, donc un numero saisi dans une
+      // biographie disparaissait de la fiche publique sans un mot. Une
+      // disparition silencieuse passe pour un bogue. Ce refus-ci dit ce qui
+      // ne va pas et ou, sous le champ fautif.
+      //
+      // Actif par defaut : le risque n'est pas qu'un champ soit controle a
+      // tort, c'est qu'un champ ajoute plus tard soit oublie. Les rares
+      // exceptions se declarent, et se justifient.
+      validator: (value) {
+        final fieldError = validator?.call(value);
+        if (fieldError != null) return fieldError;
+        if (screenForContactDetails && containsContactDetails(value)) {
+          return AppLocalizations.of(
+            context,
+          )!.editProfileContactDetailsValidator;
+        }
+        return null;
+      },
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
@@ -735,6 +756,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                                   label: l10n.editProfilePhoneLabel,
                                   icon: Icons.phone_outlined,
                                   keyboardType: TextInputType.phone,
+                                  // Le champ dont le contenu est un numero.
+                                  // Il va dans users/{uid}/private/contact, en
+                                  // lecture proprietaire et administration, et
+                                  // ne figure dans aucune surface publique :
+                                  // c'est justement l'endroit prevu pour cette
+                                  // donnee, pas un contournement.
+                                  screenForContactDetails: false,
                                 ),
                                 const SizedBox(height: 12),
                                 _buildTextField(
@@ -838,6 +866,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                                         : l10n.profileRecruitmentsLabel,
                                     icon: Icons.how_to_reg_outlined,
                                     keyboardType: TextInputType.number,
+                                    // Un compteur, pas du texte libre, et
+                                    // absent des champs que le serveur
+                                    // expurge. Un agent prolifique a sept
+                                    // chiffres de placements serait refuse
+                                    // pour rien.
+                                    screenForContactDetails: false,
                                     validator: (value) =>
                                         _validateOptionalNonNegativeInt(
                                           l10n,

@@ -815,6 +815,7 @@
   "editProfileDisplayNameLabel": "Display name",
   "editProfileFullNameLabel": "Full name",
   "editProfileNameRequiredValidator": "Name is required.",
+  "editProfileContactDetailsValidator": "Remove the phone number or email address from this field. Introductions go through Adfoot, which passes them on to the people concerned.",
   "editProfileHeaderTitlePlayer": "Player profile",
   "editProfileHeaderTitleClub": "Club profile",
   "editProfileHeaderTitleAgent": "Agent profile",
