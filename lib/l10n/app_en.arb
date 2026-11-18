@@ -1052,5 +1052,7 @@
   "clubVideoRefuseConfirmMessage": "This video will not be published. It is not deleted: Adfoot keeps it in case of a disagreement with your club.",
   "clubVideoAcceptedTitle": "Agreement recorded",
   "clubVideoRefusedTitle": "Refusal recorded",
-  "clubVideoActionFailedTitle": "Action unavailable"
+  "clubVideoActionFailedTitle": "Action unavailable",
+  "messagingMediatedTitle": "Messages go through Adfoot",
+  "messagingMediatedMessage": "To protect players, direct messages between accounts are closed. Write to Adfoot: we pass it on to the people concerned and get back to you."
 }

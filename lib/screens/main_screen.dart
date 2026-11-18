@@ -15,6 +15,7 @@ import 'package:adfoot/screens/opportunities_screen.dart';
 import 'package:adfoot/screens/profile_screen.dart';
 import 'package:adfoot/screens/terms_acceptance_screen.dart';
 import 'package:adfoot/models/user.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/legal/terms_acceptance_service.dart';
 import 'package:adfoot/services/notification_route.dart';
 import 'package:adfoot/utils/account_role_policy.dart';
@@ -138,6 +139,12 @@ class _MainScreenState extends State<MainScreen> {
     _listenNotificationRoutes();
     unawaited(userController.ensureCurrentUserHydrated());
     unawaited(_refreshTermsConfig());
+    // La politique de messagerie, lue au meme moment et avec la meme
+    // tolerance : un echec laisse le produit tel qu'il etait, et la regle
+    // Firestore reste l'autorite. Sans cette lecture le cache resterait au
+    // defaut direct, et un utilisateur verrait un bouton d'envoi que le
+    // serveur refuserait sans rien expliquer.
+    unawaited(MessagingPolicyService().fetch());
   }
 
   /// Picks up a terms version raised server-side since this build shipped.

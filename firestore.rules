@@ -77,6 +77,62 @@ service cloud.firestore {
         canReceiveMessages(request.resource.data.utilisateurIds[0]);
     }
 
+    // Messagerie en etoile : la seule conversation qui existe est entre un
+    // utilisateur et Adfoot.
+    //
+    // Demande par les clubs partenaires, qui ne s'inscriront pas si leurs
+    // joueurs peuvent etre sollicites directement. Techniquement ce n'est pas
+    // un pipeline a construire mais une restriction a poser : toute
+    // l'interface de messagerie, les notifications, les blocages, les
+    // signalements et l'historique restent en place, et la collection des
+    // demandes professionnelles existe deja avec son suivi agence.
+    //
+    // Derriere un interrupteur dans `config/messaging`, qui est deja lisible
+    // par tous les clients et ecrit par le serveur seul. Deux raisons. La
+    // premiere est reglementaire : coordonner les mises en relation rapproche
+    // Adfoot de l'activite d'intermediaire, et l'avis juridique n'est pas
+    // rendu. La seconde est operationnelle : si tout arrive dans une seule
+    // boite, il faut repondre, et une boite muette abime la confiance plus
+    // vite qu'une fonctionnalite absente. Les deux se decident apres mesure,
+    // pas avant, et refermer ne doit pas demander de publier un build.
+    //
+    // Les comptes Adfoot sont nommes dans ce document et non reconnus a leur
+    // `role`, qui est modifiable par une console ou une mauvaise fusion, ni a
+    // leur claim, qu'une regle ne peut pas lire sur un autre utilisateur. Une
+    // liste ecrite par le serveur est la seule designation qui tienne ici.
+    //
+    // Le controle porte sur l'ouverture d'une conversation, pas sur l'envoi
+    // dans une conversation existante. Une sollicitation est un premier
+    // contact ; une conversation deja ouverte est un contact deja autorise, et
+    // la couper au milieu d'un echange en cours couterait la confiance de ses
+    // deux participants sans rien proteger. Fermer aussi les anciennes est une
+    // decision distincte, qui demande de prevenir les interesses avant de
+    // couper, et elle n'est pas prise ici.
+    function messagingConfig() {
+      let path = /databases/$(database)/documents/config/messaging;
+      return exists(path) ? get(path).data : {};
+    }
+
+    function mediatedMessagingEnabled() {
+      return messagingConfig().get("mediatedOnly", false) == true;
+    }
+
+    function isAdfootSupportUid(uid) {
+      return uid in messagingConfig().get("supportUids", []);
+    }
+
+    /// Si cette paire est autorisee a ouvrir une conversation.
+    ///
+    /// Hors mode mediatise, rien ne change. En mode mediatise, l'une des deux
+    /// parties doit etre un compte Adfoot : un utilisateur ecrit au support,
+    /// le support lui repond, et deux utilisateurs ne se parlent plus
+    /// directement.
+    function conversationPairIsAllowed(utilisateurIds) {
+      return !mediatedMessagingEnabled() ||
+        isAdfootSupportUid(utilisateurIds[0]) ||
+        isAdfootSupportUid(utilisateurIds[1]);
+    }
+
     function conversationParticipantsCanMessage(utilisateurIds) {
       return utilisateurIds is list && utilisateurIds.size() == 2 &&
         hasUserDoc(utilisateurIds[0]) &&
@@ -994,6 +1050,7 @@ service cloud.firestore {
       allow create: if signedInAndActive() &&
         request.auth.uid in request.resource.data.utilisateurIds &&
         conversationParticipantsCanMessage(request.resource.data.utilisateurIds) &&
+        conversationPairIsAllowed(request.resource.data.utilisateurIds) &&
         request.resource.data.readableBy == request.resource.data.utilisateurIds &&
         !isCurrentUserMinor() &&
         conversationTargetCanReceiveMessages() &&

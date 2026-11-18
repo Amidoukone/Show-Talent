@@ -1,0 +1,110 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import 'package:adfoot/services/app_logger.dart';
+
+/// Ce que `config/messaging` dit de la messagerie.
+///
+/// Miroir client des fonctions `mediatedMessagingEnabled()` et
+/// `isAdfootSupportUid()` de firestore.rules. Les deux doivent lire le même
+/// document : la règle est l'autorité, et ce miroir n'existe que pour éviter
+/// de proposer un bouton que le serveur refusera.
+class MessagingPolicy {
+  const MessagingPolicy({
+    this.mediatedOnly = false,
+    this.supportUids = const <String>[],
+  });
+
+  /// Si la seule conversation permise est celle avec Adfoot.
+  ///
+  /// Demandé par les clubs partenaires, qui ne s'inscriront pas si leurs
+  /// joueurs peuvent être sollicités directement.
+  final bool mediatedOnly;
+
+  /// Les comptes Adfoot, nommés par le serveur.
+  ///
+  /// Pas reconnus à leur rôle : ce champ est modifiable par une console ou une
+  /// mauvaise fusion, et la règle Firestore ne s'y fie pas davantage.
+  final List<String> supportUids;
+
+  /// Le compte Adfoot à qui écrire, s'il y en a un.
+  String? get supportUid => supportUids.isEmpty ? null : supportUids.first;
+
+  bool isSupport(String uid) => supportUids.contains(uid);
+
+  /// Si une conversation peut s'ouvrir avec [uid].
+  bool canOpenConversationWith(String uid) =>
+      !mediatedOnly || isSupport(uid);
+
+  static const MessagingPolicy direct = MessagingPolicy();
+
+  factory MessagingPolicy.fromData(Map<String, dynamic> data) {
+    final raw = data['supportUids'];
+    return MessagingPolicy(
+      mediatedOnly: data['mediatedOnly'] == true,
+      supportUids: raw is List
+          ? raw
+                .map((entry) => entry?.toString().trim() ?? '')
+                .where((entry) => entry.isNotEmpty)
+                .toList(growable: false)
+          : const <String>[],
+    );
+  }
+}
+
+/// Lit et met en cache la politique de messagerie.
+///
+/// Le même patron que [FeatureFlagService], et pour les mêmes raisons :
+/// `config/` est lisible par tous les clients et écrit par le serveur seul,
+/// donc refermer ou rouvrir la messagerie médiatisée ne demande pas de
+/// publier un build.
+///
+/// Le défaut est la messagerie directe. Un échec de lecture ne doit pas
+/// couper la messagerie de tout le monde : il laisse le produit tel qu'il
+/// était, et la règle Firestore reste là pour refuser ce qui doit l'être.
+class MessagingPolicyService {
+  MessagingPolicyService._internal();
+  static final MessagingPolicyService _instance =
+      MessagingPolicyService._internal();
+  factory MessagingPolicyService() => _instance;
+
+  /// Résolu à l'usage et non à la construction, comme dans les autres services
+  /// de ce dossier : le singleton se crée avant que Firebase soit prêt.
+  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
+
+  MessagingPolicy _cached = MessagingPolicy.direct;
+  DateTime _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
+
+  MessagingPolicy get cached => _cached;
+
+  /// Remet le cache à zéro. Pour les tests, et pour une déconnexion.
+  void reset() {
+    _cached = MessagingPolicy.direct;
+    _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  Future<MessagingPolicy> fetch({
+    Duration maxAge = const Duration(minutes: 5),
+    FirebaseFirestore? firestore,
+  }) async {
+    final now = DateTime.now();
+    if (now.difference(_lastFetch) < maxAge) return _cached;
+
+    try {
+      final doc = await (firestore ?? _firestore)
+          .collection('config')
+          .doc('messaging')
+          .get();
+      _cached = MessagingPolicy.fromData(doc.data() ?? <String, dynamic>{});
+      _lastFetch = now;
+    } catch (error, stackTrace) {
+      AppLogger.warning(
+        'messaging policy fetch failed',
+        source: 'MessagingPolicyService.fetch',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    return _cached;
+  }
+}

@@ -827,6 +827,93 @@ await check('un joueur se masque lui-meme', 'allow', () =>
     updatedAt: serverTimestamp(),
   }));
 
+/* ---------------- Messagerie en etoile ---------------- */
+
+// La seule conversation qui existe est entre un utilisateur et Adfoot, quand
+// l'interrupteur est leve. Il est baisse par defaut, et les cas ci-dessus le
+// prouvent : toutes les conversations directes y ont fonctionne.
+
+const SUPPORT = 'adfoot_support_1';
+
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'users', SUPPORT), {
+    uid: SUPPORT,
+    nom: 'Support Adfoot',
+    role: 'admin',
+    authDisabled: false,
+    emailVerified: true,
+    isMinorProfile: false,
+    profileSubmittedAt: new Date(),
+  });
+  await setDoc(doc(ctx.firestore(), 'public_profiles', SUPPORT), {
+    uid: SUPPORT,
+    nom: 'Support Adfoot',
+    role: 'admin',
+    allowMessages: true,
+    isMinorProfile: false,
+  });
+  await setDoc(doc(ctx.firestore(), 'config', 'messaging'), {
+    mediatedOnly: true,
+    supportUids: [SUPPORT],
+  });
+});
+
+// L'interrupteur leve : deux utilisateurs ne s'ouvrent plus de conversation.
+await check('en mode mediatise, deux utilisateurs ne se parlent plus', 'deny', () =>
+  setDoc(doc(player, 'conversations', 'conv_mediated_direct'), {
+    utilisateurIds: [PLAYER, RECRUITER],
+    readableBy: [PLAYER, RECRUITER],
+  }));
+
+// Mais chacun peut ecrire a Adfoot, et c'est tout l'objet du mode.
+await check('en mode mediatise, un joueur ecrit a Adfoot', 'allow', () =>
+  setDoc(doc(player, 'conversations', 'conv_mediated_support'), {
+    utilisateurIds: [PLAYER, SUPPORT],
+    readableBy: [PLAYER, SUPPORT],
+  }));
+
+// Un compte qui se nommerait Adfoot sans figurer dans la configuration ne
+// l'est pas : la designation vient du document ecrit par le serveur, jamais
+// du champ `role`, qu'une console peut modifier.
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'users', 'faux_support'), {
+    uid: 'faux_support',
+    nom: 'Faux support',
+    role: 'admin',
+    authDisabled: false,
+    emailVerified: true,
+    isMinorProfile: false,
+  });
+});
+
+await check('un faux support ne devient pas un canal autorise', 'deny', () =>
+  setDoc(doc(player, 'conversations', 'conv_faux_support'), {
+    utilisateurIds: [PLAYER, 'faux_support'],
+    readableBy: [PLAYER, 'faux_support'],
+  }));
+
+// Une conversation deja ouverte continue de fonctionner : une sollicitation
+// est un premier contact, un echange en cours est un contact deja autorise.
+await check('en mode mediatise, un echange en cours continue', 'allow', () =>
+  setDoc(doc(player, 'conversations', CONV, 'messages', 'm_mediated'), {
+    expediteurId: PLAYER, destinataireId: RECRUITER,
+    contenu: 'Suite de notre echange.', estLu: false,
+  }));
+
+// Interrupteur rebaisse : la suite de la suite ne doit pas heriter du mode.
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'config', 'messaging'), {
+    mediatedOnly: false,
+    supportUids: [SUPPORT],
+  });
+});
+
+await check('interrupteur baisse, les conversations directes reviennent', 'allow', () =>
+  setDoc(doc(player, 'conversations', 'conv_direct_again'), {
+    utilisateurIds: [PLAYER, RECRUITER],
+    readableBy: [PLAYER, RECRUITER],
+  }));
+
 /* ---------------- Videos deposees par un club ---------------- */
 
 // Le club controle le dossier sportif, jamais la personne. Appliquee aux

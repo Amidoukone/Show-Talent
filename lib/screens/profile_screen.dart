@@ -36,6 +36,7 @@ import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/utils/country_codes.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:adfoot/screens/club_squad_screen.dart';
 import 'package:adfoot/widgets/club_link_pending_notice.dart';
@@ -762,6 +763,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _canSendMessage(AppUser user) {
     final currentUser = Get.find<UserController>().user ?? _authController.user;
     if (currentUser == null) return false;
+    // Messagerie mediatisee : la seule conversation qui existe est celle avec
+    // Adfoot. Le bouton disparait donc sur les autres fiches, et le message
+    // qui le remplace dit ou ecrire.
+    //
+    // La regle Firestore est l'autorite et refuserait de toute facon. Ce
+    // controle-ci evite de proposer une action vouee a echouer, ce qui se lit
+    // comme un bogue et non comme une regle.
+    if (!MessagingPolicyService().cached.canOpenConversationWith(user.uid)) {
+      return false;
+    }
     if (user.isMinorProfile) return currentUser.isVerifiedRecruiter;
     return currentUser.allowMessages && user.allowMessages;
   }
@@ -774,6 +785,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final isRecipientDisabled = !user.allowMessages;
 
     final l10n = AppLocalizations.of(context)!;
+
+    // Le mode mediatise passe avant les preferences : si la messagerie
+    // directe est fermee, dire a l'utilisateur que son destinataire a
+    // desactive ses messages serait faux, et il chercherait a le contacter
+    // autrement plutot qu'a passer par Adfoot.
+    final policy = MessagingPolicyService().cached;
+    if (!policy.canOpenConversationWith(user.uid)) {
+      AdFeedback.info(
+        l10n.messagingMediatedTitle,
+        l10n.messagingMediatedMessage,
+      );
+      return;
+    }
+
     String message;
     if (isSenderDisabled && isRecipientDisabled) {
       message = l10n.profileMessagingDisabledBothMessage;

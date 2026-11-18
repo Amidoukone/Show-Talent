@@ -1276,5 +1276,7 @@
   "clubVideoRefuseConfirmMessage": "Cette vidéo ne sera pas publiée. Elle n’est pas supprimée : Adfoot la conserve en cas de désaccord avec votre club.",
   "clubVideoAcceptedTitle": "Accord enregistré",
   "clubVideoRefusedTitle": "Refus enregistré",
-  "clubVideoActionFailedTitle": "Action impossible"
+  "clubVideoActionFailedTitle": "Action impossible",
+  "messagingMediatedTitle": "Les échanges passent par Adfoot",
+  "messagingMediatedMessage": "Pour protéger les joueurs, les messages directs entre comptes sont fermés. Écrivez à Adfoot : nous transmettons aux personnes concernées et vous recontactons."
 }
