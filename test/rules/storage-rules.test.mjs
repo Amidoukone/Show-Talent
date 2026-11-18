@@ -244,8 +244,21 @@ await check("un tiers depose un CV sur le chemin d'un joueur", 'deny', () =>
 
 // profilePublic is what the setting screen toggles, and reading a CV is the
 // one place where it is enforced server-side.
-await check("un recruteur lit le CV d'un profil public", 'allow', () =>
+await check("un recruteur verifie lit le CV d'un profil public", 'allow', () =>
   getBytes(ref(recruiter, `cvs/${PLAYER}/cv_1.pdf`)));
+
+// Le CV porte le telephone et l'e-mail en clair, deux donnees retirees de
+// toute surface publique. Son audience suit donc celle du passeport depuis le
+// 2026-11-18 : un recruteur non verifie n'y accede plus, alors qu'il y
+// accedait librement sur un profil majeur jusque-la.
+await check("un recruteur non verifie ne lit pas le CV d'un profil public", 'deny', () =>
+  getBytes(ref(env.authenticatedContext(UNVERIFIED_SCOUT).storage(), `cvs/${PLAYER}/cv_1.pdf`)));
+
+// Un joueur n'est pas un recruteur verifie : il ne lit plus le CV public d'un
+// autre joueur. Le profil du lecteur est masque, ce qui ne change rien ici --
+// c'est son role, pas sa visibilite, que la regle oppose.
+await check("un joueur ne lit pas le CV public d'un autre joueur", 'deny', () =>
+  getBytes(ref(env.authenticatedContext(PRIVATE_PLAYER).storage(), `cvs/${PLAYER}/cv_1.pdf`)));
 
 await check("un recruteur lit le CV d'un profil masque", 'deny', () =>
   getBytes(ref(recruiter, `cvs/${PRIVATE_PLAYER}/cv_1.pdf`)));

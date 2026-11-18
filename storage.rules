@@ -181,6 +181,31 @@ service firebase.storage {
         isAllowedCvContentType();
     }
 
+    // isVerifiedRecruiter() est exige de tout lecteur tiers, et non du seul
+    // lecteur d'une fiche de mineur.
+    //
+    // Jusqu'au 2026-11-18 ce controle ne vivait que dans la branche mineur :
+    // n'importe quel compte connecte et actif lisait le CV d'un joueur majeur
+    // au profil public. C'etait un choix assume -- un CV passait pour moins
+    // sensible qu'un passeport -- et ce choix reposait sur une premisse qui
+    // n'est plus vraie.
+    //
+    // La premisse a change : le numero de telephone et l'adresse e-mail ont
+    // ete sortis de toute surface publique (absents de la projection
+    // public_profiles, absents de toEmbeddedMap(), confines a
+    // users/{uid}/private/contact en lecture proprietaire et admin). Or un CV
+    // de joueur porte ces deux donnees par nature, en clair, dans le PDF. Une
+    // audience plus large ici rendait cette decision sans effet : la donnee
+    // sortait par le document au lieu de sortir par le champ.
+    //
+    // Ce qui vaut pour la photo de passeport juste en dessous vaut donc aussi
+    // ici, et les deux regles ont desormais la meme audience : le
+    // proprietaire, l'administration, et un recruteur ou club verifie sur un
+    // profil publie. Consequence voulue : un agent, un fan, un joueur et un
+    // recruteur non verifie ne lisent plus aucun CV. Le miroir serveur de
+    // cette regle est mayReadPublishedProfile() dans functions/src/cv_view.ts
+    // -- les deux doivent bouger ensemble, voir le garde-fou de parite dans
+    // test/profile_cv_upload_guardrails_test.dart.
     function canReadCv(uid) {
       return signedIn() &&
         (
@@ -191,24 +216,32 @@ service firebase.storage {
             userProfileDoc(uid).data.profilePublic == true &&
             userProfileDoc(uid).data.authDisabled != true &&
             userProfileDoc(uid).data.estActif != false &&
+            isVerifiedRecruiter() &&
             (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
               (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
                 userProfileDoc(uid).data.get("minorProfileApproved", false) == true &&
                 userProfileDoc(uid).data.get("minorMediaPurgePending", false) != true &&
-                userProfileDoc(uid).data.get("minorMediaConsentApproved", false) == true &&
-                isVerifiedRecruiter()))
+                userProfileDoc(uid).data.get("minorMediaConsentApproved", false) == true))
           )
         );
     }
 
-    // Deliberately *not* an alias of canReadCv(uid), even though the product
-    // decision was "same audience as the CV". canReadCv only requires
-    // isVerifiedRecruiter() inside the minor branch -- any active recruiter,
-    // verified or not, can read an *adult* player's CV. A passport is a
-    // government ID, more sensitive than a CV, and the choice made for it was
-    // specifically "verified recruiters/clubs", unconditionally -- so that
-    // check is pulled out of the minor-only branch and required for every
-    // non-owner, non-admin reader.
+    // Condition rigoureusement identique a canReadCv(uid) depuis le
+    // 2026-11-18, et pourtant deliberement pas un alias.
+    //
+    // Les deux documents ne relevent pas du meme regime : un CV est une piece
+    // que le joueur redige et peut retirer, un passeport est une piece
+    // d'identite d'Etat. Leurs audiences coincident aujourd'hui, elles n'ont
+    // pas a coincider demain -- et le jour ou l'une bouge, l'autre ne doit pas
+    // bouger par effet de bord. Factoriser les deux en une seule fonction
+    // ferait exactement cela, en silence, dans le fichier ou cela se voit le
+    // moins.
+    //
+    // Historique utile : ce controle a d'abord ete sorti de la branche mineur
+    // ici seulement, le passeport etant juge plus sensible. Le CV a suivi
+    // quand telephone et e-mail ont ete retires de toute surface publique,
+    // puisque le PDF les porte en clair. Voir le commentaire de canReadCv
+    // ci-dessus.
     //
     // The actual mobile flow never reads this path directly -- it goes
     // through createPassportViewLink, a short-lived re-authorized ticket --

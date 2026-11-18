@@ -70,12 +70,24 @@ async function authorizedCvPath(
     (viewerData.profileVerified === true ||
       viewerData.profileVerificationStatus === "verified");
   const ownerIsMinor = ownerData.isMinorProfile === true;
+  // isVerifiedRecruiter est exige de tout lecteur tiers, majeur comme mineur.
+  //
+  // Miroir exact de canReadCv() dans storage.rules, ou le raisonnement complet
+  // est consigne : un CV porte le telephone et l'e-mail en clair, et ces deux
+  // donnees ont ete retirees de toute surface publique. Servir le PDF plus
+  // largement que la fiche reviendrait a annuler cette decision.
+  //
+  // Les deux implementations doivent bouger ensemble. Ce callable n'est pas un
+  // raccourci pratique au-dessus de la regle : il delivre un ticket signe qui
+  // contourne Storage, donc il est la seule autorisation effective sur ce
+  // chemin pour le flux mobile reel.
   const mayReadPublishedProfile = ownerData.profilePublic === true &&
     ownerData.authDisabled !== true && ownerData.estActif !== false &&
+    isVerifiedRecruiter &&
     (ownerIsMinor ?
       ownerData.minorProfileApproved === true &&
         ownerData.minorMediaPurgePending !== true &&
-        ownerData.minorMediaConsentApproved === true && isVerifiedRecruiter :
+        ownerData.minorMediaConsentApproved === true :
       ownerData.isMinorProfile === false);
   const mayRead = viewerUid === ownerUid || hasAdminClaim(claims) ||
     mayReadPublishedProfile;

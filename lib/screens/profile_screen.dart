@@ -1671,11 +1671,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Text(l10n.profileNoAdvancedProfileMessage);
   }
 
+  /// Si l'appareil peut esperer ouvrir le CV de [user].
+  ///
+  /// `cvUrl` voyage dans la projection publique, donc sa seule presence ne dit
+  /// rien du droit de lire le PDF : depuis le 2026-11-18 celui-ci est reserve
+  /// au proprietaire, a l'administration et a un recruteur ou club verifie
+  /// (canReadCv dans storage.rules, mayReadPublishedProfile dans
+  /// functions/src/cv_view.ts). Afficher la tuile sans ce controle promettait
+  /// un document que le serveur refuse ensuite, et le seul retour visible
+  /// etait un message d'erreur sur une action que l'utilisateur n'aurait
+  /// jamais du voir.
+  bool _canViewerOpenCv(AppUser user) {
+    final currentUser = Get.find<UserController>().user ?? _authController.user;
+    if (currentUser == null) return false;
+    if (currentUser.uid == user.uid) return true;
+    return currentUser.isVerifiedRecruiter;
+  }
+
   Widget _buildEvidenceSectionClean(AppUser user, AppLocalizations l10n) {
     final tiles = <Widget>[];
 
     if (user.isPlayer) {
-      if (user.cvUrl != null) {
+      if (user.cvUrl != null && _canViewerOpenCv(user)) {
         tiles.add(
           Material(
             color: Colors.transparent,
