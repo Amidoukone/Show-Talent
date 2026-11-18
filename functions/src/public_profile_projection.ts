@@ -7,6 +7,10 @@ import {db} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
 import {deriveBirthYearAndMinorStatus} from "./user_search_fields";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
+import {
+  findContactLeakFields,
+  redactProjectionFreeText,
+} from "./contact_redaction";
 
 const DIRECTORY_FIELDS = [
   "nom",
@@ -235,6 +239,7 @@ export function buildPublicProfileProjection(
       copyField(source, minorProjection, "cvUrl");
       copyField(source, minorProjection, "passportPhotoUrl");
     }
+    redactProjectionFreeText(minorProjection);
     minorProjection.searchPrefixes = buildSearchPrefixes({
       positionCodes: source.positionCodes,
       nationalities: source.nationalities,
@@ -249,12 +254,29 @@ export function buildPublicProfileProjection(
   const isPublic = source.profilePublic !== false;
   projection.profilePublic = isPublic;
   projection.allowMessages = source.allowMessages !== false;
-  projection.directoryPrefixes = buildSearchPrefixes({nom: source.nom});
   if (isPublic) {
     for (const field of PUBLIC_PROFILE_FIELDS) {
       copyField(source, projection, field);
     }
-    projection.searchPrefixes = buildSearchPrefixes(source);
+  }
+
+  // Le retrait des coordonnees precede la construction des index de
+  // recherche, et les index se construisent sur la projection expurgee et non
+  // sur `source`.
+  //
+  // Un numero retire du champ mais laisse dans `searchPrefixes` resterait
+  // trouvable en tapant ce numero dans la recherche : le champ serait propre
+  // et l'annuaire repondrait quand meme. Chercher un joueur par son numero
+  // est precisement le contournement que ce controle existe pour fermer.
+  //
+  // Le verdict n'est volontairement pas reporte ici. Il se calcule a part,
+  // dans syncPublicProfile, et s'ecrit sur le document interne : la
+  // projection est lisible par tout le monde, et le fait qu'un utilisateur
+  // ait tente de publier son numero releve de la moderation.
+  redactProjectionFreeText(projection);
+  projection.directoryPrefixes = buildSearchPrefixes({nom: projection.nom});
+  if (isPublic) {
+    projection.searchPrefixes = buildSearchPrefixes(projection);
   } else {
     projection.isSearchable = false;
   }
@@ -291,8 +313,20 @@ export function publicProfileChanged(
     after.minorMediaConsentApproved === true,
     after.minorMediaPurgePending === true,
   ] : null;
+  // Le verdict de retrait entre dans la comparaison, sans quoi le
+  // signalement ne serait jamais ecrit dans le cas le plus courant.
+  //
+  // Une biographie « Attaquant rapide » qui devient « Attaquant rapide
+  // 76123456 » produit la meme projection expurgee qu'avant : le document
+  // public est protege, mais publicProfileChanged repondait faux, la
+  // synchronisation ne tournait pas, et l'administration n'apprenait rien.
+  // Le verdict est la seule chose qui ait change, donc il doit etre ce que
+  // l'on compare.
+  const oldLeaks = before ? findContactLeakFields(before) : null;
+  const newLeaks = after ? findContactLeakFields(after) : null;
   return !isDeepStrictEqual(oldProjection, newProjection) ||
-    !isDeepStrictEqual(oldProtectionState, newProtectionState);
+    !isDeepStrictEqual(oldProtectionState, newProtectionState) ||
+    !isDeepStrictEqual(oldLeaks, newLeaks);
 }
 
 /**
@@ -327,6 +361,30 @@ export async function syncPublicProfile(
       // The scheduled v5 backfill also materializes this marker on legacy
       // user documents. Storage and CV access fail closed until it is set.
       tx.set(userRef, {isMinorProfile: isMinor}, {merge: true});
+    }
+
+    // Signalement de moderation, sur le document interne et non sur la
+    // projection : users/ est en lecture proprietaire et administration, ce
+    // qui est exactement la bonne audience pour « cet utilisateur a tente de
+    // publier des coordonnees ».
+    //
+    // Reecrit seulement quand le verdict change. La fonction est declenchee
+    // par une ecriture sur ce meme document, donc une ecriture
+    // inconditionnelle la relancerait ; la garde d'egalite ferme la boucle,
+    // et ces deux champs n'entrent dans aucun des calculs que
+    // publicProfileChanged compare, donc le tour suivant s'arrete de
+    // lui-meme.
+    if (user.exists) {
+      const leaks = findContactLeakFields(userData);
+      const storedLeaks = Array.isArray(userData.contactLeakFields) ?
+        userData.contactLeakFields : [];
+      if (!isDeepStrictEqual(leaks, storedLeaks)) {
+        tx.set(
+          userRef,
+          {contactLeakFields: leaks, contactLeakFlagged: leaks.length > 0},
+          {merge: true},
+        );
+      }
     }
     if (projection) tx.set(ref, projection);
     else tx.delete(ref);
