@@ -1257,5 +1257,24 @@
   "clubDeclareSubmitAction": "Déclarer et inviter",
   "clubDeclareSubmitNotice": "Le joueur recevra une invitation, relira ce que vous avez saisi, et pourra le corriger avant de confirmer.",
   "clubDeclareSuccessTitle": "Joueur déclaré",
-  "clubDeclareFailedTitle": "Déclaration impossible"
+  "clubDeclareFailedTitle": "Déclaration impossible",
+  "clubSquadAddVideoAction": "Ajouter une vidéo de ce joueur",
+  "clubVideoConsentTitle": "Votre club a déposé une vidéo de vous",
+  "clubVideoConsentTitleMany": "Votre club a déposé {count} vidéos de vous",
+  "@clubVideoConsentTitleMany": {
+    "description": "count is the number of videos awaiting the player's answer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "clubVideoConsentBody": "Rien n’est publié sans votre accord. En acceptant, la vidéo part en modération : c’est Adfoot qui décide ensuite de la publier.",
+  "clubVideoAcceptAction": "J’accepte",
+  "clubVideoRefuseAction": "Je refuse",
+  "clubVideoRefuseConfirmTitle": "Refuser cette vidéo",
+  "clubVideoRefuseConfirmMessage": "Cette vidéo ne sera pas publiée. Elle n’est pas supprimée : Adfoot la conserve en cas de désaccord avec votre club.",
+  "clubVideoAcceptedTitle": "Accord enregistré",
+  "clubVideoRefusedTitle": "Refus enregistré",
+  "clubVideoActionFailedTitle": "Action impossible"
 }

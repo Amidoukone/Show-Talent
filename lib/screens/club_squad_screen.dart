@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/club_link.dart';
 import 'package:adfoot/models/user.dart';
+import 'package:adfoot/screens/add_video.dart';
 import 'package:adfoot/screens/club_player_declaration_screen.dart';
 import 'package:adfoot/services/clubs/club_link_repository.dart';
 import 'package:adfoot/theme/ad_colors.dart';
@@ -54,6 +55,20 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
       ),
     );
     if (declared == true && mounted) setState(() {});
+  }
+
+  /// Ouvre le depot video sur un joueur confirme.
+  ///
+  /// Reserve aux rattachements confirmes, parce que le serveur les exige :
+  /// deposer une video d'un joueur avant qu'il ait accepte d'etre dans ce club
+  /// prendrait les choses a l'envers. Proposer le bouton quand meme ferait
+  /// echouer l'appel apres le choix du fichier, soit au pire moment.
+  Future<void> _addVideo(ClubLink link) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AddVideo(declaredPlayerUid: link.playerUid),
+      ),
+    );
   }
 
   String _statusLabel(ClubLinkStatus status, AppLocalizations l10n) {
@@ -137,6 +152,13 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
               ],
             ),
           ),
+          if (link.status == ClubLinkStatus.confirmed && _canDeclare)
+            IconButton(
+              icon: const Icon(Icons.videocam_outlined),
+              color: AdColors.brand,
+              tooltip: l10n.clubSquadAddVideoAction,
+              onPressed: () => _addVideo(link),
+            ),
         ],
       ),
     );

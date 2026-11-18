@@ -161,6 +161,56 @@ class ClubLinkRepository {
     });
   }
 
+  /// Les videos qu'un club a deposees sur [playerUid] et qui attendent sa
+  /// reponse.
+  ///
+  /// Une video deposee par un club ne vaut pas consentement du joueur : elle
+  /// reste en attente, et la moderation refuse de l'approuver sans sa reponse.
+  Stream<List<Map<String, dynamic>>> watchVideosAwaitingConsent(
+    String playerUid,
+  ) {
+    if (playerUid.isEmpty) {
+      return Stream<List<Map<String, dynamic>>>.value(
+        const <Map<String, dynamic>>[],
+      );
+    }
+
+    return _firestore
+        .collection('videos')
+        .where('playerUid', isEqualTo: playerUid)
+        .where('playerConsentRequired', isEqualTo: true)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .where((doc) => doc.data()['playerConsentDecision'] == null)
+              .map((doc) => <String, dynamic>{...doc.data(), 'id': doc.id})
+              .toList(growable: false);
+        })
+        .handleError((Object error, StackTrace stackTrace) {
+          AppLogger.warning(
+            'videos awaiting consent stream error',
+            source: 'ClubLinkRepository.watchVideosAwaitingConsent',
+            error: error,
+            stackTrace: stackTrace,
+          );
+        });
+  }
+
+  /// Le joueur accepte ou refuse la publication d'une video de son club.
+  ///
+  /// Accepter ne publie pas : cela debloque la moderation, qui reste la
+  /// decision d'Adfoot. Refuser ne supprime pas la video, ce qui donnerait un
+  /// moyen d'effacer une piece d'un litige en cours.
+  Future<ActionResponse> respondToClubVideo({
+    required String videoId,
+    required bool accepted,
+  }) {
+    return _call('respondToClubVideo', <String, dynamic>{
+      'videoId': videoId,
+      'accepted': accepted,
+    });
+  }
+
   /// Confirme un rattachement, avec les corrections du joueur.
   ///
   /// [corrections] ne porte que ce que le joueur a change : le serveur les

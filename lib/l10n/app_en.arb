@@ -1041,5 +1041,16 @@
   "clubDeclareSubmitAction": "Declare and invite",
   "clubDeclareSubmitNotice": "The player receives an invitation, reads what you entered, and can correct it before confirming.",
   "clubDeclareSuccessTitle": "Player declared",
-  "clubDeclareFailedTitle": "Declaration unavailable"
+  "clubDeclareFailedTitle": "Declaration unavailable",
+  "clubSquadAddVideoAction": "Add a video of this player",
+  "clubVideoConsentTitle": "Your club has uploaded a video of you",
+  "clubVideoConsentTitleMany": "Your club has uploaded {count} videos of you",
+  "clubVideoConsentBody": "Nothing is published without your agreement. If you accept, the video goes to moderation: Adfoot then decides whether to publish it.",
+  "clubVideoAcceptAction": "I agree",
+  "clubVideoRefuseAction": "I refuse",
+  "clubVideoRefuseConfirmTitle": "Refuse this video",
+  "clubVideoRefuseConfirmMessage": "This video will not be published. It is not deleted: Adfoot keeps it in case of a disagreement with your club.",
+  "clubVideoAcceptedTitle": "Agreement recorded",
+  "clubVideoRefusedTitle": "Refusal recorded",
+  "clubVideoActionFailedTitle": "Action unavailable"
 }

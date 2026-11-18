@@ -413,6 +413,19 @@ class UploadVideoController extends GetxController {
   /* Upload principal                                                          */
   /* -------------------------------------------------------------------------- */
 
+  /// Le joueur concerne, quand un club depose sur l'un de ses joueurs.
+  ///
+  /// Pose par l'ecran d'effectif avant le choix du fichier, et renvoye tel
+  /// quel au serveur. Null dans le cas majoritaire ou le joueur depose sur
+  /// lui-meme, et c'est ce que le serveur attend : il resout alors le sujet
+  /// comme etant l'appelant.
+  ///
+  /// Le controleur ne verifie rien ici. Le rattachement confirme,
+  /// l'habilitation du club et la protection du mineur sont verifies par
+  /// `resolveUploadSubject` cote serveur, qui est le seul endroit ou ces
+  /// controles tiennent.
+  String? declaredPlayerUid;
+
   Future<void> uploadDirectly() async {
     if (isPreparing.value) {
       showInfoToast(VideoUiStrings.uploadPreparationInProgress);
@@ -483,6 +496,7 @@ class UploadVideoController extends GetxController {
               localFilePath: selectedVideo!.path,
               fileSizeBytes: fileSizeBytes,
               contentType: 'video/mp4',
+              playerUid: declaredPlayerUid,
             )
             .timeout(_sessionCreationTimeout);
       } on TimeoutException {

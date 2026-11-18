@@ -39,6 +39,7 @@ import 'package:adfoot/utils/country_codes.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:adfoot/screens/club_squad_screen.dart';
 import 'package:adfoot/widgets/club_link_pending_notice.dart';
+import 'package:adfoot/widgets/club_video_consent_notice.dart';
 
 part 'profile_screen_widgets.dart';
 
@@ -423,6 +424,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                         child: ClubLinkPendingNotice(playerUid: user.uid),
+                      ),
+                    ),
+
+                  // Une video que son club a deposee sur lui attend sa
+                  // reponse. Pose a cote de la demande de rattachement, et
+                  // pour la meme raison : les deux sont des gestes qu'on lui
+                  // demande, et les deux ne rendent rien quand il n'y a rien.
+                  if (isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ClubVideoConsentNotice(playerUid: user.uid),
                       ),
                     ),
 

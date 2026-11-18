@@ -22,6 +22,16 @@ class UploadSessionState {
   final String localFilePath;
   final int uploadedBytes;
 
+  /// Le joueur concerne, quand un club depose sur l'un de ses joueurs.
+  ///
+  /// Persiste avec le reste de la session, et pas seulement envoye une fois :
+  /// une reprise rappelle `createUploadSession` avec le meme identifiant, et
+  /// sans ce champ le serveur resoudrait le sujet comme etant le club,
+  /// exigerait le role joueur, et refuserait au club son propre renvoi.
+  ///
+  /// Null dans le cas majoritaire ou le joueur depose sur lui-meme.
+  final String? playerUid;
+
   const UploadSessionState({
     required this.sessionId,
     required this.uploadUrl,
@@ -30,6 +40,7 @@ class UploadSessionState {
     required this.thumbnailPath,
     required this.localFilePath,
     this.uploadedBytes = 0,
+    this.playerUid,
   });
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
@@ -47,6 +58,7 @@ class UploadSessionState {
       thumbnailPath: thumbnailPath,
       localFilePath: localFilePath,
       uploadedBytes: uploadedBytes ?? this.uploadedBytes,
+      playerUid: playerUid,
     );
   }
 
@@ -58,6 +70,7 @@ class UploadSessionState {
     'thumbnailPath': thumbnailPath,
     'localFilePath': localFilePath,
     'uploadedBytes': uploadedBytes,
+    if (playerUid != null) 'playerUid': playerUid,
   };
 
   factory UploadSessionState.fromJson(Map<String, dynamic> json) {
@@ -69,6 +82,9 @@ class UploadSessionState {
       thumbnailPath: json['thumbnailPath'] as String,
       localFilePath: json['localFilePath'] as String,
       uploadedBytes: (json['uploadedBytes'] as num?)?.toInt() ?? 0,
+      // Absent des sessions ecrites par une version anterieure, et c'est le
+      // bon defaut : elles portaient toutes un depot de joueur sur lui-meme.
+      playerUid: json['playerUid'] as String?,
     );
   }
 }
@@ -367,6 +383,7 @@ class UploadClient {
     required String localFilePath,
     required int fileSizeBytes,
     String contentType = 'video/mp4',
+    String? playerUid,
   }) async {
     final persisted = await loadPersistedSession();
     if (persisted != null && persisted.localFilePath == localFilePath) {
@@ -380,6 +397,7 @@ class UploadClient {
       localFilePath: localFilePath,
       fileSizeBytes: fileSizeBytes,
       contentType: contentType,
+      playerUid: playerUid,
     );
   }
 
@@ -395,7 +413,11 @@ class UploadClient {
   /// user out of uploading for the three hours it takes
   /// reapAbandonedUploadSessions to clear them. Production showed exactly one
   /// such orphan after a session-creation timeout.
-  Future<void> _reserveSession(String localFilePath, String sessionId) {
+  Future<void> _reserveSession(
+    String localFilePath,
+    String sessionId, [
+    String? playerUid,
+  ]) {
     return persistSession(
       UploadSessionState(
         sessionId: sessionId,
@@ -413,9 +435,10 @@ class UploadClient {
     required int fileSizeBytes,
     String? sessionId,
     String contentType = 'video/mp4',
+    String? playerUid,
   }) async {
     final effectiveSessionId = sessionId ?? const Uuid().v4();
-    await _reserveSession(localFilePath, effectiveSessionId);
+    await _reserveSession(localFilePath, effectiveSessionId, playerUid);
 
     final callable = _functions.httpsCallable(
       'createUploadSession',
@@ -428,6 +451,7 @@ class UploadClient {
         'sessionId': effectiveSessionId,
         'contentType': contentType,
         'fileSizeBytes': fileSizeBytes,
+        if (playerUid != null && playerUid.isNotEmpty) 'playerUid': playerUid,
       },
     );
 
@@ -457,6 +481,7 @@ class UploadClient {
       localFilePath: session.localFilePath,
       fileSizeBytes: fileSizeBytes,
       sessionId: session.sessionId,
+      playerUid: session.playerUid,
     );
     // A new resumable URL starts a new server-side upload session.
     return refreshed.copyWith(uploadedBytes: 0);

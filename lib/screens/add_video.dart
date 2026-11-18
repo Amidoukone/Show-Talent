@@ -23,7 +23,17 @@ import 'package:adfoot/widgets/ad_surface_card.dart';
 import 'success_toast.dart';
 
 class AddVideo extends StatefulWidget {
-  const AddVideo({super.key});
+  const AddVideo({this.declaredPlayerUid, super.key});
+
+  /// Le joueur concerne, quand un club depose sur l'un de ses joueurs.
+  ///
+  /// Le meme ecran sert les deux chemins : ce qui change est le sujet de la
+  /// video, pas la facon de la choisir, de la rogner ni de la televerser. En
+  /// ecrire un second aurait duplique tout le parcours d'upload pour un seul
+  /// champ de difference.
+  ///
+  /// Null dans le cas majoritaire ou le joueur depose sur lui-meme.
+  final String? declaredPlayerUid;
 
   @override
   State<AddVideo> createState() => _AddVideoState();
@@ -35,6 +45,21 @@ class _AddVideoState extends State<AddVideo> {
 
   final ImagePicker _picker = ImagePicker();
   final RxBool isLoading = false.obs;
+
+  @override
+  void initState() {
+    super.initState();
+    // Pose avant tout choix de fichier, et remis a null a la sortie : le
+    // controleur est un singleton de la coquille, et un sujet oublie ferait
+    // deposer le depot suivant sur le mauvais joueur.
+    uploadVideoController.declaredPlayerUid = widget.declaredPlayerUid;
+  }
+
+  @override
+  void dispose() {
+    uploadVideoController.declaredPlayerUid = null;
+    super.dispose();
+  }
 
   /// Explains that the account is at its publication cap, and offers the only
   /// action that actually lifts it.

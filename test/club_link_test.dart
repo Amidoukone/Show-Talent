@@ -2,6 +2,7 @@ import 'package:adfoot/models/club_enrollment.dart';
 import 'package:adfoot/models/club_link.dart';
 import 'package:adfoot/models/football_vocabulary.dart';
 import 'package:adfoot/services/clubs/club_link_repository.dart';
+import 'package:adfoot/services/videos/data/upload_client.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -297,6 +298,45 @@ void main() {
         firestore: FakeFirebaseFirestore(),
       );
       expect(await repository.watchClubSquad('').first, isEmpty);
+    });
+  });
+
+  group('UploadSessionState, sujet du depot', () {
+    test('le joueur concerne survit a la persistance', () {
+      // Le point delicat de ce lot. Une reprise rappelle
+      // createUploadSession avec le meme identifiant : sans ce champ, le
+      // serveur resoudrait le sujet comme etant le club, exigerait le role
+      // joueur, et refuserait au club son propre renvoi.
+      final session = UploadSessionState(
+        sessionId: 's1',
+        uploadUrl: 'https://example.invalid/u',
+        expiresAt: DateTime(2026, 11, 18, 14),
+        videoPath: 'videos/s1.mp4',
+        thumbnailPath: 'thumbnails/s1.jpg',
+        localFilePath: '/tmp/clip.mp4',
+        playerUid: 'player-1',
+      );
+
+      final restored = UploadSessionState.fromJson(session.toJson());
+      expect(restored.playerUid, 'player-1');
+      expect(restored.copyWith(uploadedBytes: 10).playerUid, 'player-1');
+    });
+
+    test('une session anterieure sans ce champ reste lisible', () {
+      // Les sessions ecrites par une version precedente ne le portent pas, et
+      // elles portaient toutes un depot de joueur sur lui-meme : null est
+      // exactement ce que le serveur attend pour ce cas.
+      final restored = UploadSessionState.fromJson(<String, dynamic>{
+        'sessionId': 's2',
+        'uploadUrl': 'https://example.invalid/u',
+        'expiresAt': DateTime(2026, 11, 18).toIso8601String(),
+        'videoPath': 'videos/s2.mp4',
+        'thumbnailPath': 'thumbnails/s2.jpg',
+        'localFilePath': '/tmp/clip2.mp4',
+      });
+
+      expect(restored.playerUid, isNull);
+      expect(restored.toJson().containsKey('playerUid'), isFalse);
     });
   });
 }
