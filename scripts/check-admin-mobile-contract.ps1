@@ -263,7 +263,16 @@ $requiredContentCallables = @(
     "adminDeleteVideo",
     "adminSetContactIntakeFollowUp",
     "adminDeleteContactIntake",
-    "adminDeleteContactIntakeConversation"
+    "adminDeleteContactIntakeConversation",
+    # Examen d'une piece de statut contractuel, et cloture d'un rattachement
+    # joueur-club. Meme regle que setManagedAccountMembership et
+    # setClubEnrollmentRight : un callable entre dans cette liste des que le
+    # portail a une interface qui l'appelle, et pas a sa creation -- l'y mettre
+    # avant n'aurait fait qu'echouer le garde-fou. Les deux interfaces
+    # existent depuis les surfaces L7 et L4 du portail
+    # (ContractProofReviewWidget, ClubLinkExceptionsWidget).
+    "reviewContractStatusProof",
+    "endClubLink"
 )
 
 foreach ($callable in ($requiredCallables + $requiredContentCallables)) {

@@ -87,6 +87,48 @@ Moderation de contenu (appelees depuis `AdminContentService` cote admin) :
 - `adminSetContactIntakeFollowUp`
 - `adminDeleteContactIntake`
 - `adminDeleteContactIntakeConversation`
+- `reviewContractStatusProof`
+- `endClubLink`
+
+### Examen d une piece de statut contractuel : `reviewContractStatusProof`
+
+Le joueur depose sa piece par `submitContractStatusProof`. L operateur rend le
+verdict par ce callable, qui n accepte que deux valeurs : `approved` ou
+`rejected`. Remettre une piece en attente n existe pas -- ce n est pas une
+decision mais son absence.
+
+Approuver demande de dire **quel** statut la piece justifie, et la date de fin
+quand ce statut en attend une. C est cette valeur que la projection publique
+recompare au statut saisi par le joueur avant de publier quoi que ce soit : un
+joueur qui change de statut apres coup perd l affichage, et l approbation ne
+sert donc jamais de caution a une declaration que personne n a lue.
+
+La piece elle-meme est lue depuis
+`identityDocuments/{uid}/contractProofs/{fileName}`, en lecture proprietaire et
+administration seule -- jamais un recruteur verifie, contrairement a la photo
+de passeport qui partage le meme dossier. Le portail la convertit en reference
+Storage et presente le jeton de l operateur a chaque lecture, sans jamais
+fabriquer d URL signee : un lien signe survivrait au retrait du claim admin.
+
+Interface : onglet « Statuts contractuels » du portail.
+
+### Cloture d un rattachement : `endClubLink`
+
+Accepte le joueur, son club declarant, ou un operateur admin reconnu a son
+claim signe. Passe le rattachement en `ended`, enregistre `endedBy`, et retire
+`currentClubName` et `clubAffiliation` de la fiche du joueur. Les faits
+sportifs lui restent : son poste et sa nationalite ne changent pas parce qu il
+a quitte un club. Le callable refuse un rattachement deja clos.
+
+C est **la seule issue d arbitrage** dont le portail dispose sur un
+rattachement, et c est volontaire : `confirmClubLink` exige
+`playerUid == uid`, donc aucun callable ne permet de confirmer a la place du
+joueur. Un doublon se resout en closant le rattachement de trop, jamais en
+validant l autre d office.
+
+Interface : onglet « Rattachements » du portail, qui montre les trois
+exceptions a trancher -- contestations, affiliations signalees apres une
+revocation d habilitation, et doublons.
 
 ### Retrait d autorisation parentale : `withdrawManagedMinorConsent`
 
