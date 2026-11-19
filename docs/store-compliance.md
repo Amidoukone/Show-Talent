@@ -67,7 +67,15 @@ carries a draft marker.
   Console "no in-app purchases" declaration true and keeps the build clear of
   App Store guideline 3.1.1. **Never add a price, a payment button or a payment
   link to the app.** Pricing lives in the published terms (§7.1) and on the
-  marketing site, which are not subject to those rules. `Membership`
+  marketing site, which are not subject to those rules.
+  The app must stay equally silent about the opposite claim: build `1.0.7+50`
+  carried "Gratuit pour les joueurs" on the consent screen while the terms
+  named a fee, which is the incident that produced this rule. Silence is not a
+  statement of gratuity, and it must not become one.
+  Terms 1.3 (written 2026-11-19, **not yet published**) keeps those amounts
+  unchanged and adds the free first year as a **dated launch offer**: free for
+  any club, recruiter or agent whose first subscription starts before
+  30 June 2027. An offer, not a price, so nothing here changes for the stores. `Membership`
   (`lib/models/membership.dart`) mirrors the administration's decision only;
   `MembershipTier.adfoot` is a player the agency carries at its own cost.
 - Terms of service and privacy policy are **version 1.2, effective
