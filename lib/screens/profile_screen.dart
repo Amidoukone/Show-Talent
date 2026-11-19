@@ -616,6 +616,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                           return _VideoTile(
                             video: video,
+                            // Une video dont l'auteur n'est pas le titulaire
+                            // de la fiche a ete deposee par son club : la
+                            // requete ne ramene que ces deux cas.
+                            depositedByClub: video.uid != widget.uid,
                             onTap: () async {
                               // The grid now also lists the owner's videos
                               // that are still processing or awaiting admin

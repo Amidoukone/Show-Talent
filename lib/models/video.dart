@@ -234,7 +234,21 @@ class Video {
   final String description;
   final String caption;
   final String profilePhoto;
+
+  /// L'auteur du depot.
+  ///
+  /// Pour une video deposee par un club sur l'un de ses joueurs, c'est le
+  /// club, et [playerUid] porte le joueur montre.
   final String uid;
+
+  /// Le joueur montre, quand ce n'est pas l'auteur du depot.
+  ///
+  /// Absent des videos anterieures au depot par les clubs, et absent de celles
+  /// qu'un joueur publie lui-meme. Le serveur en derive l'audience de la
+  /// video : c'est la protection du joueur montre qui decide, jamais celle de
+  /// l'auteur, sans quoi la video d'un mineur deposee par son club atteindrait
+  /// le flux public.
+  final String? playerUid;
   final List<String> likes;
   final int shareCount;
   final List<String> reports;
@@ -253,6 +267,7 @@ class Video {
     required this.caption,
     required this.profilePhoto,
     required this.uid,
+    this.playerUid,
     List<String> likes = const [],
     this.shareCount = 0,
     List<String> reports = const [],
@@ -465,6 +480,9 @@ class Video {
       ),
       profilePhoto: readString(map['profilePhoto']),
       uid: readString(map['uid']),
+      playerUid: readString(map['playerUid']).isEmpty
+          ? null
+          : readString(map['playerUid']),
       likes: map['likes'] is List
           ? List<String>.from((map['likes'] as List).map((e) => e.toString()))
           : const <String>[],

@@ -271,7 +271,19 @@ class _VideoTile extends StatelessWidget {
   final Video video;
   final VoidCallback onTap;
 
-  const _VideoTile({required this.video, required this.onTap});
+  /// Si cette vidéo a été déposée par le club du joueur, et non par lui.
+  ///
+  /// La provenance se dit, comme pour une déclaration de faits : la fiche
+  /// porte désormais les vidéos que le club a publiées sur son joueur, et un
+  /// recruteur doit pouvoir distinguer ce que le joueur a filmé lui-même de ce
+  /// que son club a publié de lui.
+  final bool depositedByClub;
+
+  const _VideoTile({
+    required this.video,
+    required this.onTap,
+    this.depositedByClub = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -360,11 +372,41 @@ class _VideoTile extends StatelessWidget {
       );
     }
 
+    if (depositedByClub) {
+      thumbnail = Stack(
+        fit: StackFit.expand,
+        children: [
+          thumbnail,
+          Positioned(
+            left: 4,
+            top: 4,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+              decoration: BoxDecoration(
+                color: AdColors.black.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: const Icon(
+                Icons.groups_rounded,
+                size: 12,
+                color: AdColors.white,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     return GestureDetector(
       onTap: onTap,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        child: thumbnail,
+        child: Semantics(
+          label: depositedByClub
+              ? AppLocalizations.of(context)!.profileVideoFromClubLabel
+              : null,
+          child: thumbnail,
+        ),
       ),
     );
   }

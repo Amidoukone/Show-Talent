@@ -969,7 +969,13 @@ class ProfileRepository {
   static Future<String> detectContractProofExtensionForTests(File file) =>
       _detectContractProofExtension(file);
 
-  /// Loads a page of a profile's videos.
+  /// Loads a page of a profile's videos: the ones it published, and the ones
+  /// published about it.
+  ///
+  /// A club deposits videos on its confirmed players, so those carry the club
+  /// as author and the player as subject. They belong on the player's file,
+  /// which is what the lot exists for, and `canReadVideo()` already derives
+  /// their audience from the player rather than the author.
   ///
   /// [includeAllStates] must only be set when the signed-in user *is* [uid].
   /// It drops the `status == 'ready'` filter so authors can see their own
@@ -988,9 +994,22 @@ class ProfileRepository {
     ProfileVideoCursor? after,
     bool includeAllStates = false,
   }) async {
+    // L'auteur du dépôt **ou** le joueur montré.
+    //
+    // Sans la seconde branche, une vidéo déposée par un club sur l'un de ses
+    // joueurs n'apparaissait nulle part sur le dossier de celui-ci : elle a le
+    // club pour auteur. Elle existait pourtant, dans le flux public et dans la
+    // recherche, avec l'audience dérivée du joueur. Le lot L5 déposait donc
+    // des vidéos pour enrichir un dossier qu'elles n'atteignaient pas.
+    //
+    // Les quatre index que cette disjonction demande sont déjà déclarés
+    // (`uid`/`playerUid` croisés avec `status`, ordonnés par `updatedAt`) :
+    // ils avaient été posés avec le lot, et la requête n'était jamais venue.
     Query<Map<String, dynamic>> query = _videosCollection.where(
-      'uid',
-      isEqualTo: uid,
+      Filter.or(
+        Filter('uid', isEqualTo: uid),
+        Filter('playerUid', isEqualTo: uid),
+      ),
     );
 
     if (!includeAllStates) {

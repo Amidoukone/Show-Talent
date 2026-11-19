@@ -947,6 +947,7 @@
   "clubDeclarePlayerRequired": "Pick the player to attach.",
   "profileDeclaredByClubLabel": "Declared by",
   "profileDeclaredByClubRevoked": "Provenance under review",
+  "profileVideoFromClubLabel": "Video published by their club",
   "contractProofTitle": "Contract status document",
   "contractProofRule": "Your contract status appears on your public profile only once Adfoot has checked this document. With no checked document, the profile shows no status at all.",
   "contractProofPrivacyNote": "The document stays private: you and the Adfoot team are the only ones who can open it. A recruiter only ever sees the outcome of the check.",
