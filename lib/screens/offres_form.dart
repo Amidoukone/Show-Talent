@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
 import 'package:adfoot/l10n/generated/app_localizations.dart';
+import 'package:adfoot/utils/contact_redaction.dart';
 import 'package:adfoot/controller/offre_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/config/app_routes.dart';
@@ -351,6 +352,8 @@ class OffreFormScreenState extends State<OffreFormScreen> {
                               l10n.offreFormLocationHint,
                               Icons.place_outlined,
                             ),
+                            validator: (value) =>
+                                _validateNoContactDetails(l10n, value),
                           ),
                         ],
                       ),
@@ -366,6 +369,8 @@ class OffreFormScreenState extends State<OffreFormScreen> {
                               l10n.offreFormCompensationHint,
                               Icons.payments_outlined,
                             ),
+                            validator: (value) =>
+                                _validateNoContactDetails(l10n, value),
                           ),
                         ],
                       ),
@@ -479,7 +484,19 @@ class OffreFormScreenState extends State<OffreFormScreen> {
     if (normalized.length > _maxTitleLength) {
       return l10n.eventFormTitleMaxLengthValidator(_maxTitleLength);
     }
-    return null;
+    return _validateNoContactDetails(l10n, normalized);
+  }
+
+  /// Refus a la saisie, miroir du retrait serveur.
+  ///
+  /// Le declencheur `redactOfferContactDetails` retire ces coordonnees avant
+  /// que quiconque lise l'annonce. Sans ce refus, le recruteur les ecrit, voit
+  /// son offre publiee, et le texte disparait sans un mot : une disparition
+  /// silencieuse passe pour un bogue. Le client explique, le serveur decide.
+  String? _validateNoContactDetails(AppLocalizations l10n, String? value) {
+    return containsContactDetails(value)
+        ? l10n.opportunityContactDetailsValidator
+        : null;
   }
 
   String? _validateDescription(AppLocalizations l10n, String? value) {
@@ -493,7 +510,7 @@ class OffreFormScreenState extends State<OffreFormScreen> {
     if (normalized.length > _maxDescriptionLength) {
       return l10n.eventFormDescriptionMaxLengthValidator(_maxDescriptionLength);
     }
-    return null;
+    return _validateNoContactDetails(l10n, normalized);
   }
 
   /// Le poste est obligatoire, et ce n'est pas une exigence de formulaire.

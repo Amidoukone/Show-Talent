@@ -987,13 +987,157 @@ service cloud.firestore {
           videoSubjectUid() == request.auth.uid);
     }
 
+    // Les cles admises sur une offre, sur un evenement, et dans le bloc
+    // d'auteur recopie dans les deux.
+    //
+    // Une liste blanche, et non l'interdiction de `email` et de `phone`
+    // nommement : interdire deux cles laisse passer la troisieme que
+    // quelqu'un inventera, et ces documents sont lisibles par tout compte
+    // connecte. Le bloc d'auteur est le miroir exact de
+    // `AppUser.toEmbeddedMap()` cote mobile, dont les coordonnees sont
+    // absentes depuis qu'elles vivent dans users/{uid}/private/contact. Un
+    // garde-fou compare les deux listes.
+    //
+    // Le serveur, lui, retire aussi les coordonnees ecrites dans les champs
+    // libres et nettoie les documents anciens -- voir
+    // functions/src/opportunity_redaction.ts. Cette liste blanche ferme la
+    // porte des cles ; le declencheur ferme celle du texte.
+    function embeddedOwnerKeys() {
+      return [
+        "uid",
+        "nom",
+        "role",
+        "photoProfil",
+        "estActif",
+        "authDisabled",
+        "emailVerified",
+        "createdByAdmin",
+        "profileVerified",
+        "profileVerificationStatus",
+        "nomClub",
+        "ligue",
+        "entreprise",
+        "team",
+        "profilePublic",
+        "allowMessages",
+      ];
+    }
+
+    function offerKeys() {
+      return [
+        "id",
+        "titre",
+        "description",
+        "dateDebut",
+        "dateFin",
+        "recruteur",
+        "candidats",
+        "statut",
+        "dateCreation",
+        "localisation",
+        "remuneration",
+        "positionCodes",
+        "ageCategories",
+        "clubLevel",
+        "pieceJointeUrl",
+        "vues",
+        "viewedBy",
+        "archivedAt",
+        "lastUpdated",
+      ];
+    }
+
+    function eventKeys() {
+      return [
+        "id",
+        "titre",
+        "description",
+        "dateDebut",
+        "dateFin",
+        "organisateur",
+        "participants",
+        "statut",
+        "lieu",
+        "estPublic",
+        "createdAt",
+        "positionCodes",
+        "ageCategories",
+        "clubLevel",
+        "capaciteMax",
+        "tags",
+        "streamingUrl",
+        "flyerUrl",
+        "views",
+        "viewedBy",
+        "archivedAt",
+        "lastUpdated",
+      ];
+    }
+
+    // Le bloc d'auteur n'est controle que lorsqu'il est ecrit.
+    //
+    // Sur une mise a jour, `request.resource.data` porte le document resultant,
+    // donc un bloc ancien non touche serait juge par cette regle et une
+    // correction de titre echouerait sur une offre publiee avant le
+    // nettoyage. Les clients reecrivent le bloc entier des qu'ils y touchent,
+    // donc le controle s'applique a chaque ecriture reelle.
+    // Deux fonctions concretes par collection plutot qu'une parametree :
+    // l'acces a une cle de map par variable n'a pas la meme garantie de
+    // langage que l'acces nomme, et une regle d'autorisation n'est pas
+    // l'endroit ou l'eprouver.
+    function offerOwnerBlockIsAllowed() {
+      return request.resource.data.recruteur.keys()
+        .hasOnly(embeddedOwnerKeys());
+    }
+
+    function eventOwnerBlockIsAllowed() {
+      return request.resource.data.organisateur.keys()
+        .hasOnly(embeddedOwnerKeys());
+    }
+
+    // A la mise a jour, le bloc n'est juge que lorsqu'il est ecrit.
+    //
+    // `request.resource.data` porte le document resultant : un bloc ancien
+    // laisse intact serait juge par cette regle, et corriger le titre d'une
+    // offre publiee avant le nettoyage echouerait. Les clients reecrivent le
+    // bloc entier des qu'ils y touchent, donc le controle s'applique a chaque
+    // ecriture reelle. Les documents que personne ne modifiera plus sont
+    // traites par le rattrapage serveur, pas par un refus adresse a leur
+    // auteur.
+    function offerOwnerBlockWriteIsAllowed() {
+      return !request.resource.data.diff(resource.data).affectedKeys()
+        .hasAny(["recruteur"]) ||
+        offerOwnerBlockIsAllowed();
+    }
+
+    function eventOwnerBlockWriteIsAllowed() {
+      return !request.resource.data.diff(resource.data).affectedKeys()
+        .hasAny(["organisateur"]) ||
+        eventOwnerBlockIsAllowed();
+    }
+
+    // Les cles d'une creation sont bornees en entier, celles d'une mise a jour
+    // seulement sur ce qu'elle touche : un document ancien porte des cles que
+    // plus aucun formulaire n'ecrit, et refuser leur simple presence
+    // empecherait son auteur de corriger son annonce.
+    function writtenKeysAreAllowed(allowed) {
+      return request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(allowed);
+    }
+
     match /offres/{offreId} {
       allow read: if signedInAndActive();
       allow create: if isRecruiterOrClub() &&
-        request.resource.data.recruteur.uid == request.auth.uid;
+        request.resource.data.recruteur.uid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(offerKeys()) &&
+        offerOwnerBlockIsAllowed();
       allow update: if signedInAndActive() &&
         (
-          resource.data.recruteur.uid == request.auth.uid ||
+          (
+            resource.data.recruteur.uid == request.auth.uid &&
+            writtenKeysAreAllowed(offerKeys()) &&
+            offerOwnerBlockWriteIsAllowed()
+          ) ||
           canMutateOfferCandidates() ||
           canMutateOfferViews()
         );
@@ -1004,10 +1148,16 @@ service cloud.firestore {
     match /events/{eventId} {
       allow read: if signedInAndActive();
       allow create: if isRecruiterOrClub() &&
-        request.resource.data.organisateur.uid == request.auth.uid;
+        request.resource.data.organisateur.uid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(eventKeys()) &&
+        eventOwnerBlockIsAllowed();
       allow update: if signedInAndActive() &&
         (
-          resource.data.organisateur.uid == request.auth.uid ||
+          (
+            resource.data.organisateur.uid == request.auth.uid &&
+            writtenKeysAreAllowed(eventKeys()) &&
+            eventOwnerBlockWriteIsAllowed()
+          ) ||
           canMutateEventParticipants() ||
           canMutateEventViews()
         );
@@ -1342,6 +1492,14 @@ service cloud.firestore {
     // ce que le stockage refuse de servir. Epelee ici plutot que laissee a la
     // regle attrape-tout, comme les compteurs ci-dessus.
     match /contract_proof_purges/{docId} {
+      allow read, write: if false;
+    }
+
+    // Signalements des coordonnees saisies dans une offre ou un evenement.
+    // La ligne porte le texte d'origine, c'est-a-dire exactement ce que le
+    // nettoyage a retire de la surface publique : la rendre lisible rendrait
+    // le nettoyage inutile.
+    match /contact_leak_reports/{docId} {
       allow read, write: if false;
     }
 

@@ -1219,6 +1219,15 @@ export {
   reviewContractStatusProof,
   purgeExpiredContractProofs,
 } from "./contract_proof_actions";
+// Les coordonnees dans une offre ou un evenement. Le lot L1 avait ferme les
+// champs libres du profil ; ces deux descriptions, lisibles par tout compte
+// connecte, n'avaient aucun controle, et le bloc d'auteur recopie dans le
+// document aucune liste blanche de cles.
+export {
+  redactOfferContactDetails,
+  redactEventContactDetails,
+  backfillOpportunityContactRedaction,
+} from "./opportunity_moderation";
 export {notifyContactIntakeCreated} from "./contact_intake_notifications";
 export {syncVideoAudience} from "./profile_access_sync";
 

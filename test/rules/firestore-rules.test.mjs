@@ -1095,6 +1095,136 @@ await check("glisser un droit dans une mise a jour de profil", 'deny', () =>
     membership: { tier: 'adfoot' },
   }));
 
+/* ---------------- Liste blanche des offres et des evenements ---------------- */
+
+// Le bloc d'auteur recopie dans une offre n'avait aucune borne de cles, et une
+// offre est lisible par tout compte connecte. Les documents ecrits avant que
+// les coordonnees quittent le profil portent encore `recruteur.email`.
+//
+// Une liste blanche, et non l'interdiction de `email` et `phone` nommement :
+// interdire deux cles laisse passer la troisieme que quelqu'un inventera.
+
+const offerOwner = {
+  uid: RECRUITER, nom: 'N-recr', role: 'recruteur',
+  photoProfil: '', estActif: true, authDisabled: false,
+  emailVerified: true, createdByAdmin: true, profileVerified: false,
+  profileVerificationStatus: 'unverified',
+  profilePublic: true, allowMessages: true,
+};
+
+function offerPayload(overrides = {}) {
+  return {
+    id: 'offer_new',
+    titre: 'Recherche lateral gauche U19',
+    description: 'Essais en janvier.',
+    dateDebut: new Date('2027-01-05'),
+    dateFin: new Date('2027-01-20'),
+    recruteur: offerOwner,
+    candidats: [],
+    statut: 'ouverte',
+    dateCreation: new Date('2026-11-19'),
+    localisation: 'Bamako',
+    positionCodes: ['LB'],
+    ageCategories: ['U19'],
+    lastUpdated: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+await check('le recruteur publie une offre conforme', 'allow', () =>
+  setDoc(doc(recruiter, 'offres', 'offer_new'), offerPayload()));
+
+await check("une offre qui porte l'e-mail de son auteur", 'deny', () =>
+  setDoc(doc(recruiter, 'offres', 'offer_leak'), offerPayload({
+    id: 'offer_leak',
+    recruteur: {...offerOwner, email: 'contact@club.ml'},
+  })));
+
+await check('une offre qui porte une cle inventee sur son auteur', 'deny', () =>
+  setDoc(doc(recruiter, 'offres', 'offer_leak2'), offerPayload({
+    id: 'offer_leak2',
+    recruteur: {...offerOwner, whatsapp: '+223 76 12 34 56'},
+  })));
+
+await check('une offre qui porte un champ hors modele', 'deny', () =>
+  setDoc(doc(recruiter, 'offres', 'offer_leak3'), offerPayload({
+    id: 'offer_leak3',
+    contactEmail: 'contact@club.ml',
+  })));
+
+// Le cas que la variante `diff` protege : une offre ancienne, dont le bloc
+// porte une cle que plus aucun formulaire n'ecrit, doit rester corrigible par
+// son auteur. Le rattrapage serveur la nettoie ; la regle ne lui ferme pas sa
+// propre annonce.
+await check('le recruteur corrige une offre ancienne sans toucher son bloc', 'allow', () =>
+  updateDoc(doc(recruiter, 'offres', OFFER), {
+    titre: 'Titre corrige',
+    lastUpdated: serverTimestamp(),
+  }));
+
+await check("le recruteur reecrit un bloc ancien tel quel", 'deny', () =>
+  updateDoc(doc(recruiter, 'offres', OFFER), {
+    recruteur: {...offerOwner, email: 'contact@club.ml'},
+    lastUpdated: serverTimestamp(),
+  }));
+
+await check("le recruteur assainit le bloc de son offre ancienne", 'allow', () =>
+  updateDoc(doc(recruiter, 'offres', OFFER), {
+    recruteur: offerOwner,
+    lastUpdated: serverTimestamp(),
+  }));
+
+await check("glisser un champ hors modele dans une mise a jour d'offre", 'deny', () =>
+  updateDoc(doc(recruiter, 'offres', OFFER), {
+    titre: 'Titre',
+    contactPhone: '76123456',
+    lastUpdated: serverTimestamp(),
+  }));
+
+const eventOwner = {...offerOwner};
+
+await check("l'organisateur publie un evenement conforme", 'allow', () =>
+  setDoc(doc(recruiter, 'events', 'event_new'), {
+    id: 'event_new',
+    titre: 'Detection U17',
+    description: 'Inscriptions sur place.',
+    dateDebut: new Date('2027-02-01'),
+    dateFin: new Date('2027-02-02'),
+    organisateur: eventOwner,
+    participants: [],
+    statut: 'ouvert',
+    lieu: 'Stade Modibo Keita',
+    estPublic: true,
+    createdAt: new Date('2026-11-19'),
+    positionCodes: [],
+    ageCategories: ['U17'],
+  }));
+
+await check("un evenement qui porte l'e-mail de son auteur", 'deny', () =>
+  setDoc(doc(recruiter, 'events', 'event_leak'), {
+    id: 'event_leak',
+    titre: 'Detection U17',
+    description: 'Inscriptions sur place.',
+    dateDebut: new Date('2027-02-01'),
+    dateFin: new Date('2027-02-02'),
+    organisateur: {...eventOwner, email: 'contact@club.ml'},
+    participants: [],
+    statut: 'ouvert',
+    lieu: 'Stade Modibo Keita',
+    estPublic: true,
+    createdAt: new Date('2026-11-19'),
+  }));
+
+// Les signalements portent le texte d'origine, c'est-a-dire exactement ce que
+// le nettoyage a retire de la surface publique.
+await check('un compte lit les signalements de coordonnees', 'deny', () =>
+  getDoc(doc(player, 'contact_leak_reports', 'offres__offer_1')));
+
+await check('un compte ecrit dans les signalements', 'deny', () =>
+  setDoc(doc(recruiter, 'contact_leak_reports', 'offres__offer_2'), {
+    fields: [],
+  }));
+
 /* ---------------- Piece de statut contractuel ---------------- */
 
 // Le statut contractuel public ne s'affiche que sur piece approuvee, et

@@ -926,6 +926,7 @@
   "advancedFormNationalitiesRequiredValidator": "Add at least one nationality: without it, your profile won't appear in any recruiter search.",
   "advancedFormSituationLabel": "Situation",
   "advancedFormClubLevelFieldLabel": "Club level",
+  "opportunityContactDetailsValidator": "Remove the phone number or email address from this listing. Applications go through Adfoot, which passes the interested profiles on to you.",
   "contractProofTitle": "Contract status document",
   "contractProofRule": "Your contract status appears on your public profile only once Adfoot has checked this document. With no checked document, the profile shows no status at all.",
   "contractProofPrivacyNote": "The document stays private: you and the Adfoot team are the only ones who can open it. A recruiter only ever sees the outcome of the check.",

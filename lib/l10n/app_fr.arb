@@ -1109,6 +1109,7 @@
   "advancedFormNationalitiesRequiredValidator": "Ajoutez au moins une nationalité : sans elle, votre fiche n’apparaît dans aucune recherche de recruteur.",
   "advancedFormSituationLabel": "Situation",
   "advancedFormClubLevelFieldLabel": "Niveau du club",
+  "opportunityContactDetailsValidator": "Retirez le numéro ou l’adresse e-mail de cette annonce. Les candidatures passent par Adfoot, qui vous transmet les profils intéressés.",
   "contractProofTitle": "Pièce justificative du statut",
   "contractProofRule": "Votre statut contractuel n’apparaît sur votre fiche publique qu’une fois la pièce vérifiée par Adfoot. Sans pièce vérifiée, la fiche n’affiche aucun statut.",
   "contractProofPrivacyNote": "La pièce reste privée : vous et l’administration Adfoot êtes les seuls à pouvoir l’ouvrir. Un recruteur ne voit que le résultat de la vérification.",
