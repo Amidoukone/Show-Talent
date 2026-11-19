@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 
 import 'package:adfoot/models/event.dart';
 import 'package:adfoot/models/club_enrollment.dart';
+import 'package:adfoot/models/contract_status_proof.dart';
 import 'package:adfoot/models/membership.dart';
 import 'package:adfoot/models/offre.dart';
 import 'package:adfoot/models/org_football_profile.dart';
@@ -239,6 +240,14 @@ class AppUser {
   /// les regles. Voir club_enrollment.dart.
   ClubEnrollment clubEnrollment;
 
+  /// La piece qui justifie le statut contractuel publie, pour un joueur.
+  ///
+  /// Lecture seule ici, pour la meme raison que les deux champs au-dessus :
+  /// c'est le verdict d'un examen, et un titulaire qui pourrait y ecrire
+  /// « approuve » rendrait l'examen decoratif. Voir
+  /// contract_status_proof.dart.
+  ContractStatusProof contractStatusProof;
+
   AppUser({
     required this.uid,
     required this.nom,
@@ -326,6 +335,7 @@ class AppUser {
     // Droits
     this.membership = Membership.none,
     this.clubEnrollment = ClubEnrollment.absent,
+    this.contractStatusProof = ContractStatusProof.absent,
   });
 
   // =========================
@@ -518,6 +528,9 @@ class AppUser {
       acceptedTermsAt: _parseNullableDate(map['acceptedTermsAt']),
       membership: Membership.fromMap(map['membership']),
       clubEnrollment: ClubEnrollment.fromMap(map['clubEnrollment']),
+      contractStatusProof: ContractStatusProof.fromMap(
+        map['contractStatusProof'],
+      ),
       profilePublic: _toBool(map['profilePublic'], true),
       allowMessages: _toBool(map['allowMessages'], true),
       isMinorProfile: map['isMinorProfile'] == true,

@@ -11,6 +11,7 @@ import {
   findContactLeakFields,
   redactProjectionFreeText,
 } from "./contact_redaction";
+import {publishedContractStatus} from "./contract_status_proof";
 
 const DIRECTORY_FIELDS = [
   "nom",
@@ -42,8 +43,10 @@ const PUBLIC_PROFILE_FIELDS = [
   "strongFoot",
   "heightCm",
   "weightKg",
-  "contractStatus",
-  "contractEndDate",
+  // contractStatus et contractEndDate ne sont volontairement pas ici : ils
+  // n'entrent dans la projection que sur piece approuvee, par
+  // applyPublishedContractStatus() plus bas. Les remettre dans cette liste
+  // republierait un statut que personne n'a verifie.
   "currentClubName",
   "currentClubLevel",
   "currentSeason",
@@ -233,6 +236,32 @@ function hasSubmittedProfileForReview(
 }
 
 /**
+ * Publie le statut contractuel, et seulement sur piece approuvee.
+ *
+ * La decision elle-meme vit dans contract_status_proof.ts, qui en est la
+ * seule autorite ; ce qui se passe ici est l'ecriture de ses deux champs.
+ *
+ * Rien n'est ecrit quand il n'y a rien a publier : pas de chaine vide, pas de
+ * mention « non verifie ». Un champ absent ne ment pas, la ou une etiquette
+ * prudente inquiete le recruteur et devalorise le joueur, et c'est ce que le
+ * document de conception demande en toutes lettres.
+ *
+ * @param {FirebaseFirestore.DocumentData} source Document utilisateur.
+ * @param {FirebaseFirestore.DocumentData} projection Projection en cours.
+ */
+function applyPublishedContractStatus(
+  source: FirebaseFirestore.DocumentData,
+  projection: FirebaseFirestore.DocumentData,
+): void {
+  const published = publishedContractStatus(source);
+  if (published == null) return;
+  projection.contractStatus = published.contractStatus;
+  if (published.contractEndDate !== undefined) {
+    projection.contractEndDate = published.contractEndDate;
+  }
+}
+
+/**
  * Builds the only user shape mobile clients may read for another account.
  * Private profiles keep a small messaging directory identity; their profile,
  * CV reference, social graph and account administration data are omitted.
@@ -310,6 +339,7 @@ export function buildPublicProfileProjection(
     for (const field of PUBLIC_PROFILE_FIELDS) {
       copyField(source, projection, field);
     }
+    applyPublishedContractStatus(source, projection);
   }
 
   // Le retrait des coordonnees precede la construction des index de

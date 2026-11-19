@@ -11,6 +11,7 @@ import '../../utils/country_codes.dart';
 import '../../utils/football_vocabulary_labels.dart';
 import '../ad_button.dart';
 import '../country_picker_sheet.dart';
+import 'contract_status_proof_panel.dart';
 import '../ad_feedback.dart';
 
 /// L'identité footballistique du joueur, en listes fermées.
@@ -513,6 +514,21 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
                     ),
                   ],
                 ),
+              ),
+            ],
+
+            // La regle de publication, dite la ou le statut se choisit.
+            //
+            // Un formulaire qui enregistre « libre » sans rien dire laisse le
+            // joueur croire que sa fiche l'annonce aux clubs, alors que la
+            // projection publique ne publie ce champ que sur piece verifiee.
+            if (_contractStatus != null) ...[
+              const SizedBox(height: 12),
+              ContractStatusProofPanel(
+                user: widget.user,
+                profileController: widget.profileController,
+                selectedStatus: _contractStatus,
+                selectedEndDate: _contractEndDate,
               ),
             ],
 

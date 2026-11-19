@@ -530,6 +530,20 @@ class VideoUiTranslations extends Translations {
         'puis réessayez.',
     'profileCvDeleteFailedTitle': 'Suppression impossible',
     'profileCvDeleteUnavailableMessage': 'Impossible de supprimer le CV.',
+    'profileContractProofSavedTitle': 'Pièce envoyée',
+    'profileContractProofSavedMessage':
+        'Adfoot va la vérifier. Votre statut apparaîtra sur votre fiche une '
+        'fois la vérification faite.',
+    'profileContractProofRejectedTitle': 'Pièce non acceptée',
+    'profileContractProofErrorUnsupportedFormat':
+        'Ce format n’est pas pris en charge. Déposez un PDF, un JPEG ou un '
+        'PNG.',
+    'profileContractProofErrorTooLarge':
+        'La pièce doit faire 8 Mo maximum.',
+    'profileContractProofAddFailedTitle': 'Envoi impossible',
+    'profileContractProofAddUnavailableMessage':
+        'Impossible d’envoyer cette pièce pour le moment. Réessayez dans un '
+        'instant.',
     'profilePassportSavedTitle': 'Passeport enregistré',
     'profilePassportSavedMessage':
         'Votre photo de passeport a été ajoutée ou mise à jour.',
@@ -1188,6 +1202,18 @@ class VideoUiTranslations extends Translations {
         'again and try again.',
     'profileCvDeleteFailedTitle': 'Unable to delete',
     'profileCvDeleteUnavailableMessage': 'Unable to delete the CV.',
+    'profileContractProofSavedTitle': 'Document sent',
+    'profileContractProofSavedMessage':
+        'Adfoot will check it. Your status will appear on your profile once '
+        'the check is done.',
+    'profileContractProofRejectedTitle': 'Document not accepted',
+    'profileContractProofErrorUnsupportedFormat':
+        'This format is not supported. Submit a PDF, a JPEG or a PNG.',
+    'profileContractProofErrorTooLarge':
+        'The document must be 8 MB or smaller.',
+    'profileContractProofAddFailedTitle': 'Unable to send',
+    'profileContractProofAddUnavailableMessage':
+        'Unable to send this document right now. Try again in a moment.',
     'profilePassportSavedTitle': 'Passport saved',
     'profilePassportSavedMessage':
         'Your passport photo has been added or updated.',

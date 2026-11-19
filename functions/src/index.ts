@@ -1210,6 +1210,15 @@ export {
   // repond ici, et adminSetVideoStatus refuse de publier sans sa reponse.
   respondToClubVideo,
 } from "./club_links";
+// Le statut contractuel publie sur piece approuvee. Le joueur depose,
+// l'administration examine, la purge detruit au terme de conservation.
+// Aucune ecriture cliente sur `contractStatusProof` : voir
+// contract_status_proof.ts.
+export {
+  submitContractStatusProof,
+  reviewContractStatusProof,
+  purgeExpiredContractProofs,
+} from "./contract_proof_actions";
 export {notifyContactIntakeCreated} from "./contact_intake_notifications";
 export {syncVideoAudience} from "./profile_access_sync";
 

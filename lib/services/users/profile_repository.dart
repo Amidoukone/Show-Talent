@@ -58,6 +58,18 @@ class PassportUploadValidationException implements Exception {
   String toString() => messageKey;
 }
 
+/// Même forme que les deux exceptions ci-dessus, et son propre type pour la
+/// même raison : le nom de la classe fait partie de ce qu'un lecteur croit
+/// quand il la voit levée depuis le dépôt d'une pièce de statut.
+class ContractProofUploadValidationException implements Exception {
+  const ContractProofUploadValidationException(this.messageKey);
+
+  final String messageKey;
+
+  @override
+  String toString() => messageKey;
+}
+
 class ProfileVideoCursor {
   const ProfileVideoCursor._(this.snapshot);
 
@@ -114,6 +126,9 @@ class ProfileRepository {
   // ever waits on it.
   static const Duration appCheckWriteTimeout = Duration(seconds: 6);
   static const int maxCvPdfBytes = 5 * 1024 * 1024;
+  // Meme plafond que la photo de passeport : une piece est souvent
+  // photographiee, et un scan de deux pages depasse vite cinq megaoctets.
+  static const int maxContractProofBytes = 8 * 1024 * 1024;
   static const String _profileInvalidationReason = 'profile_updated_by_user';
   static const List<int> _pdfHeader = <int>[0x25, 0x50, 0x44, 0x46, 0x2D];
   static const Set<String> _advancedProfileKeys = {
@@ -847,6 +862,112 @@ class ProfileRepository {
     }
     return uri.toString();
   }
+
+  /// Dépose la pièce qui justifie un statut contractuel, et la soumet.
+  ///
+  /// Deux temps, et dans cet ordre : le fichier part vers l'espace privé du
+  /// joueur, puis le callable enregistre la pièce en attente d'examen. Le
+  /// document utilisateur n'est jamais écrit ici — `contractStatusProof` est
+  /// refusé au client par firestore.rules, et c'est ce refus qui donne sa
+  /// valeur au statut publié : un titulaire qui pourrait y écrire
+  /// « approuvé » rendrait l'examen décoratif.
+  ///
+  /// La référence stockée est un chemin `gs://`, jamais un lien de
+  /// téléchargement porteur de jeton, pour la même raison que le CV et la
+  /// photo de passeport : un jeton resterait ouvert après le retrait de
+  /// l'accès.
+  Future<void> submitContractStatusProof(String uid, String filePath) async {
+    await _ensureAuthenticatedOwner(uid);
+
+    final file = File(filePath);
+    final extension = await _detectContractProofExtension(file);
+    final size = await file.length();
+    if (size <= 0 || size > maxContractProofBytes) {
+      throw const ContractProofUploadValidationException(
+        'profileContractProofErrorTooLarge',
+      );
+    }
+
+    final contentType = switch (extension) {
+      'pdf' => 'application/pdf',
+      'png' => 'image/png',
+      _ => 'image/jpeg',
+    };
+    final fileName =
+        'contract_${DateTime.now().millisecondsSinceEpoch}.$extension';
+    final uploadTask = await _storage
+        .ref('identityDocuments/$uid/contractProofs/$fileName')
+        .putFile(
+          file,
+          SettableMetadata(
+            contentType: contentType,
+            cacheControl: 'private, max-age=0, no-transform',
+            customMetadata: <String, String>{
+              'kind': 'contract_status_proof',
+              'ownerUid': uid,
+            },
+          ),
+        )
+        .timeout(storageWriteTimeout);
+
+    final callable = _functions.httpsCallable(
+      'submitContractStatusProof',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 30)),
+    );
+    await CallableAuthGuard.callDataWithHttpFallback<Map<String, dynamic>>(
+      callable,
+      'submitContractStatusProof',
+      {'fileUrl': 'gs://${uploadTask.ref.bucket}/${uploadTask.ref.fullPath}'},
+    );
+  }
+
+  /// Reconnaît un PDF, un JPEG ou un PNG à ses premiers octets.
+  ///
+  /// Pour la même raison que [detectPassportImageExtensionForTests] : c'est
+  /// l'extension de l'objet stocké qui annonce son type, storage.rules ne
+  /// contrôle que le type *déclaré*, et une pièce dont l'extension mentait
+  /// serait ouverte par l'administration pour rien. Un joueur dépose ce qu'il
+  /// a sous la main — un scan, une photo du document, un PDF reçu par
+  /// courriel — donc les trois formats sont acceptés.
+  static Future<String> _detectContractProofExtension(File file) async {
+    final raf = await file.open();
+    try {
+      final header = await raf.read(8);
+      if (header.length >= 5 &&
+          header[0] == _pdfHeader[0] &&
+          header[1] == _pdfHeader[1] &&
+          header[2] == _pdfHeader[2] &&
+          header[3] == _pdfHeader[3] &&
+          header[4] == _pdfHeader[4]) {
+        return 'pdf';
+      }
+      if (header.length >= 3 &&
+          header[0] == 0xFF &&
+          header[1] == 0xD8 &&
+          header[2] == 0xFF) {
+        return 'jpg';
+      }
+      if (header.length == _pngHeader.length) {
+        var isPng = true;
+        for (var i = 0; i < _pngHeader.length; i++) {
+          if (header[i] != _pngHeader[i]) {
+            isPng = false;
+            break;
+          }
+        }
+        if (isPng) return 'png';
+      }
+      throw const ContractProofUploadValidationException(
+        'profileContractProofErrorUnsupportedFormat',
+      );
+    } finally {
+      await raf.close();
+    }
+  }
+
+  @visibleForTesting
+  static Future<String> detectContractProofExtensionForTests(File file) =>
+      _detectContractProofExtension(file);
 
   /// Loads a page of a profile's videos.
   ///

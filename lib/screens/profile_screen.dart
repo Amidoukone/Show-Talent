@@ -1532,6 +1532,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
           // L'annee de naissance n'est plus reprise ici : elle est affichee
           // une fois, avec le reste de l'identite, dans la section du dessus.
           const Divider(),
+          // Le statut contractuel ne figure ici que lorsqu'il y est : la
+          // projection publique ne le recopie que sur piece verifiee par
+          // Adfoot, et sa tuile disparait sinon au lieu d'afficher « non
+          // renseigne ».
+          //
+          // C'est la regle du lot L7, et elle se tient jusqu'au bout : un
+          // champ absent ne mente pas, la ou une tuile vide laisserait croire
+          // que le joueur n'a rien declare, et une etiquette prudente
+          // inquieterait le recruteur tout en devalorisant le joueur. Sur son
+          // propre profil, le joueur voit sa saisie et l'etat de sa piece dans
+          // le formulaire avance, ou la regle est expliquee.
           _infoTileGrid([
             _field(
               l10n.profileLevelFieldLabel,
@@ -1539,21 +1550,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: Icons.stairs_outlined,
               compact: true,
             ),
-            _field(
-              l10n.profileStatusLabel,
-              football.contractStatus?.label(l10n),
-              icon: Icons.assignment_outlined,
-              compact: true,
-            ),
-            _field(
-              l10n.profileContractEndLabel,
-              football.contractStatus?.expectsEndDate == true &&
-                      football.contractEndDate != null
-                  ? _formatDate(football.contractEndDate!)
-                  : null,
-              icon: Icons.event_outlined,
-              compact: true,
-            ),
+            if (football.contractStatus != null)
+              _field(
+                l10n.profileStatusLabel,
+                football.contractStatus?.label(l10n),
+                icon: Icons.assignment_outlined,
+                compact: true,
+              ),
+            if (football.contractStatus?.expectsEndDate == true &&
+                football.contractEndDate != null)
+              _field(
+                l10n.profileContractEndLabel,
+                _formatDate(football.contractEndDate!),
+                icon: Icons.event_outlined,
+                compact: true,
+              ),
           ], l10n),
           const Divider(),
           _infoTileGrid([

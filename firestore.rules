@@ -426,6 +426,20 @@ service cloud.firestore {
       // write to this doc that still includes either is rejected by
       // changesOnly() below. cvUrl stays here — see the comment on
       // ownerProfileTrustFieldsChanged() for why.
+      //
+      // `contractStatusProof` est absent de cette liste, et de
+      // `ownerProfileTrustFieldsChanged()` avec elle. Ce n'est pas un oubli :
+      // c'est le verdict d'un examen, du meme regime que `membership` et
+      // `clubEnrollment`, ecrit par le seul callable
+      // `reviewContractStatusProof`. Un titulaire qui pourrait y ecrire
+      // « approved » rendrait l'examen decoratif, et c'est l'examen qui fait
+      // toute la valeur du statut contractuel publie -- voir
+      // functions/src/contract_status_proof.ts. Le joueur depose sa piece par
+      // `submitContractStatusProof`, jamais en ecrivant ce champ.
+      //
+      // Le laisser hors de `ownerProfileTrustFieldsChanged()` est la suite du
+      // meme raisonnement : cette liste decide ce qui invalide le badge
+      // verifie quand son titulaire l'ecrit, et il ne l'ecrit jamais.
       return changesOnly([
         "nom",
         "languages",
@@ -1316,6 +1330,18 @@ service cloud.firestore {
     // catch-all so a client can never read its own remaining budget or reset
     // the window.
     match /push_call_limits/{docId} {
+      allow read, write: if false;
+    }
+
+    // File de destruction des pieces de statut contractuel. Une ligne nomme
+    // un fichier du stockage et la date a partir de laquelle il est detruit,
+    // et la purge programmee la consomme.
+    //
+    // Fermee aux deux sens, y compris au titulaire de la piece : la ligne
+    // porte le chemin exact de l'objet, et la lecture suffirait a reconstruire
+    // ce que le stockage refuse de servir. Epelee ici plutot que laissee a la
+    // regle attrape-tout, comme les compteurs ci-dessus.
+    match /contract_proof_purges/{docId} {
       allow read, write: if false;
     }
 

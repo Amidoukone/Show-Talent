@@ -1095,6 +1095,70 @@ await check("glisser un droit dans une mise a jour de profil", 'deny', () =>
     membership: { tier: 'adfoot' },
   }));
 
+/* ---------------- Piece de statut contractuel ---------------- */
+
+// Le statut contractuel public ne s'affiche que sur piece approuvee, et
+// `contractStatusProof` porte ce verdict. Si son titulaire pouvait y ecrire
+// « approved », l'examen deviendrait decoratif -- or c'est l'examen qui fait
+// toute la valeur du statut publie. Meme regime que `membership` et
+// `clubEnrollment` juste au-dessus : absent de canUpdateOwnProfile, donc
+// ecrit par le seul callable reviewContractStatusProof.
+
+await check('un joueur approuve sa propre piece de statut', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    contractStatusProof: {
+      status: 'approved',
+      approvedContractStatus: 'free',
+    },
+  }));
+
+await check('un joueur declare avoir depose une piece', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    contractStatusProof: {status: 'pending', fileUrl: 'gs://b/x.pdf'},
+  }));
+
+await check('glisser une piece approuvee dans une edition de profil', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    bio: 'Attaquant disponible',
+    contractStatus: 'free',
+    contractStatusProof: {status: 'approved', approvedContractStatus: 'free'},
+    profileVerified: false,
+    profileVerificationStatus: 'pending',
+    profileVerificationUpdatedAt: serverTimestamp(),
+    profileVerificationUpdatedBy: PLAYER,
+    profileVerificationInvalidatedAt: serverTimestamp(),
+    profileVerificationInvalidatedBy: PLAYER,
+    profileVerificationInvalidationReason: 'profile_updated_by_user',
+    updatedAt: serverTimestamp(),
+  }));
+
+await check("un joueur ecarte la piece d'un autre", 'deny', () =>
+  updateDoc(doc(player, 'users', RIVAL), {
+    contractStatusProof: {status: 'rejected'},
+  }));
+
+// Le joueur garde en revanche le droit d'ecrire son statut : c'est sa
+// declaration, et elle reste visible sur sa fiche privee. Ce que la piece
+// commande, c'est sa publication, pas sa saisie.
+await check('un joueur declare son statut contractuel', 'allow', () =>
+  updateDoc(doc(player, 'users', PLAYER), {
+    contractStatus: 'free',
+    contractEndDate: null,
+    updatedAt: serverTimestamp(),
+  }));
+
+// La file de destruction nomme le chemin exact des objets a detruire : la
+// lecture suffirait a reconstruire ce que le stockage refuse de servir.
+await check("un joueur lit la file de destruction des pieces", 'deny', () =>
+  getDoc(doc(player, 'contract_proof_purges', 'purge_1')));
+
+await check("un joueur ecrit dans la file de destruction", 'deny', () =>
+  setDoc(doc(player, 'contract_proof_purges', 'purge_2'), {
+    uid: PLAYER,
+    objectPath: 'identityDocuments/x/contractProofs/contract_1.pdf',
+    purgeAfter: new Date('2030-01-01T00:00:00Z'),
+  }));
+
 /* ---------------- Report ---------------- */
 
 await checkManagedProfiles(check);

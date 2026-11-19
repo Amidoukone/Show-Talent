@@ -41,6 +41,7 @@ const DISABLED = 'wQwEeVMa5reprTpScRlm7rWy6Ol1';
 const MINOR = 'minor_storage_1';
 const MINOR_MEDIA = 'minor_storage_media_1';
 const UNVERIFIED_SCOUT = 'unverified_storage_scout';
+const PROVEN_PLAYER = 'proven_storage_player';
 
 const VIDEO = 'video_1';
 
@@ -122,6 +123,12 @@ await env.withSecurityRulesDisabled(async (ctx) => {
     profileVerificationStatus: 'verified',
   }));
   await setDoc(doc(db, 'users', UNVERIFIED_SCOUT), profile(UNVERIFIED_SCOUT, 'recruteur'));
+  // Un joueur dont la piece de statut contractuel a ete approuvee : c'est le
+  // seul etat ou la piece cesse d'etre la sienne a retirer.
+  await setDoc(doc(db, 'users', PROVEN_PLAYER), profile(PROVEN_PLAYER, 'joueur', {
+    contractStatus: 'free',
+    contractStatusProof: { status: 'approved', approvedContractStatus: 'free' },
+  }));
   await setDoc(doc(db, 'videos', VIDEO), { uid: PLAYER, status: 'ready' });
   await setDoc(doc(db, 'videos', 'minor_video'), { uid: MINOR, status: 'ready' });
   await setDoc(doc(db, 'videos', 'minor_media_video'), { uid: MINOR_MEDIA, status: 'ready' });
@@ -150,6 +157,16 @@ await env.withSecurityRulesDisabled(async (ctx) => {
     ref(storage, `identityDocuments/${PRIVATE_PLAYER}/passport_1.jpg`),
     bytes(1024),
     JPEG,
+  );
+  await uploadBytes(
+    ref(storage, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`),
+    bytes(1024),
+    PDF,
+  );
+  await uploadBytes(
+    ref(storage, `identityDocuments/${PROVEN_PLAYER}/contractProofs/contract_1.pdf`),
+    bytes(1024),
+    PDF,
   );
   await uploadBytes(ref(storage, `videos/${VIDEO}.mp4`), bytes(1024));
   await uploadBytes(ref(storage, `videos/minor_video.mp4`), bytes(1024));
@@ -336,6 +353,91 @@ await check("un mineur avec accord média depose son passeport", 'allow', () =>
     bytes(1024),
     JPEG,
   ));
+
+/* ---------------- Piece de statut contractuel ---------------- */
+
+// Meme dossier prive que le passeport, et pourtant pas la meme audience.
+//
+// Un passeport sert a reconnaitre quelqu'un, et un recruteur verifie a une
+// raison de le voir. Un contrat de travail porte un employeur, une duree et
+// une remuneration : le recruteur n'a besoin que du verdict, « ce statut a
+// ete verifie », et ce verdict s'affiche sur la fiche sans que la piece sorte
+// d'ici. Voir canReadContractProof (storage.rules) et
+// functions/src/contract_status_proof.ts.
+
+await check("un joueur depose sa piece de statut contractuel", 'allow', () =>
+  uploadBytes(
+    ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_2.pdf`),
+    bytes(1024 * 64),
+    PDF,
+  ));
+
+await check("une piece de statut de 9 Mo", 'deny', () =>
+  uploadBytes(
+    ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_3.pdf`),
+    bytes(9 * 1024 * 1024),
+    PDF,
+  ));
+
+await check("un nom de piece de statut hors convention", 'deny', () =>
+  uploadBytes(
+    ref(player, `identityDocuments/${PLAYER}/contractProofs/attestation.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("un recruteur depose une piece de statut sur son chemin", 'deny', () =>
+  uploadBytes(
+    ref(recruiter, `identityDocuments/${RECRUITER}/contractProofs/contract_1.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("un tiers depose une piece sur le chemin d'un joueur", 'deny', () =>
+  uploadBytes(
+    ref(recruiter, `identityDocuments/${PLAYER}/contractProofs/contract_9.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("le proprietaire relit sa piece de statut", 'allow', () =>
+  getBytes(ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+// La ligne qui distingue ce dossier du passeport voisin.
+await check("un recruteur verifie ne lit pas la piece de statut", 'deny', () =>
+  getBytes(ref(recruiter, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+await check("une piece de statut n'est pas lisible sans compte", 'deny', () =>
+  getBytes(ref(anonymous, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+await check("un operateur admin lit la piece de statut", 'allow', () =>
+  getBytes(ref(admin, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+// Les conditions de consentement du mineur sont volontairement absentes :
+// elles existent pour ce qui est publie, et rien de ce dossier ne l'est.
+await check("un mineur sans accord média depose sa piece de statut", 'allow', () =>
+  uploadBytes(
+    ref(
+      env.authenticatedContext(MINOR).storage(),
+      `identityDocuments/${MINOR}/contractProofs/contract_1.pdf`,
+    ),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("le proprietaire retire une piece en attente d'examen", 'allow', () =>
+  deleteObject(ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+// Elle justifie un statut affiche publiquement : la conservation existe pour
+// qu'Adfoot puisse montrer ce qu'il a verifie si le statut est contredit.
+await check("le proprietaire retire une piece approuvee", 'deny', () =>
+  deleteObject(ref(
+    env.authenticatedContext(PROVEN_PLAYER).storage(),
+    `identityDocuments/${PROVEN_PLAYER}/contractProofs/contract_1.pdf`,
+  )));
+
+await check("l'administration retire une piece approuvee", 'allow', () =>
+  deleteObject(ref(admin, `identityDocuments/${PROVEN_PLAYER}/contractProofs/contract_1.pdf`)));
 
 /* ---------------- Accords signes avec les clubs ---------------- */
 

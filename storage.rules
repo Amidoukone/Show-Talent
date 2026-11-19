@@ -271,6 +271,63 @@ service firebase.storage {
       return fileName.matches('^passport_[0-9]+\\.(jpg|jpeg|png)$');
     }
 
+    // La piece qui justifie un statut contractuel : fin de contrat, lettre de
+    // liberation, attestation. Un PDF le plus souvent, une photo parfois,
+    // parce que c'est ce qu'un joueur a sous la main.
+    function isContractProofFileName(fileName) {
+      return fileName.matches('^contract_[0-9]+\\.(pdf|jpg|jpeg|png)$');
+    }
+
+    function isAllowedContractProofContentType() {
+      return request.resource.contentType == null ||
+        request.resource.contentType == "" ||
+        request.resource.contentType.matches('image/.*') ||
+        request.resource.contentType.matches('application/pdf(;.*)?') ||
+        request.resource.contentType == 'application/octet-stream';
+    }
+
+    function isValidContractProofUpload(fileName) {
+      return isContractProofFileName(fileName) &&
+        request.resource.size > 0 &&
+        request.resource.size <= 8 * 1024 * 1024 &&
+        isAllowedContractProofContentType();
+    }
+
+    // Proprietaire et administration, et personne d'autre -- pas meme un
+    // recruteur verifie sur une fiche publiee.
+    //
+    // C'est la difference avec la photo de passeport juste au-dessus, qui
+    // partage pourtant le meme dossier. Un passeport sert a reconnaitre
+    // quelqu'un, et un recruteur a une raison de le voir. Un contrat de
+    // travail porte un employeur, une duree, une remuneration : le recruteur
+    // n'a besoin que du verdict, « ce statut a ete verifie », et ce verdict
+    // s'affiche sur la fiche sans que la piece sorte d'ici.
+    //
+    // Les conditions de consentement du mineur sont volontairement absentes :
+    // elles existent pour ce qui est publie, et rien de ce dossier ne l'est.
+    // Un joueur mineur doit pouvoir justifier son statut comme un autre.
+    function canReadContractProof(uid) {
+      return signedIn() &&
+        (
+          (request.auth.uid == uid && hasActiveUserProfile(uid)) ||
+          isAdminOperator()
+        );
+    }
+
+    // Une piece approuvee ne s'efface pas par son titulaire.
+    //
+    // Elle justifie un statut affiche publiquement, et la conservation
+    // existe pour qu'Adfoot puisse montrer ce qu'il a verifie si le statut
+    // est contredit -- vingt-quatre mois, puis la purge programmee s'en
+    // charge (functions/src/contract_proof_actions.ts). Une piece en attente
+    // ou ecartee, elle, reste a son titulaire : il la retire quand il veut.
+    function mayDeleteContractProof(uid) {
+      return isActiveProfileOwner(uid) &&
+        userProfileDoc(uid).data
+          .get("contractStatusProof", {})
+          .get("status", "") != "approved";
+    }
+
     function isAllowedPassportContentType() {
       return request.resource.contentType != null &&
         request.resource.contentType.matches('image/.*');
@@ -341,6 +398,17 @@ service firebase.storage {
       allow create, update: if mayUploadPassportPhoto(uid) &&
         isValidPassportUpload(fileName);
       allow delete: if isActiveProfileOwner(uid);
+    }
+
+    // Sous-dossier de l'espace prive qui existe deja, et non un voisin : meme
+    // regime de confidentialite, mais sa propre regle de lecture. Le chemin a
+    // un segment de plus, donc la regle ci-dessus ne le couvre pas et celle-ci
+    // ne peut pas etre contournee par un nom de fichier.
+    match /identityDocuments/{uid}/contractProofs/{fileName} {
+      allow read: if canReadContractProof(uid);
+      allow create, update: if isPlayerProfileOwner(uid) &&
+        isValidContractProofUpload(fileName);
+      allow delete: if isAdminOperator() || mayDeleteContractProof(uid);
     }
 
     // Accords signes avec les clubs partenaires : administration seule, dans
