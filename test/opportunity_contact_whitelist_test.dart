@@ -154,6 +154,28 @@ void main() {
       expect(eventFields.difference(_event().toMap().keys.toSet()), isEmpty);
     });
 
+    test('l exemption du champ de salaire est declaree des deux cotes', () {
+      // « 1 500 000 FCFA par mois » compte sept chiffres, soit le seuil
+      // telephonique, et la remuneration est le champ dont la raison d etre
+      // est de porter un nombre. Si l exemption n existait que d un cote, le
+      // formulaire refuserait un salaire que le serveur accepte, ou
+      // l inverse.
+      expect(server, contains('MONEY_FIELDS'));
+      expect(_serverList(server, 'MONEY_FIELDS'), {'remuneration'});
+      expect(
+        _read('functions/src/contact_redaction.ts'),
+        contains('scanDigitRuns'),
+      );
+      expect(
+        _read('lib/utils/contact_redaction.dart'),
+        contains('bool scanDigitRuns = true'),
+      );
+      expect(
+        _read('lib/screens/offres_form.dart'),
+        contains('scanDigitRuns: false'),
+      );
+    });
+
     test('les formulaires refusent a la saisie ce que le serveur retire', () {
       // Le client explique, le serveur decide. Sans ce refus, le texte
       // disparait de l'annonce sans un mot, et une disparition silencieuse

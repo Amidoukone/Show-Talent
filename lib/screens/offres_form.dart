@@ -369,8 +369,16 @@ class OffreFormScreenState extends State<OffreFormScreen> {
                               l10n.offreFormCompensationHint,
                               Icons.payments_outlined,
                             ),
-                            validator: (value) =>
-                                _validateNoContactDetails(l10n, value),
+                            // Exemption declaree, miroir de `MONEY_FIELDS`
+                            // cote serveur : ce champ existe pour porter un
+                            // nombre, et « 1 500 000 FCFA par mois » compte
+                            // sept chiffres, soit le seuil telephonique. Une
+                            // adresse e-mail y reste refusee.
+                            validator: (value) => _validateNoContactDetails(
+                              l10n,
+                              value,
+                              scanDigitRuns: false,
+                            ),
                           ),
                         ],
                       ),
@@ -493,8 +501,12 @@ class OffreFormScreenState extends State<OffreFormScreen> {
   /// que quiconque lise l'annonce. Sans ce refus, le recruteur les ecrit, voit
   /// son offre publiee, et le texte disparait sans un mot : une disparition
   /// silencieuse passe pour un bogue. Le client explique, le serveur decide.
-  String? _validateNoContactDetails(AppLocalizations l10n, String? value) {
-    return containsContactDetails(value)
+  String? _validateNoContactDetails(
+    AppLocalizations l10n,
+    String? value, {
+    bool scanDigitRuns = true,
+  }) {
+    return containsContactDetails(value, scanDigitRuns: scanDigitRuns)
         ? l10n.opportunityContactDetailsValidator
         : null;
   }

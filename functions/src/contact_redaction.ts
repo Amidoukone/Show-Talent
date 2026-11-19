@@ -172,6 +172,24 @@ function tidy(value: string): string {
     .trim();
 }
 
+/**
+ * Ce que l'appelant demande d'examiner, quand tout n'a pas de sens.
+ *
+ * Un seul reglage, et il ferme un faux positif precis : une remuneration est
+ * le champ dont la raison d'etre est de porter un nombre, et « 1 500 000 FCFA
+ * par mois » compte sept chiffres, donc le seuil telephonique l'emporterait
+ * sur le sens du champ. Le reste des passes continue de s'y appliquer : une
+ * adresse e-mail ou un identifiant de messagerie dans un champ de salaire
+ * n'est jamais legitime.
+ *
+ * Exemption declaree, comme les deux du lot L3 -- le telephone et le compteur
+ * de recrutements -- et non une tolerance implicite.
+ */
+export type ContactScanOptions = {
+  /** Si une suite de chiffres est lue comme un numero. Vrai par defaut. */
+  scanDigitRuns?: boolean;
+};
+
 /** Resultat de l'examen d'un champ. */
 export type ContactScanResult = {
   /** Texte debarrasse de ce qui permettait un contact direct. */
@@ -189,9 +207,13 @@ export type ContactScanResult = {
  * resterait une adresse valide.
  *
  * @param {unknown} value Valeur telle qu'elle vit sur le document interne.
+ * @param {ContactScanOptions} options Passes a appliquer.
  * @return {ContactScanResult} Texte publiable et verdict.
  */
-export function scanFreeText(value: unknown): ContactScanResult {
+export function scanFreeText(
+  value: unknown,
+  options: ContactScanOptions = {},
+): ContactScanResult {
   if (typeof value !== "string" || value.length === 0) {
     return {cleaned: typeof value === "string" ? value : "", redacted: false};
   }
@@ -219,9 +241,11 @@ export function scanFreeText(value: unknown): ContactScanResult {
   working = working.replace(EMAIL_PLAIN, PLACEHOLDER);
   working = working.replace(EMAIL_OBFUSCATED, PLACEHOLDER);
   working = working.replace(MESSAGING_HANDLE, PLACEHOLDER);
-  working = working.replace(DIGIT_RUN, (match) =>
-    countDigits(match) >= PHONE_MIN_DIGITS ? PLACEHOLDER : match,
-  );
+  if (options.scanDigitRuns !== false) {
+    working = working.replace(DIGIT_RUN, (match) =>
+      countDigits(match) >= PHONE_MIN_DIGITS ? PLACEHOLDER : match,
+    );
+  }
 
   working = working.replace(
     /\ue000(\d+)\ue001/g,

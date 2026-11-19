@@ -210,7 +210,14 @@ class ContactScanResult {
 /// numero. Les adresses e-mail passent avant les chiffres, sinon
 /// « nom2024@domaine.com » perdrait ses chiffres et resterait une adresse
 /// valide.
-ContactScanResult scanFreeText(Object? value) {
+/// Si les suites de chiffres sont lues comme des numeros.
+///
+/// Miroir de `ContactScanOptions.scanDigitRuns` cote serveur, et la seule
+/// exemption declaree de ce controle : une remuneration est le champ dont la
+/// raison d'etre est de porter un nombre, et « 1 500 000 FCFA par mois »
+/// compte sept chiffres. Les autres passes s'y appliquent toujours : une
+/// adresse e-mail dans un champ de salaire n'est jamais legitime.
+ContactScanResult scanFreeText(Object? value, {bool scanDigitRuns = true}) {
   if (value is! String || value.isEmpty) {
     return ContactScanResult(
       cleaned: value is String ? value : '',
@@ -230,10 +237,12 @@ ContactScanResult scanFreeText(Object? value) {
   working = working.replaceAll(_emailPlain, '');
   working = working.replaceAll(_emailObfuscated, '');
   working = working.replaceAll(_messagingHandle, '');
-  working = working.replaceAllMapped(_digitRun, (match) {
-    final matched = match.group(0)!;
-    return _countDigits(matched) >= contactPhoneMinDigits ? '' : matched;
-  });
+  if (scanDigitRuns) {
+    working = working.replaceAllMapped(_digitRun, (match) {
+      final matched = match.group(0)!;
+      return _countDigits(matched) >= contactPhoneMinDigits ? '' : matched;
+    });
+  }
 
   working = working.replaceAllMapped(_markerPattern, (match) {
     final index = int.tryParse(match.group(1)!);
@@ -252,4 +261,5 @@ ContactScanResult scanFreeText(Object? value) {
 ///
 /// C'est la forme utile aux validateurs de formulaire : ils n'ont pas besoin du
 /// texte expurge, seulement de savoir s'il faut refuser.
-bool containsContactDetails(Object? value) => scanFreeText(value).redacted;
+bool containsContactDetails(Object? value, {bool scanDigitRuns = true}) =>
+    scanFreeText(value, scanDigitRuns: scanDigitRuns).redacted;

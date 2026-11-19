@@ -105,14 +105,38 @@ test('un bloc d auteur conforme n est pas reecrit', () => {
 test('le texte et le bloc sont traites dans la meme passe', () => {
   const {flaggedFields} = redactOpportunity({
     description: 'Ecrivez a recruteur arobase club point ml',
-    remuneration: 'A discuter au 76123456',
+    localisation: 'Bamako, 76 12 34 56',
     recruteur: {uid: 'club-1', email: 'x@y.ml'},
   }, 'offer');
 
   assert.deepEqual(
     flaggedFields,
-    ['description', 'recruteur.email', 'remuneration'],
+    ['description', 'localisation', 'recruteur.email'],
   );
+});
+
+test('un salaire a sept chiffres n est pas lu comme un numero', () => {
+  // Le faux positif que l'exemption ferme : « 1 500 000 FCFA » compte sept
+  // chiffres, soit le seuil telephonique, et c'est le champ dont la raison
+  // d'etre est de porter un nombre. Sans exemption, le serveur viderait le
+  // salaire et le formulaire parlerait de numero de telephone.
+  const propre = redactOpportunity({
+    remuneration: '1 500 000 FCFA par mois, logement inclus',
+  }, 'offer');
+  assert.deepEqual(propre.flaggedFields, []);
+
+  // Les autres passes s'y appliquent toujours.
+  const fuite = redactOpportunity({
+    remuneration: 'A discuter, ecrivez a rh@club.ml',
+  }, 'offer');
+  assert.deepEqual(fuite.flaggedFields, ['remuneration']);
+  assert.equal(fuite.patch.remuneration.includes('@'), false);
+
+  // Et l'exemption ne vaut que pour ce champ.
+  const description = redactOpportunity({
+    description: 'Salaire 1 500 000 FCFA, appelez le 76 12 34 56.',
+  }, 'offer');
+  assert.deepEqual(description.flaggedFields, ['description']);
 });
 
 test('un signalement par document, pas un par ecriture', () => {

@@ -47,6 +47,20 @@ export const EVENT_SCANNED_FIELDS = [
   "lieu",
 ] as const;
 
+/**
+ * Les champs dont les chiffres ne sont pas lus comme un numero.
+ *
+ * Une seule entree, et c'est une exemption declaree : la remuneration est le
+ * champ dont la raison d'etre est de porter un nombre, et « 1 500 000 FCFA par
+ * mois » compte sept chiffres, soit le seuil telephonique. Sans cette
+ * exemption, le serveur viderait le champ du salaire et le formulaire
+ * refuserait la saisie en parlant de numero de telephone.
+ *
+ * Les autres passes continuent de s'y appliquer : une adresse e-mail ou un
+ * identifiant de messagerie dans un champ de salaire n'est jamais legitime.
+ */
+export const MONEY_FIELDS: readonly string[] = ["remuneration"];
+
 /** Le bloc d'auteur recopie dans une offre. */
 export const OFFER_OWNER_FIELD = "recruteur";
 
@@ -140,7 +154,9 @@ export function redactOpportunity(
     if (!Object.prototype.hasOwnProperty.call(data, field)) continue;
     const value = data[field];
     if (typeof value !== "string" || value.length === 0) continue;
-    const result = scanFreeText(value);
+    const result = scanFreeText(value, {
+      scanDigitRuns: !MONEY_FIELDS.includes(field),
+    });
     if (!result.redacted) continue;
     patch[field] = result.cleaned;
     flaggedFields.push(field);
