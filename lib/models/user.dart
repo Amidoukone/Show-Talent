@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 
 import 'package:adfoot/models/event.dart';
 import 'package:adfoot/models/club_enrollment.dart';
+import 'package:adfoot/models/club_link.dart';
 import 'package:adfoot/models/contract_status_proof.dart';
 import 'package:adfoot/models/membership.dart';
 import 'package:adfoot/models/offre.dart';
@@ -240,6 +241,13 @@ class AppUser {
   /// les regles. Voir club_enrollment.dart.
   ClubEnrollment clubEnrollment;
 
+  /// Le club qui a declare cette fiche, quand elle l'a ete.
+  ///
+  /// Lecture seule, comme les trois champs ci-dessus : ecrit par
+  /// `confirmClubLink` et recopie dans la projection publique, jamais par le
+  /// client. C'est ce qui rend une declaration fausse attribuable.
+  ClubAffiliation? clubAffiliation;
+
   /// Quand le titulaire a soumis son dossier a l'examen d'Adfoot.
   ///
   /// C'est la decision de publication, et la seule :
@@ -353,6 +361,7 @@ class AppUser {
     this.clubEnrollment = ClubEnrollment.absent,
     this.contractStatusProof = ContractStatusProof.absent,
     this.profileSubmittedAt,
+    this.clubAffiliation,
   });
 
   // =========================
@@ -549,6 +558,7 @@ class AppUser {
         map['contractStatusProof'],
       ),
       profileSubmittedAt: _parseNullableDate(map['profileSubmittedAt']),
+      clubAffiliation: ClubAffiliation.fromMap(map['clubAffiliation']),
       profilePublic: _toBool(map['profilePublic'], true),
       allowMessages: _toBool(map['allowMessages'], true),
       isMinorProfile: map['isMinorProfile'] == true,

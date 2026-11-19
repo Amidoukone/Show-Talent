@@ -228,3 +228,64 @@ class ClubLink {
     );
   }
 }
+
+/// La provenance d'une fiche : le club qui l'a déclarée, tel que la fiche
+/// publique le porte.
+///
+/// C'est la moitié du garde-fou qui rend la délégation aux clubs tenable. Une
+/// déclaration fausse doit être attribuable publiquement, sinon il ne reste que
+/// la confirmation du joueur. Écrit par `confirmClubLink` sur le document du
+/// joueur, puis recopié dans la projection publique.
+///
+/// Lecture seule : `clubAffiliation` est absent de la liste blanche
+/// `canUpdateOwnProfile`, donc ni le joueur ni le club ne l'écrivent.
+class ClubAffiliation {
+  const ClubAffiliation({
+    required this.clubUid,
+    this.clubName,
+    this.linkId,
+    this.confirmedAt,
+    this.provenanceRevoked = false,
+    this.provenanceRevokedAt,
+  });
+
+  final String clubUid;
+  final String? clubName;
+  final String? linkId;
+  final DateTime? confirmedAt;
+
+  /// Vrai quand l'habilitation du club déclarant a été retirée.
+  ///
+  /// La fiche garde le nom du club, qui est vrai, et cesse d'être présentée
+  /// comme adossée à un club habilité : l'affiliation a été acceptée par le
+  /// joueur, et la lui retirer serait le punir d'une paperasse qui n'est pas
+  /// la sienne.
+  final bool provenanceRevoked;
+  final DateTime? provenanceRevokedAt;
+
+  static ClubAffiliation? fromMap(Object? raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final clubUid = map['clubUid']?.toString().trim() ?? '';
+    if (clubUid.isEmpty) return null;
+    final clubName = map['clubName']?.toString().trim();
+    final linkId = map['linkId']?.toString().trim();
+    return ClubAffiliation(
+      clubUid: clubUid,
+      clubName: (clubName == null || clubName.isEmpty) ? null : clubName,
+      linkId: (linkId == null || linkId.isEmpty) ? null : linkId,
+      confirmedAt: _readDate(map['confirmedAt']),
+      provenanceRevoked: map['provenanceRevoked'] == true,
+      provenanceRevokedAt: _readDate(map['provenanceRevokedAt']),
+    );
+  }
+
+  /// Meme lecture tolerante que [ClubLink], dont la copie privee est
+  /// inaccessible depuis cette classe.
+  static DateTime? _readDate(Object? value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+}

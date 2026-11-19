@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
@@ -37,4 +38,22 @@ test('un document inutilisable ne designe personne', () => {
   for (const raw of [undefined, {}, {uid: ''}, {uid: 42}, {playerUid: 7}]) {
     assert.equal(videoSubjectUid(raw), null);
   }
+});
+
+
+test('le callable de suppression accepte le joueur montre', () => {
+  // La regle Firestore l autorise depuis e36d248, et le callable le refusait
+  // encore a tout autre que l auteur : l interesse n avait aucun recours
+  // contre une sequence qui le montre, alors que les deux fichiers sont deux
+  // miroirs de la meme politique.
+  const actions = readFileSync(
+    new URL('../../functions/src/actions.ts', import.meta.url),
+    'utf8',
+  );
+  const start = actions.indexOf('export const deleteVideo');
+  const end = actions.indexOf('export const shareVideo', start);
+  const body = actions.slice(start, end);
+
+  assert.match(body, /videoSubjectUid\(data\)/);
+  assert.match(body, /ownerId !== uid && subjectId !== uid/);
 });

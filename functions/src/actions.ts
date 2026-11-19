@@ -9,6 +9,7 @@ import {db, fieldValue, messaging, storage} from "./firebase";
 import {MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {normalizeNotificationText} from "./notification_text";
+import {videoSubjectUid} from "./profile_access_sync";
 import {
   APNS_ALERT_OPTIONS,
   getUserPushToken,
@@ -509,9 +510,23 @@ export const deleteVideo = onCall(
 
       const data = (snap.data() || {}) as Record<string, unknown>;
       const ownerId = getString(data, "uid");
+      // Le joueur montre peut retirer une video de lui, meme publiee par son
+      // club. C'est la ligne du lot L5 appliquee au concret : le club
+      // controle le dossier sportif, jamais la personne.
+      //
+      // firestore.rules l'autorise depuis e36d248 (`videoSubjectUid()` dans la
+      // regle de suppression), et ce callable le refusait encore a tout autre
+      // que l'auteur. Un invariant affirme dans un fichier et contredit dans
+      // l'autre est exactement le genre d'ecart qui survit a la raison pour
+      // laquelle il etait sans consequence : ici, l'interesse n'avait aucun
+      // recours contre une sequence qui le montre.
+      const subjectId = videoSubjectUid(data) ?? ownerId;
 
-      if (ownerId !== uid) {
-        throw new HttpsError("permission-denied", "Suppression réservée au propriétaire.");
+      if (ownerId !== uid && subjectId !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Suppression reservee au proprietaire ou au joueur concerne.",
+        );
       }
 
       await ref.delete();

@@ -212,3 +212,42 @@ test('rattraper la soumission republie exactement ce qui etait publie', () => {
     estActif: false,
   }), null);
 });
+
+
+test('la provenance du club declarant est publiee, et son retrait aussi', () => {
+  // Une declaration fausse doit etre attribuable publiquement : sans ce
+  // champ, la fiche portait le nom du club sans dire qui l avait declare.
+  const base = {
+    nom: 'Moussa Diarra', role: 'joueur', profilePublic: true,
+    profileSubmittedAt: new Date('2026-11-10T10:00:00Z'),
+    currentClubName: 'AS Bamako',
+    clubAffiliation: {
+      linkId: 'link-1', clubUid: 'club-1', clubName: 'AS Bamako',
+      status: 'confirmed',
+    },
+  };
+
+  const publie = buildPublicProfileProjection('joueur-1', base);
+  assert.equal(publie.clubAffiliation.clubUid, 'club-1');
+
+  // Le retrait de l habilitation du club doit atteindre la fiche, donc
+  // changer la projection, donc reveiller la synchronisation.
+  const revoque = {
+    ...base,
+    clubAffiliation: {...base.clubAffiliation, provenanceRevoked: true},
+  };
+  assert.equal(
+    buildPublicProfileProjection('joueur-1', revoque)
+      .clubAffiliation.provenanceRevoked,
+    true,
+  );
+  assert.equal(publicProfileChanged('joueur-1', base, revoque), true);
+
+  // La fiche d un mineur reste reduite aux faits sportifs.
+  const mineur = buildPublicProfileProjection('mineur-1', {
+    nom: 'Jeune joueur', role: 'joueur', profilePublic: true,
+    minorProfileApproved: true,
+    clubAffiliation: base.clubAffiliation,
+  }, true);
+  assert.equal('clubAffiliation' in mineur, false);
+});

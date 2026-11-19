@@ -1422,6 +1422,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
           icon: Icons.flag_outlined,
         ),
       ]);
+
+      // La provenance, a cote du club qu'elle qualifie.
+      //
+      // C'est la moitie du garde-fou qui rend la delegation aux clubs
+      // tenable : une declaration fausse doit etre attribuable publiquement,
+      // sinon il ne reste que la confirmation du joueur. La fiche portait le
+      // nom du club sans jamais dire qui l'avait declare.
+      final affiliation = user.clubAffiliation;
+      if (affiliation != null) {
+        fields.add(
+          _field(
+            affiliation.provenanceRevoked
+                ? l10n.profileDeclaredByClubRevoked
+                : l10n.profileDeclaredByClubLabel,
+            affiliation.clubName ?? teamLabel,
+            icon: affiliation.provenanceRevoked
+                ? Icons.help_outline
+                : Icons.verified_outlined,
+          ),
+        );
+      }
     } else if (user.isClub) {
       fields.addAll([
         _field(

@@ -48,6 +48,20 @@ const PUBLIC_PROFILE_FIELDS = [
   // applyPublishedContractStatus() plus bas. Les remettre dans cette liste
   // republierait un statut que personne n'a verifie.
   "currentClubName",
+  // La provenance de la declaration, et non seulement le nom du club.
+  //
+  // C'est la moitie du garde-fou qui rend la delegation aux clubs tenable :
+  // une declaration fausse doit etre attribuable publiquement, sinon il ne
+  // reste que la confirmation du joueur. `clubAffiliation` etait ecrit sur le
+  // document interne par confirmClubLink et publie nulle part, donc la
+  // provenance n'existait pour personne, pas meme pour l'administration.
+  //
+  // Le document ne porte rien de prive : l'identifiant et le nom du club, qui
+  // sont publics, l'identifiant du rattachement, qui n'ouvre aucun acces, et
+  // le drapeau de provenance revoquee pose par la cascade. La branche mineur
+  // ne le recopie volontairement pas : sa fiche est reduite aux faits
+  // sportifs, et nommer son club y ajouterait une donnee de localisation.
+  "clubAffiliation",
   "currentClubLevel",
   "currentSeason",
   "seasonHistory",
