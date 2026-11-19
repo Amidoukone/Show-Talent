@@ -40,6 +40,7 @@ import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:adfoot/screens/club_squad_screen.dart';
 import 'package:adfoot/widgets/club_link_pending_notice.dart';
+import 'package:adfoot/widgets/profile_submission_notice.dart';
 import 'package:adfoot/widgets/club_video_consent_notice.dart';
 
 part 'profile_screen_widgets.dart';
@@ -412,6 +413,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: _buildNetworkStatsCard(user, l10n),
                     ),
                   ),
+
+                  // La decision de publication, quand elle n'est pas prise.
+                  //
+                  // Posee avant la demande de rattachement parce qu'elle vaut
+                  // pour tous les roles, et pas seulement pour un joueur
+                  // declare : sans `profileSubmittedAt`, la projection ne
+                  // publie rien, donc la fiche n'est ni listee, ni
+                  // consultable, ni joignable. Jusqu'ici le seul chemin qui
+                  // ecrivait cette date etait la confirmation d'une
+                  // declaration de club, ce qui laissait invisible, et sans
+                  // recours, tout compte que personne n'avait declare.
+                  //
+                  // Ne rend rien quand le dossier est deja soumis ou verifie.
+                  if (isOwnProfile)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ProfileSubmissionNotice(
+                          user: user,
+                          onSubmitted: () =>
+                              Get.find<UserController>().refreshUser(),
+                        ),
+                      ),
+                    ),
 
                   // Un club a declare ce joueur et attend sa reponse.
                   //

@@ -8,7 +8,10 @@ import {FieldPath} from "firebase-admin/firestore";
 import {auth, db, fieldValue} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
 import {pushTokenRef} from "./push_delivery";
-import {syncPublicProfile} from "./public_profile_projection";
+import {
+  shouldGrandfatherSubmission,
+  syncPublicProfile,
+} from "./public_profile_projection";
 import {refreshUserSearchFields} from "./user_search_fields";
 const DEFAULT_RETENTION_DAYS = 3;
 const MANAGED_ROLES = new Set(["admin", "club", "recruteur", "agent"]);
@@ -683,5 +686,112 @@ export const backfillContractStatusVisibility = onSchedule(
     logger.info("contract status visibility backfill page done", {
       reprojected,
     });
+  },
+);
+
+/**
+ * Maintient publiees les fiches qui l'etaient avant que la soumission existe.
+ *
+ * Le lot L2 a fait de `profileSubmittedAt` la seule porte de publication. Sans
+ * ce rattrapage, le deploiement depublierait d'un coup tout compte qui n'est
+ * ni verifie ni « pending » : la fiche quitterait l'annuaire, deviendrait
+ * inconsultable par son identifiant, et son titulaire cesserait d'etre
+ * joignable, `canReceiveMessages()` exigeant justement l'existence de cette
+ * projection. Sur une application deja en production, c'est une disparition
+ * pure et simple, et le titulaire n'a rien fait pour la provoquer.
+ *
+ * La regle appliquee est celle que le lot L2 enonce lui-meme : jusqu'ici
+ * chaque compte existait parce qu'un administrateur l'avait cree, donc
+ * l'invitation etait la decision de publication. Ce rattrapage ne fait que
+ * l'ecrire, en datant la soumission du jour de l'inscription.
+ *
+ * Il n'accorde aucune visibilite nouvelle. `authDisabled`, `estActif` et la
+ * branche mineur sont evalues avant la soumission dans
+ * `buildPublicProfileProjection`, donc un compte desactive, inactif ou mineur
+ * reste exactement ou il etait. Un dossier « rejected » est volontairement
+ * laisse dehors : il a ete decide, et decide contre.
+ *
+ * L'instant du premier passage est enregistre, et les comptes crees apres lui
+ * ne sont pas rattrapes : la porte se referme derriere ce rattrapage, ce qui
+ * est tout l'objet du lot. Un compte declare par un club apres ce passage
+ * attend donc bien la confirmation de son joueur.
+ */
+export const backfillGrandfatheredProfileSubmissions = onSchedule(
+  {
+    ...LOW_CPU_REGION_OPTIONS,
+    schedule: "every 1 hours",
+    timeZone: "UTC",
+    memory: "256MiB",
+  },
+  async () => {
+    const stateRef = db.collection("migration_state")
+      .doc("profile_submission_grandfather_v1");
+    const state = await stateRef.get();
+    if (state.data()?.completed === true) return;
+
+    // L'instant de reference est pose au premier passage et jamais recalcule :
+    // recalcule a chaque page, il rattraperait des comptes crees pendant le
+    // rattrapage lui-meme, c'est-a-dire apres que la porte s'est refermee.
+    const startedAtRaw = state.data()?.startedAt;
+    const startedAt = startedAtRaw != null &&
+      typeof (startedAtRaw as {toDate?: unknown}).toDate === "function" ?
+      (startedAtRaw as {toDate: () => Date}).toDate() :
+      new Date();
+    if (startedAtRaw == null) {
+      await stateRef.set({startedAt}, {merge: true});
+    }
+
+    let query = db.collection("users")
+      .orderBy(FieldPath.documentId())
+      .limit(200);
+    const cursor = state.data()?.cursor;
+    if (typeof cursor === "string" && cursor) {
+      query = query.startAfter(cursor);
+    }
+
+    const users = await query.get();
+    let stamped = 0;
+    for (const user of users.docs) {
+      const data = user.data() ?? {};
+      // La regle elle-meme vit a cote de la porte qu'elle transitionne, dans
+      // public_profile_projection.ts, et elle est testee comme fonction pure.
+      if (!shouldGrandfatherSubmission(data, startedAt)) continue;
+
+      const createdAt = data.dateInscription;
+      const created = createdAt != null &&
+        typeof (createdAt as {toDate?: unknown}).toDate === "function" ?
+        (createdAt as {toDate: () => Date}).toDate() :
+        null;
+
+      try {
+        await user.ref.set({
+          profileSubmittedAt: created ?? startedAt,
+          // Marqueur d'audit : cette soumission n'a pas ete faite par son
+          // titulaire, elle a ete deduite de son invitation.
+          profileSubmissionGrandfathered: true,
+        }, {merge: true});
+        stamped += 1;
+      } catch (error) {
+        logger.error("profile submission grandfather failed", {
+          uid: user.id,
+          error,
+        });
+      }
+    }
+
+    if (users.empty || users.size < 200) {
+      await stateRef.set({
+        completed: true,
+        completedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+      logger.info("profile submission grandfather completed", {stamped});
+      return;
+    }
+
+    await stateRef.set({
+      cursor: users.docs[users.docs.length - 1].id,
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+    logger.info("profile submission grandfather page done", {stamped});
   },
 );

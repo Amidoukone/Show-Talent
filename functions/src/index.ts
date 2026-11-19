@@ -1127,6 +1127,10 @@ export {
   // ecritures, et une fiche en ligne garderait son statut contractuel non
   // verifie jusqu'a ce que son titulaire modifie quelque chose.
   backfillContractStatusVisibility,
+  // Maintient publiees les fiches qui l'etaient avant que la soumission
+  // existe. Sans lui, le deploiement de L2 depublie d'un coup tout compte qui
+  // n'est ni verifie ni « pending », sur une application deja en production.
+  backfillGrandfatheredProfileSubmissions,
 } from "./cleanup";
 
 /* -------------------------------------------------------------------------- */

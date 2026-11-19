@@ -161,6 +161,27 @@ class ClubLinkRepository {
     });
   }
 
+  /// Propose un rattachement a un joueur qui a deja un compte.
+  ///
+  /// La seconde des deux entrees prevues, et la plus courante en production :
+  /// les comptes existants ont tous ete crees par l'administration, donc un
+  /// club qui declare son effectif tombe surtout sur des joueurs deja
+  /// inscrits. [enrollPlayer] refuse leur adresse par securite, et c'est ce
+  /// chemin-ci qui prend le relais : rien n'est cree sinon le rattachement, et
+  /// le compte du joueur n'est pas touche.
+  ///
+  /// Aucun fait ne rejoint sa fiche a cette etape. Comme pour une declaration
+  /// par e-mail, ce que le club saisit attend la relecture de l'interesse.
+  Future<ActionResponse> proposePlayer({
+    required String playerUid,
+    Map<String, dynamic> declaredFacts = const <String, dynamic>{},
+  }) {
+    return _call('proposeClubLink', <String, dynamic>{
+      'playerUid': playerUid.trim(),
+      if (declaredFacts.isNotEmpty) 'declaredFacts': declaredFacts,
+    });
+  }
+
   /// Les videos qu'un club a deposees sur [playerUid] et qui attendent sa
   /// reponse.
   ///

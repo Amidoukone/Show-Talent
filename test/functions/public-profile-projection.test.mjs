@@ -7,6 +7,7 @@ const {
   buildPublicProfileProjection,
   publicProfileChanged,
   requiresMinorProtection,
+  shouldGrandfatherSubmission,
 } = require('../../functions/lib/public_profile_projection.js');
 
 test('minor birth dates cannot produce any public directory projection', () => {
@@ -140,4 +141,74 @@ test('chat presence does not rewrite the public profile', () => {
   assert.equal(publicProfileChanged('player-1', before, after), false);
   assert.equal(publicProfileChanged('player-1', before, {...after, city: 'Bamako'}), true);
   assert.equal(publicProfileChanged('player-1', before, null), true);
+});
+
+
+const asTimestamp = (iso) => ({toDate: () => new Date(iso)});
+
+test('une fiche publiee avant la porte le reste', () => {
+  // Le cas de production : l application tourne, les comptes ont ete crees par
+  // l administration, et aucun ne porte `profileSubmittedAt` puisque le champ
+  // n existait pas. Sans ce rattrapage, le deploiement les depublie tous d un
+  // coup -- hors annuaire, inconsultables, injoignables.
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+
+  assert.equal(shouldGrandfatherSubmission({
+    nom: 'Compte existant',
+    role: 'joueur',
+    dateInscription: asTimestamp('2026-10-01T09:00:00Z'),
+  }, startedAt), true);
+
+  // Un compte sans date d inscription lisible est ancien par construction :
+  // les deux chemins de creation l ecrivent depuis toujours.
+  assert.equal(shouldGrandfatherSubmission({role: 'club'}, startedAt), true);
+});
+
+test('le rattrapage ne redate pas une soumission reelle', () => {
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+  assert.equal(shouldGrandfatherSubmission({
+    profileSubmittedAt: asTimestamp('2026-11-18T08:00:00Z'),
+  }, startedAt), false);
+});
+
+test('un dossier refuse reste dehors, il a ete decide contre', () => {
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+  assert.equal(shouldGrandfatherSubmission({
+    profileVerificationStatus: 'rejected',
+    dateInscription: asTimestamp('2026-10-01T09:00:00Z'),
+  }, startedAt), false);
+});
+
+test('la porte se referme derriere le rattrapage', () => {
+  // Un joueur declare par un club apres ce passage attend sa confirmation :
+  // c est tout l objet du lot, et le rattrapage ne doit pas le court-circuiter.
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+  assert.equal(shouldGrandfatherSubmission({
+    role: 'joueur',
+    dateInscription: asTimestamp('2026-11-20T10:00:00Z'),
+  }, startedAt), false);
+});
+
+test('rattraper la soumission republie exactement ce qui etait publie', () => {
+  // Et rien de plus : un compte desactive ou inactif reste invisible, la
+  // soumission etant evaluee apres ces deux controles.
+  const base = {
+    nom: 'Compte existant', role: 'joueur', profilePublic: true,
+    dateInscription: asTimestamp('2026-10-01T09:00:00Z'),
+  };
+
+  assert.equal(buildPublicProfileProjection('u1', base), null);
+  assert.ok(buildPublicProfileProjection('u1', {
+    ...base, profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
+  }));
+  assert.equal(buildPublicProfileProjection('u1', {
+    ...base,
+    profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
+    authDisabled: true,
+  }), null);
+  assert.equal(buildPublicProfileProjection('u1', {
+    ...base,
+    profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
+    estActif: false,
+  }), null);
 });

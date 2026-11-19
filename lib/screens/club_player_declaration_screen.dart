@@ -11,6 +11,8 @@ import 'package:adfoot/widgets/ad_app_bar.dart';
 import 'package:adfoot/widgets/ad_button.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:adfoot/widgets/ad_profile_cards.dart';
+import 'package:adfoot/models/user.dart';
+import 'package:adfoot/widgets/club_player_picker_sheet.dart';
 import 'package:adfoot/widgets/country_picker_sheet.dart';
 
 /// Un club déclare un joueur de son effectif.
@@ -43,6 +45,19 @@ class _ClubPlayerDeclarationScreenState
   final _weightController = TextEditingController();
 
   late final ClubLinkRepository _repository;
+
+  /// Laquelle des deux entrees prevues le club utilise.
+  ///
+  /// Une adresse deja connue est refusee par `enrollClubPlayer`, et c'est
+  /// voulu : `provisionAccountCore` mettrait a jour le compte existant, donc
+  /// un club pourrait renommer le compte d'un joueur deja inscrit et lui
+  /// declencher un e-mail de reinitialisation. Le second mode passe par
+  /// `proposeClubLink`, qui ne touche pas au compte. En production tous les
+  /// comptes ont ete crees par l'administration, donc c'est le mode le plus
+  /// courant, et il n'avait aucun ecran.
+  bool _existingAccount = false;
+  AppUser? _pickedPlayer;
+
   final List<FootballPosition> _positions = <FootballPosition>[];
   final List<String> _nationalities = <String>[];
   StrongFoot? _strongFoot;
@@ -79,6 +94,12 @@ class _ClubPlayerDeclarationScreenState
       age--;
     }
     return age < 18;
+  }
+
+  Future<void> _pickExistingPlayer() async {
+    final picked = await showClubPlayerPicker(context);
+    if (picked == null || !mounted) return;
+    setState(() => _pickedPlayer = picked);
   }
 
   Future<void> _pickBirthDate(AppLocalizations l10n) async {
@@ -133,6 +154,37 @@ class _ClubPlayerDeclarationScreenState
   }
 
   Future<void> _submit(AppLocalizations l10n) async {
+    // Un joueur deja inscrit ne passe pas par le formulaire d'identite : son
+    // compte existe, et rien de ce que le club saisirait sur son nom ou sa
+    // date de naissance ne doit l'ecraser.
+    if (_existingAccount) {
+      final player = _pickedPlayer;
+      if (player == null) {
+        AdFeedback.error(
+          l10n.clubDeclareFailedTitle,
+          l10n.clubDeclarePlayerRequired,
+        );
+        return;
+      }
+      setState(() => _busy = true);
+      try {
+        final response = await _repository.proposePlayer(
+          playerUid: player.uid,
+          declaredFacts: _declaredFacts(),
+        );
+        if (!mounted) return;
+        if (response.success) {
+          AdFeedback.success(l10n.clubDeclareSuccessTitle, response.message);
+          Navigator.of(context).pop(true);
+          return;
+        }
+        AdFeedback.error(l10n.clubDeclareFailedTitle, response.message);
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+      return;
+    }
+
     if (!(_formKey.currentState?.validate() ?? false)) return;
     final birthDate = _birthDate;
     if (birthDate == null) {
@@ -182,78 +234,146 @@ class _ClubPlayerDeclarationScreenState
                 icon: Icons.person_outline,
                 child: Column(
                   children: [
-                    TextFormField(
-                      controller: _nameController,
-                      decoration: InputDecoration(
-                        labelText: l10n.clubDeclareNameLabel,
-                        border: const OutlineInputBorder(),
-                      ),
-                      validator: (value) {
-                        final text = (value ?? '').trim();
-                        if (text.isEmpty) {
-                          return l10n.clubDeclareNameRequired;
-                        }
-                        // Le nom part dans la fiche publique du joueur, donc
-                        // il passe le meme controle que les champs libres du
-                        // profil : un numero glisse ici serait expurge cote
-                        // serveur, en silence.
-                        if (containsContactDetails(text)) {
-                          return l10n.editProfileContactDetailsValidator;
-                        }
-                        return null;
-                      },
+                    // Les deux entrees prevues, cote a cote. Le club sait
+                    // lequel de ses joueurs a deja un compte ; le serveur,
+                    // lui, refuse de le lui dire a partir d'une adresse.
+                    SegmentedButton<bool>(
+                      segments: [
+                        ButtonSegment<bool>(
+                          value: false,
+                          icon: const Icon(Icons.mail_outline),
+                          label: Text(l10n.clubDeclareModeNewAccount),
+                        ),
+                        ButtonSegment<bool>(
+                          value: true,
+                          icon: const Icon(Icons.person_search_outlined),
+                          label: Text(l10n.clubDeclareModeExistingAccount),
+                        ),
+                      ],
+                      selected: <bool>{_existingAccount},
+                      onSelectionChanged: _busy
+                          ? null
+                          : (selection) => setState(
+                              () => _existingAccount = selection.first,
+                            ),
                     ),
                     const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _emailController,
-                      keyboardType: TextInputType.emailAddress,
-                      decoration: InputDecoration(
-                        labelText: l10n.clubDeclareEmailLabel,
-                        helperText: l10n.clubDeclareEmailHelper,
-                        helperMaxLines: 3,
-                        border: const OutlineInputBorder(),
+                    if (_existingAccount) ...[
+                      Text(
+                        l10n.clubDeclareModeHint,
+                        style: const TextStyle(
+                          color: AdColors.onSurfaceMuted,
+                          fontSize: 13,
+                        ),
                       ),
-                      validator: (value) {
-                        final text = (value ?? '').trim();
-                        if (text.isEmpty) {
-                          return l10n.clubDeclareEmailRequired;
-                        }
-                        if (!text.contains('@') || !text.contains('.')) {
-                          return l10n.loginEmailInvalid;
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: _busy ? null : () => _pickBirthDate(l10n),
-                      icon: const Icon(Icons.cake_outlined),
-                      label: Text(
-                        birthDate == null
-                            ? l10n.clubDeclareBirthDateLabel
-                            : '${birthDate.day}/${birthDate.month}/${birthDate.year}',
-                      ),
-                    ),
-                    if (_declaringMinor) ...[
                       const SizedBox(height: 12),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AdColors.surfaceCardAlt,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: AdColors.warning.withValues(alpha: 0.4),
-                          ),
+                      InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: l10n.clubDeclarePickPlayerSearchLabel,
+                          border: const OutlineInputBorder(),
                         ),
-                        child: Text(
-                          l10n.clubDeclareMinorNotice,
-                          style: const TextStyle(
-                            color: AdColors.onSurfaceMuted,
-                            fontSize: 13,
-                          ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _pickedPlayer?.nom ??
+                                    l10n.advancedFormNotProvidedLabel,
+                                style: TextStyle(
+                                  color: _pickedPlayer == null
+                                      ? AdColors.onSurfaceMuted
+                                      : AdColors.onSurface,
+                                  fontWeight: _pickedPlayer == null
+                                      ? FontWeight.w400
+                                      : FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _busy ? null : _pickExistingPlayer,
+                              child: Text(
+                                _pickedPlayer == null
+                                    ? l10n.clubDeclarePickPlayerAction
+                                    : l10n.clubDeclarePickPlayerChange,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                    ],
+                    if (!_existingAccount) ...[
+                      TextFormField(
+                        controller: _nameController,
+                        decoration: InputDecoration(
+                          labelText: l10n.clubDeclareNameLabel,
+                          border: const OutlineInputBorder(),
+                        ),
+                        validator: (value) {
+                          final text = (value ?? '').trim();
+                          if (text.isEmpty) {
+                            return l10n.clubDeclareNameRequired;
+                          }
+                          // Le nom part dans la fiche publique du joueur, donc
+                          // il passe le meme controle que les champs libres du
+                          // profil : un numero glisse ici serait expurge cote
+                          // serveur, en silence.
+                          if (containsContactDetails(text)) {
+                            return l10n.editProfileContactDetailsValidator;
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: _emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: InputDecoration(
+                          labelText: l10n.clubDeclareEmailLabel,
+                          helperText: l10n.clubDeclareEmailHelper,
+                          helperMaxLines: 3,
+                          border: const OutlineInputBorder(),
+                        ),
+                        validator: (value) {
+                          final text = (value ?? '').trim();
+                          if (text.isEmpty) {
+                            return l10n.clubDeclareEmailRequired;
+                          }
+                          if (!text.contains('@') || !text.contains('.')) {
+                            return l10n.loginEmailInvalid;
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _busy ? null : () => _pickBirthDate(l10n),
+                        icon: const Icon(Icons.cake_outlined),
+                        label: Text(
+                          birthDate == null
+                              ? l10n.clubDeclareBirthDateLabel
+                              : '${birthDate.day}/${birthDate.month}/${birthDate.year}',
+                        ),
+                      ),
+                      if (_declaringMinor) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: AdColors.surfaceCardAlt,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: AdColors.warning.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Text(
+                            l10n.clubDeclareMinorNotice,
+                            style: const TextStyle(
+                              color: AdColors.onSurfaceMuted,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ],
                 ),

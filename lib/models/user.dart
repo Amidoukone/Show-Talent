@@ -240,6 +240,22 @@ class AppUser {
   /// les regles. Voir club_enrollment.dart.
   ClubEnrollment clubEnrollment;
 
+  /// Quand le titulaire a soumis son dossier a l'examen d'Adfoot.
+  ///
+  /// C'est la decision de publication, et la seule :
+  /// `buildPublicProfileProjection` refuse de projeter un profil majeur sans
+  /// cette date, donc un dossier jamais soumis n'est ni liste dans l'annuaire,
+  /// ni consultable par son uid, ni joignable par messagerie.
+  ///
+  /// Lu seulement. Son ecriture passe par
+  /// `UserRepository.submitProfileForReview`, que la regle
+  /// `canSubmitOwnProfileForReview()` n'autorise qu'isolee : la faire voyager
+  /// dans [toMap] la mettrait sur le chemin de l'invariant d'invalidation du
+  /// badge verifie, et personne ne doit perdre son badge pour avoir soumis.
+  /// Absente des maps embarquees pour la meme raison que l'acceptation des
+  /// CGU, voir [acceptedTermsVersion].
+  DateTime? profileSubmittedAt;
+
   /// La piece qui justifie le statut contractuel publie, pour un joueur.
   ///
   /// Lecture seule ici, pour la meme raison que les deux champs au-dessus :
@@ -336,6 +352,7 @@ class AppUser {
     this.membership = Membership.none,
     this.clubEnrollment = ClubEnrollment.absent,
     this.contractStatusProof = ContractStatusProof.absent,
+    this.profileSubmittedAt,
   });
 
   // =========================
@@ -531,6 +548,7 @@ class AppUser {
       contractStatusProof: ContractStatusProof.fromMap(
         map['contractStatusProof'],
       ),
+      profileSubmittedAt: _parseNullableDate(map['profileSubmittedAt']),
       profilePublic: _toBool(map['profilePublic'], true),
       allowMessages: _toBool(map['allowMessages'], true),
       isMinorProfile: map['isMinorProfile'] == true,

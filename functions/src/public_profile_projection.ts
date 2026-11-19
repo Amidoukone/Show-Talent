@@ -236,6 +236,60 @@ function hasSubmittedProfileForReview(
 }
 
 /**
+ * Si une fiche etait publiee avant que la soumission devienne la porte.
+ *
+ * Pose a cote de hasSubmittedProfileForReview() parce que c'est sa transition,
+ * et que les deux doivent se lire ensemble : celle-la decide de la
+ * publication, celle-ci dit qui a deja ete publie sous l'ancienne regle.
+ *
+ * La regle est celle que le lot L2 enonce lui-meme : jusqu'ici chaque compte
+ * existait parce qu'un administrateur l'avait cree, donc l'invitation etait la
+ * decision de publication. Un compte cree avant le rattrapage garde donc sa
+ * fiche, un compte cree apres passe par la porte.
+ *
+ * Trois refus, et chacun porte une raison :
+ *
+ * - un dossier deja soumis n'a rien a rattraper, et le redater effacerait un
+ *   delai de traitement reel ;
+ * - un dossier « rejected » a ete decide, et decide contre ;
+ * - un compte cree apres l'instant de reference arrive apres la fermeture de
+ *   la porte, ce qui est tout l'objet du lot : un joueur declare par un club
+ *   attend sa propre confirmation.
+ *
+ * Aucune visibilite nouvelle n'est accordee ici. authDisabled, estActif et la
+ * branche mineur sont evalues avant la soumission dans
+ * buildPublicProfileProjection, donc un compte desactive, inactif ou mineur
+ * reste exactement ou il etait.
+ *
+ * @param {FirebaseFirestore.DocumentData} source Document utilisateur.
+ * @param {Date} startedAt Instant du premier passage du rattrapage.
+ * @return {boolean} Si ce compte doit etre considere comme soumis.
+ */
+export function shouldGrandfatherSubmission(
+  source: FirebaseFirestore.DocumentData,
+  startedAt: Date,
+): boolean {
+  if (source.profileSubmittedAt != null) return false;
+
+  const status = String(source.profileVerificationStatus ?? "")
+    .trim()
+    .toLowerCase();
+  if (status === "rejected") return false;
+
+  const created = source.dateInscription;
+  if (created != null &&
+    typeof (created as {toDate?: unknown}).toDate === "function") {
+    const date = (created as {toDate: () => Date}).toDate();
+    if (!Number.isNaN(date.getTime()) &&
+      date.getTime() > startedAt.getTime()) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
  * Publie le statut contractuel, et seulement sur piece approuvee.
  *
  * La decision elle-meme vit dans contract_status_proof.ts, qui en est la
