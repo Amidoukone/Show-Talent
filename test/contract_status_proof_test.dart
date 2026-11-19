@@ -184,6 +184,23 @@ void main() {
       expect(actions, contains('.where("purgeAfter", "<=", now)'));
     });
 
+    test('les fiches deja publiees sont reprojetees', () {
+      // Un declencheur ne voit que les ecritures. Sans ce rattrapage, une
+      // fiche publiee il y a trois mois garderait indefiniment le statut que
+      // son titulaire avait declare sans piece, c'est-a-dire exactement ce
+      // que ce lot retire, et sur la population la plus visible.
+      final cleanup = _read('functions/src/cleanup.ts');
+      expect(
+        cleanup,
+        contains('export const backfillContractStatusVisibility'),
+      );
+      expect(cleanup, contains('public_profiles_contract_status_v1'));
+      expect(
+        _read('functions/src/index.ts'),
+        contains('backfillContractStatusVisibility'),
+      );
+    });
+
     test('les trois callables sont exportes', () {
       final index = _read('functions/src/index.ts');
       for (final callable in const <String>[

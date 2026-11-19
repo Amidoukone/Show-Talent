@@ -610,3 +610,78 @@ export const reapAbandonedUploadSessions = onSchedule(
     }
   }
 );
+
+/**
+ * Reprojette les fiches deja publiees apres la fermeture du statut
+ * contractuel.
+ *
+ * Sans ce passage, le lot L7 ne s'appliquerait qu'aux comptes qui ecrivent
+ * quelque chose. `syncPublicProfileOnUserWrite` ne se declenche que sur une
+ * ecriture, et une fiche publiee il y a trois mois garderait indefiniment le
+ * statut que son titulaire avait declare sans piece : exactement ce que ce lot
+ * existe pour retirer, et sur la population la plus visible, celle qui est
+ * deja en ligne.
+ *
+ * La projection est reecrite en entier par `syncPublicProfile` -- `tx.set`, et
+ * non une fusion -- donc les deux champs disparaissent du document public des
+ * le premier passage, et ne reviennent que sur piece approuvee.
+ *
+ * Point de reprise a part des rattrapages precedents : `backfillPublicProfiles`
+ * porte deja `completed: true` sur les projets deployes, et reutiliser son
+ * marqueur ferait croire ce travail fait avant d'avoir commence.
+ */
+export const backfillContractStatusVisibility = onSchedule(
+  {
+    ...LOW_CPU_REGION_OPTIONS,
+    schedule: "every 1 hours",
+    timeZone: "UTC",
+    memory: "256MiB",
+  },
+  async () => {
+    const stateRef = db.collection("migration_state")
+      .doc("public_profiles_contract_status_v1");
+    const state = await stateRef.get();
+    if (state.data()?.completed === true) return;
+
+    let query = db.collection("users")
+      .orderBy(FieldPath.documentId())
+      .limit(200);
+    const cursor = state.data()?.cursor;
+    if (typeof cursor === "string" && cursor) {
+      query = query.startAfter(cursor);
+    }
+
+    const users = await query.get();
+    let reprojected = 0;
+    for (const user of users.docs) {
+      try {
+        await syncPublicProfile(user.id);
+        reprojected += 1;
+      } catch (error) {
+        logger.error("contract status reprojection failed", {
+          uid: user.id,
+          error,
+        });
+      }
+    }
+
+    if (users.empty || users.size < 200) {
+      await stateRef.set({
+        completed: true,
+        completedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+      logger.info("contract status visibility backfill completed", {
+        reprojected,
+      });
+      return;
+    }
+
+    await stateRef.set({
+      cursor: users.docs[users.docs.length - 1].id,
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+    logger.info("contract status visibility backfill page done", {
+      reprojected,
+    });
+  },
+);

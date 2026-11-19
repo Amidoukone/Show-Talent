@@ -1123,6 +1123,10 @@ export {
   migrateLegacyCvUrls,
   backfillPublicProfiles,
   backfillConversationSortDates,
+  // Reprojette les fiches deja publiees : un declencheur ne voit que les
+  // ecritures, et une fiche en ligne garderait son statut contractuel non
+  // verifie jusqu'a ce que son titulaire modifie quelque chose.
+  backfillContractStatusVisibility,
 } from "./cleanup";
 
 /* -------------------------------------------------------------------------- */
