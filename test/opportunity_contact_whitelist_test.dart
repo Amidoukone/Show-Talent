@@ -196,14 +196,23 @@ void main() {
   });
 
   group('le signalement ne fuit pas ce qu il consigne', () {
-    test('la collection des signalements est fermee aux deux sens', () {
+    test('les signalements sont fermes aux clients, ouverts a l admin', () {
+      // Le texte d origine y vit, c est-a-dire exactement ce que le nettoyage
+      // a retire de la surface publique : aucun client ne le lit, et d abord
+      // pas l auteur du signalement, qui est celui qu il concerne. Mais
+      // l administration en est la seule audience, et fermee aux deux sens la
+      // collection ne servait a personne.
       final start = rules.indexOf('match /contact_leak_reports/{docId}');
       expect(start, greaterThan(-1));
       final end = rules.indexOf('\n    }', start);
-      expect(
-        rules.substring(start, end),
-        contains('allow read, write: if false'),
-      );
+      final block = rules.substring(start, end);
+
+      expect(block, contains('allow get, list: if signedInAndActive() &&'));
+      expect(block, contains('isAdminOperator()'));
+      expect(block, contains('allow write: if false'));
+      // Aucune ecriture, pas meme pour un operateur : les declencheurs
+      // ecrivent par le SDK Admin, qui ne passe pas par ces regles.
+      expect(block, isNot(contains('allow write: if isAdminOperator')));
     });
 
     test('les declencheurs et le rattrapage sont exportes', () {

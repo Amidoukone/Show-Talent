@@ -1216,12 +1216,32 @@ await check("un evenement qui porte l'e-mail de son auteur", 'deny', () =>
   }));
 
 // Les signalements portent le texte d'origine, c'est-a-dire exactement ce que
-// le nettoyage a retire de la surface publique.
+// le nettoyage a retire de la surface publique. Ferme a tout client, et
+// d'abord a l'auteur du signalement, qui est celui qu'il concerne.
 await check('un compte lit les signalements de coordonnees', 'deny', () =>
   getDoc(doc(player, 'contact_leak_reports', 'offres__offer_1')));
 
+await check("l'auteur de l'annonce lit son propre signalement", 'deny', () =>
+  getDoc(doc(recruiter, 'contact_leak_reports', 'offres__offer_1')));
+
 await check('un compte ecrit dans les signalements', 'deny', () =>
   setDoc(doc(recruiter, 'contact_leak_reports', 'offres__offer_2'), {
+    fields: [],
+  }));
+
+// Et ouvert a l'administration, qui en est la seule audience : ferme aux deux
+// sens, le signalement existait sans pouvoir servir a personne.
+await check('un operateur admin lit les signalements', 'allow', () =>
+  getDoc(doc(admin, 'contact_leak_reports', 'offres__offer_1')));
+
+await check('un operateur admin liste les signalements', 'allow', () =>
+  getDocs(query(
+    collection(admin, 'contact_leak_reports'),
+    where('collection', '==', 'offres'),
+  )));
+
+await check("un operateur admin ne retouche pas une trace", 'deny', () =>
+  setDoc(doc(admin, 'contact_leak_reports', 'offres__offer_1'), {
     fields: [],
   }));
 
