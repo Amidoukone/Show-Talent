@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:get/get.dart';
 
 import 'package:adfoot/config/app_environment.dart';
 import 'package:adfoot/models/action_response.dart';
@@ -64,22 +65,18 @@ class ClubLinkRepository {
         .snapshots()
         .map((snapshot) {
           return snapshot.docs
-              .map(
-                (doc) => ClubLink.fromMap(doc.data(), fallbackId: doc.id),
-              )
+              .map((doc) => ClubLink.fromMap(doc.data(), fallbackId: doc.id))
               .toList(growable: false);
         })
         .handleError((Object error, StackTrace stackTrace) {
-          // Un refus de lecture ne doit pas remonter en exception non
-          // rattrapee dans un flux que l'interface ecoute en permanence : la
-          // banniere disparait, ce qui est le bon echec, et la trace part
-          // dans les journaux plutot que dans la figure de l'utilisateur.
+          // Log the failure and forward it to the visible retry state.
           AppLogger.warning(
             'pending club links stream error',
             source: 'ClubLinkRepository.watchPendingLinks',
             error: error,
             stackTrace: stackTrace,
           );
+          Error.throwWithStackTrace(error, stackTrace);
         });
   }
 
@@ -104,6 +101,7 @@ class ClubLinkRepository {
             error: error,
             stackTrace: stackTrace,
           );
+          Error.throwWithStackTrace(error, stackTrace);
         });
   }
 
@@ -133,6 +131,7 @@ class ClubLinkRepository {
             error: error,
             stackTrace: stackTrace,
           );
+          Error.throwWithStackTrace(error, stackTrace);
         });
   }
 
@@ -202,10 +201,19 @@ class ClubLinkRepository {
         .where('playerConsentRequired', isEqualTo: true)
         .snapshots()
         .map((snapshot) {
-          return snapshot.docs
+          final videos = snapshot.docs
               .where((doc) => doc.data()['playerConsentDecision'] == null)
               .map((doc) => <String, dynamic>{...doc.data(), 'id': doc.id})
               .toList(growable: false);
+          bool ready(Map<String, dynamic> video) =>
+              video['optimized'] == true && video['finalizedAt'] != null;
+          videos.sort((a, b) {
+            final readiness = (ready(b) ? 1 : 0) - (ready(a) ? 1 : 0);
+            return readiness != 0
+                ? readiness
+                : a['id'].toString().compareTo(b['id'].toString());
+          });
+          return videos;
         })
         .handleError((Object error, StackTrace stackTrace) {
           AppLogger.warning(
@@ -214,6 +222,7 @@ class ClubLinkRepository {
             error: error,
             stackTrace: stackTrace,
           );
+          Error.throwWithStackTrace(error, stackTrace);
         });
   }
 
@@ -254,10 +263,7 @@ class ClubLinkRepository {
   ///
   /// L'etat public ne bouge pas : une contestation gele, elle ne depublie
   /// pas. Adfoot examine ensuite.
-  Future<ActionResponse> contest({
-    required String linkId,
-    String? reason,
-  }) {
+  Future<ActionResponse> contest({required String linkId, String? reason}) {
     final normalized = reason?.trim();
     return _call('contestClubLink', <String, dynamic>{
       'linkId': linkId,
@@ -278,18 +284,40 @@ class ClubLinkRepository {
     String name,
     Map<String, dynamic> payload,
   ) async {
-    final callable = _functions.httpsCallable(
-      name,
-      options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
-    );
+    try {
+      final callable = _functions.httpsCallable(
+        name,
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 20)),
+      );
 
-    final raw =
-        await CallableAuthGuard.callDataWithHttpFallback<Map<String, dynamic>>(
-          callable,
-          name,
-          payload,
-        );
+      final raw =
+          await CallableAuthGuard.callDataWithHttpFallback<
+            Map<String, dynamic>
+          >(callable, name, payload);
 
-    return ActionResponse.fromMap(raw, toastOverride: ToastLevel.none);
+      return ActionResponse.fromMap(raw, toastOverride: ToastLevel.none);
+    } catch (error, stackTrace) {
+      AppLogger.warning(
+        'club action failed: $name',
+        source: 'ClubLinkRepository',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      return ActionResponse.failure(
+        code: error is FirebaseFunctionsException ? error.code : 'unavailable',
+        message:
+            error is FirebaseFunctionsException &&
+                error.message?.isNotEmpty == true
+            ? error.message!
+            : 'genericActionImpossible'.tr,
+        retriable:
+            error is! FirebaseFunctionsException ||
+            const [
+              'unavailable',
+              'deadline-exceeded',
+              'internal',
+            ].contains(error.code),
+      );
+    }
   }
 }

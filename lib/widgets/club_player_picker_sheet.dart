@@ -5,6 +5,7 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/users/user_repository.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
+import 'package:adfoot/widgets/club_load_failure.dart';
 
 /// Choisir un joueur qui a déjà un compte Adfoot, par son nom.
 ///
@@ -43,6 +44,8 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
   final _searchController = TextEditingController();
   List<AppUser> _results = const <AppUser>[];
   bool _loading = true;
+  bool _failed = false;
+  int _searchGeneration = 0;
 
   @override
   void initState() {
@@ -57,12 +60,16 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
   }
 
   Future<void> _search(String term) async {
-    setState(() => _loading = true);
+    final generation = ++_searchGeneration;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
     try {
       final page = await widget.repository.fetchPublicDirectoryPage(
         search: term,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _searchGeneration) return;
       setState(() {
         // Un club déclare des joueurs : les autres rôles de l'annuaire
         // n'ont rien à faire dans cette liste.
@@ -72,8 +79,9 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
         _loading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _searchGeneration) return;
       setState(() {
+        _failed = true;
         _results = const <AppUser>[];
         _loading = false;
       });
@@ -132,6 +140,14 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
             ),
             if (_loading)
               const Expanded(child: Center(child: CircularProgressIndicator()))
+            else if (_failed)
+              Expanded(
+                child: Center(
+                  child: ClubLoadFailure(
+                    onRetry: () => _search(_searchController.text),
+                  ),
+                ),
+              )
             else if (_results.isEmpty)
               Expanded(
                 child: Center(
@@ -155,9 +171,9 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
                     return ListTile(
                       leading: AdAvatar(
                         radius: 22,
-                        backgroundColor: Theme.of(
-                          context,
-                        ).colorScheme.surfaceContainerHighest,
+                        backgroundColor: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHighest,
                         photoUrl: player.photoProfil,
                         fallback: Text(
                           player.nom.isEmpty

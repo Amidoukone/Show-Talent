@@ -7,7 +7,9 @@ import {FieldPath} from "firebase-admin/firestore";
 
 import {auth, db, fieldValue} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
+import {cascadeClubEnrollmentRevocation} from "./club_links";
 import {pushTokenRef} from "./push_delivery";
+import {processPendingAuthDeletion} from "./account_auth_deletion";
 import {
   shouldGrandfatherSubmission,
   syncPublicProfile,
@@ -172,6 +174,31 @@ export const migrateLegacyFcmTokens = onSchedule(
   },
 );
 
+export const retryPendingClubEnrollmentRevocations = onSchedule(
+  {...LOW_CPU_REGION_OPTIONS, schedule: "every 15 minutes", timeZone: "UTC"},
+  async () => {
+    const pending = await db.collection("users")
+      .orderBy("clubEnrollmentRevocationPendingAt").limit(25).get();
+    for (const club of pending.docs) {
+      const id = club.get("clubEnrollmentRevocation.id");
+      try {
+        await cascadeClubEnrollmentRevocation(club.id, id);
+      } catch (error) {
+        logger.error("pending club revocation retry failed", {uid: club.id, error});
+        // Rotate this job behind other clubs without touching a newer decision.
+        await db.runTransaction(async (tx) => {
+          const current = await tx.get(club.ref);
+          if (current.get("clubEnrollmentRevocation.id") === id &&
+            current.get("clubEnrollmentRevocation.state") === "pending") {
+            tx.update(club.ref, {clubEnrollmentRevocationPendingAt:
+              fieldValue.serverTimestamp()});
+          }
+        });
+      }
+    }
+  },
+);
+
 // An account whose data was purged but whose Auth deletion failed needs its
 // own retry queue. The unverified-account cleanup below skips verified users.
 export const retryPendingAccountDeletions = onSchedule(
@@ -182,20 +209,20 @@ export const retryPendingAccountDeletions = onSchedule(
     memory: "256MiB",
   },
   async () => {
-    const pending = await db.collection("account_deletion_pending")
-      .orderBy("lastErrorAt")
-      .limit(100)
-      .get();
-    for (const marker of pending.docs) {
+    const queue = db.collection("account_deletion_pending");
+    // Older versions of this job only query lastErrorAt. An active
+    // reservation must stay out of that query during a rolling deployment.
+    const [pending, abandoned] = await Promise.all([
+      queue.orderBy("lastErrorAt").limit(100).get(),
+      queue.where("provisioningExpiresAt", "<=", new Date()).limit(100).get(),
+    ]);
+    for (const marker of [...pending.docs, ...abandoned.docs]) {
       try {
-        await auth.deleteUser(marker.id);
-        await marker.ref.delete();
-        logger.info("pending account Auth deletion completed", {uid: marker.id});
+        const completed = await processPendingAuthDeletion(marker.id);
+        logger.info("pending account Auth deletion processed", {
+          uid: marker.id, completed,
+        });
       } catch (error) {
-        if (isAuthUserNotFound(error)) {
-          await marker.ref.delete();
-          continue;
-        }
         await marker.ref.update({
           lastErrorAt: fieldValue.serverTimestamp(),
           attemptCount: fieldValue.increment(1),
@@ -656,16 +683,21 @@ export const backfillContractStatusVisibility = onSchedule(
 
     const users = await query.get();
     let reprojected = 0;
+    let errors = 0;
     for (const user of users.docs) {
       try {
         await syncPublicProfile(user.id);
         reprojected += 1;
       } catch (error) {
+        errors++;
         logger.error("contract status reprojection failed", {
           uid: user.id,
           error,
         });
       }
+    }
+    if (errors > 0) {
+      throw new Error(`Contract reprojection incomplete: ${errors} failures.`);
     }
 
     if (users.empty || users.size < 200) {
@@ -751,6 +783,7 @@ export const backfillGrandfatheredProfileSubmissions = onSchedule(
 
     const users = await query.get();
     let stamped = 0;
+    let errors = 0;
     for (const user of users.docs) {
       const data = user.data() ?? {};
       // La regle elle-meme vit a cote de la porte qu'elle transitionne, dans
@@ -764,19 +797,30 @@ export const backfillGrandfatheredProfileSubmissions = onSchedule(
         null;
 
       try {
-        await user.ref.set({
-          profileSubmittedAt: created ?? startedAt,
-          // Marqueur d'audit : cette soumission n'a pas ete faite par son
-          // titulaire, elle a ete deduite de son invitation.
-          profileSubmissionGrandfathered: true,
-        }, {merge: true});
+        await db.runTransaction(async (tx) => {
+          const current = await tx.get(user.ref);
+          if (!current.exists ||
+            !shouldGrandfatherSubmission(current.data() ?? {}, startedAt)) {
+            return;
+          }
+          tx.update(user.ref, {
+            profileSubmittedAt: created ?? startedAt,
+            // Marqueur d'audit : cette soumission n'a pas ete faite par son
+            // titulaire, elle a ete deduite de son invitation.
+            profileSubmissionGrandfathered: true,
+          });
+        });
         stamped += 1;
       } catch (error) {
+        errors++;
         logger.error("profile submission grandfather failed", {
           uid: user.id,
           error,
         });
       }
+    }
+    if (errors > 0) {
+      throw new Error(`Submission backfill incomplete: ${errors} failures.`);
     }
 
     if (users.empty || users.size < 200) {

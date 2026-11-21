@@ -76,19 +76,16 @@ void main() {
 
   group('ClubLink', () {
     test('le rattachement se lit, identifiant de repli compris', () {
-      final link = ClubLink.fromMap(
-        <String, dynamic>{
-          'clubUid': 'club-1',
-          'clubName': '  AS Test  ',
-          'playerUid': 'player-1',
-          'status': 'declared',
-          'declaredFacts': <String, dynamic>{
-            'positionCodes': <String>['ST'],
-          },
-          'reviewRequired': true,
+      final link = ClubLink.fromMap(<String, dynamic>{
+        'clubUid': 'club-1',
+        'clubName': '  AS Test  ',
+        'playerUid': 'player-1',
+        'status': 'declared',
+        'declaredFacts': <String, dynamic>{
+          'positionCodes': <String>['ST'],
         },
-        fallbackId: 'lien-1',
-      );
+        'reviewRequired': true,
+      }, fallbackId: 'lien-1');
 
       expect(link.id, 'lien-1');
       expect(link.clubName, 'AS Test');
@@ -114,6 +111,42 @@ void main() {
   });
 
   group('ClubLinkRepository', () {
+    test(
+      'une video en traitement ne bloque pas les videos a examiner',
+      () async {
+        final firestore = FakeFirebaseFirestore();
+        final videos = firestore.collection('videos');
+        for (final entry in <String, Map<String, dynamic>>{
+          'a-processing': <String, dynamic>{'optimized': false},
+          'b-ready': <String, dynamic>{
+            'optimized': true,
+            'finalizedAt': DateTime(2026, 11, 19),
+          },
+          'c-decided': <String, dynamic>{
+            'optimized': true,
+            'finalizedAt': DateTime(2026, 11, 19),
+            'playerConsentDecision': 'accepted',
+          },
+          'd-unfinalized': <String, dynamic>{'optimized': true},
+        }.entries) {
+          await videos.doc(entry.key).set(<String, dynamic>{
+            'playerUid': 'player-1',
+            'playerConsentRequired': true,
+            ...entry.value,
+          });
+        }
+        final repository = ClubLinkRepository(firestore: firestore);
+        final pending = await repository
+            .watchVideosAwaitingConsent('player-1')
+            .first;
+        expect(pending.map((video) => video['id']).toList(), <String>[
+          'b-ready',
+          'a-processing',
+          'd-unfinalized',
+        ]);
+      },
+    );
+
     test('seuls les rattachements qui attendent le joueur remontent', () async {
       final firestore = FakeFirebaseFirestore();
       final links = firestore.collection('player_club_links');
@@ -148,10 +181,7 @@ void main() {
       final repository = ClubLinkRepository(firestore: firestore);
       final pending = await repository.watchPendingLinks('player-1').first;
 
-      expect(
-        pending.map((link) => link.id).toSet(),
-        <String>{'a', 'b'},
-      );
+      expect(pending.map((link) => link.id).toSet(), <String>{'a', 'b'});
     });
 
     test('un uid vide ne declenche aucune requete', () async {
@@ -159,9 +189,7 @@ void main() {
       // Interroger Firestore avec un uid vide ramenerait tous les
       // rattachements de la base, que les regles refuseraient, et la banniere
       // afficherait une erreur la ou il n'y a simplement rien a dire.
-      final repository = ClubLinkRepository(
-        firestore: FakeFirebaseFirestore(),
-      );
+      final repository = ClubLinkRepository(firestore: FakeFirebaseFirestore());
 
       expect(await repository.watchPendingLinks('').first, isEmpty);
       expect(await repository.watchActiveLink('').first, isNull);
@@ -275,16 +303,25 @@ void main() {
       final links = firestore.collection('player_club_links');
 
       await links.doc('a').set(<String, dynamic>{
-        'id': 'a', 'clubUid': 'club-1', 'playerUid': 'p1',
-        'status': 'declared', 'declaredAt': DateTime(2026, 11, 1),
+        'id': 'a',
+        'clubUid': 'club-1',
+        'playerUid': 'p1',
+        'status': 'declared',
+        'declaredAt': DateTime(2026, 11, 1),
       });
       await links.doc('b').set(<String, dynamic>{
-        'id': 'b', 'clubUid': 'club-1', 'playerUid': 'p2',
-        'status': 'ended', 'declaredAt': DateTime(2026, 10, 1),
+        'id': 'b',
+        'clubUid': 'club-1',
+        'playerUid': 'p2',
+        'status': 'ended',
+        'declaredAt': DateTime(2026, 10, 1),
       });
       await links.doc('c').set(<String, dynamic>{
-        'id': 'c', 'clubUid': 'club-2', 'playerUid': 'p3',
-        'status': 'confirmed', 'declaredAt': DateTime(2026, 11, 10),
+        'id': 'c',
+        'clubUid': 'club-2',
+        'playerUid': 'p3',
+        'status': 'confirmed',
+        'declaredAt': DateTime(2026, 11, 10),
       });
 
       final repository = ClubLinkRepository(firestore: firestore);
@@ -294,9 +331,7 @@ void main() {
     });
 
     test('un club sans uid ne declenche aucune requete', () async {
-      final repository = ClubLinkRepository(
-        firestore: FakeFirebaseFirestore(),
-      );
+      final repository = ClubLinkRepository(firestore: FakeFirebaseFirestore());
       expect(await repository.watchClubSquad('').first, isEmpty);
     });
   });

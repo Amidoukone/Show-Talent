@@ -40,7 +40,8 @@ service firebase.storage {
     }
 
     function isVerifiedRecruiter() {
-      return signedIn() && hasUserProfileDoc(request.auth.uid) &&
+      return signedIn() && hasActiveUserProfile(request.auth.uid) &&
+        userProfileDoc(request.auth.uid).data.get("estActif", true) != false &&
         (userProfileDoc(request.auth.uid).data.role == "recruteur" ||
           userProfileDoc(request.auth.uid).data.role == "club") &&
         (userProfileDoc(request.auth.uid).data.get("profileVerified", false) == true ||
@@ -49,6 +50,8 @@ service firebase.storage {
 
     function mayReadPublicMedia(uid) {
       return hasUserProfileDoc(uid) &&
+        userProfileDoc(uid).data.get("authDisabled", false) != true &&
+        userProfileDoc(uid).data.get("estActif", true) != false &&
         userProfileDoc(uid).data.profilePublic == true &&
         (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
           (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
@@ -64,12 +67,30 @@ service firebase.storage {
       ).data.uid;
     }
 
+    function videoSubjectUid(videoId) {
+      let video = firestore.get(
+        /databases/(default)/documents/videos/$(videoId)
+      ).data;
+      return video.get("playerUid", video.uid);
+    }
+
     function mayReadVideoMedia(videoId) {
       return firestore.exists(
           /databases/(default)/documents/videos/$(videoId)
         ) && (isAdminOperator() ||
-          (signedIn() && videoOwnerUid(videoId) == request.auth.uid) ||
-          mayReadPublicMedia(videoOwnerUid(videoId)));
+          (signedIn() && hasActiveUserProfile(request.auth.uid) &&
+            (videoOwnerUid(videoId) == request.auth.uid ||
+              videoSubjectUid(videoId) == request.auth.uid)) ||
+          (firestore.get(
+            /databases/(default)/documents/videos/$(videoId)
+          ).data.status == "ready" &&
+            (firestore.get(
+              /databases/(default)/documents/videos/$(videoId)
+            ).data.get("playerConsentRequired", false) != true ||
+              firestore.get(
+                /databases/(default)/documents/videos/$(videoId)
+              ).data.get("playerConsentAt", null) != null) &&
+            mayReadPublicMedia(videoSubjectUid(videoId))));
     }
 
     function thumbnailDocIdFromFileName(fileName) {
@@ -314,20 +335,6 @@ service firebase.storage {
         );
     }
 
-    // Une piece approuvee ne s'efface pas par son titulaire.
-    //
-    // Elle justifie un statut affiche publiquement, et la conservation
-    // existe pour qu'Adfoot puisse montrer ce qu'il a verifie si le statut
-    // est contredit -- vingt-quatre mois, puis la purge programmee s'en
-    // charge (functions/src/contract_proof_actions.ts). Une piece en attente
-    // ou ecartee, elle, reste a son titulaire : il la retire quand il veut.
-    function mayDeleteContractProof(uid) {
-      return isActiveProfileOwner(uid) &&
-        userProfileDoc(uid).data
-          .get("contractStatusProof", {})
-          .get("status", "") != "approved";
-    }
-
     function isAllowedPassportContentType() {
       return request.resource.contentType != null &&
         request.resource.contentType.matches('image/.*');
@@ -406,9 +413,9 @@ service firebase.storage {
     // ne peut pas etre contournee par un nom de fichier.
     match /identityDocuments/{uid}/contractProofs/{fileName} {
       allow read: if canReadContractProof(uid);
-      allow create, update: if isPlayerProfileOwner(uid) &&
+      allow create: if resource == null && isPlayerProfileOwner(uid) &&
         isValidContractProofUpload(fileName);
-      allow delete: if isAdminOperator() || mayDeleteContractProof(uid);
+      allow delete: if isAdminOperator();
     }
 
     // Accords signes avec les clubs partenaires : administration seule, dans

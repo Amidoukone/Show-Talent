@@ -31,6 +31,22 @@ export function videoSubjectUid(
   return null;
 }
 
+/**
+ * Public audience shared by profile writes, moderation and video triggers.
+ * @param {FirebaseFirestore.DocumentData|undefined} profile Subject profile.
+ * @param {FirebaseFirestore.DocumentData} video Video document.
+ * @return {boolean} Whether the video may enter the public audience.
+ */
+export function publicVideoAudience(
+  profile: FirebaseFirestore.DocumentData | undefined,
+  video: FirebaseFirestore.DocumentData,
+): boolean {
+  return profile?.isMinorProfile === false &&
+    profile.authDisabled !== true && profile.estActif !== false &&
+    profile.profilePublic !== false &&
+    !(video.playerConsentRequired === true && video.playerConsentAt == null);
+}
+
 // List rules cannot look up an unknown document owner. These server-maintained
 // fields let queries prove their audience before Firestore reads any results.
 export async function readProfileAccess(
@@ -71,8 +87,10 @@ export function writeProfileAccess(
   profile: FirebaseFirestore.DocumentData,
   related: Awaited<ReturnType<typeof readProfileAccess>>,
 ) {
-  const publicFeedVisible = profile.isMinorProfile === false;
   for (const doc of related.videos.docs) {
+    // Un profil club ne decide jamais de l'audience de ses joueurs.
+    if (videoSubjectUid(doc.data()) !== uid) continue;
+    const publicFeedVisible = publicVideoAudience(profile, doc.data());
     if (doc.data().publicFeedVisible !== publicFeedVisible) {
       tx.update(doc.ref, {publicFeedVisible});
     }
@@ -105,7 +123,9 @@ export const syncVideoAudience = onDocumentWritten(
       const subjectUid = videoSubjectUid(video.data());
       if (!subjectUid) return;
       const owner = await tx.get(db.collection("users").doc(subjectUid));
-      const publicFeedVisible = owner.data()?.isMinorProfile === false;
+      const publicFeedVisible = publicVideoAudience(
+        owner.data(), video.data()!,
+      );
       if (video.data()?.publicFeedVisible !== publicFeedVisible) {
         tx.update(ref, {publicFeedVisible});
       }

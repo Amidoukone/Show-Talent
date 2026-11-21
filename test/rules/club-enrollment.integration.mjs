@@ -39,7 +39,7 @@ export async function checkClubEnrollment(check) {
   const PLAYER_EMAIL = 'nouveau.joueur@example.invalid';
 
   const future = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000);
-  const createdUid = 'integration_player_created';
+  let createdUid;
 
   const stubs = [
     // L'adresse est inconnue : c'est la precondition de l'enrolement, qui
@@ -49,14 +49,10 @@ export async function checkClubEnrollment(check) {
       error.code = 'auth/user-not-found';
       throw error;
     }),
-    mock.method(auth, 'createUser', async () => ({
-      uid: createdUid,
-      email: PLAYER_EMAIL,
-      displayName: 'Nouveau Joueur',
-      emailVerified: false,
-      disabled: false,
-      customClaims: null,
-    })),
+    mock.method(auth, 'createUser', async data => {
+      createdUid = data.uid;
+      return {...data, customClaims: null};
+    }),
     mock.method(auth, 'getUser', async () => ({
       uid: createdUid,
       email: PLAYER_EMAIL,
@@ -262,7 +258,7 @@ export async function checkClubEnrollment(check) {
       await db.collection('users').doc(confirmedUid).set({
         uid: confirmedUid, role: 'joueur', authDisabled: false,
         currentClubName: 'AS Integration',
-        clubAffiliation: {clubUid: CLUB, status: 'confirmed'},
+        clubAffiliation: {linkId: 'revoke_confirmed', clubUid: CLUB, status: 'confirmed'},
       });
 
       const result = await revokeClubEnrollment.run(
@@ -318,7 +314,8 @@ export async function checkClubEnrollment(check) {
       const again = await revokeClubEnrollment.run(
         adminRequest({uid: CLUB, reason: 'relance'}),
       );
-      assert.equal(again.data.cancelled, 0);
+      assert.equal(again.data.cancelled, 1);
+      assert.equal(again.data.cascadePending, false);
       assert.equal(again.data.flaggedForReview, 1);
       assert.equal(again.data.leftContested, 1);
     });

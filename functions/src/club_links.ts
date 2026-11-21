@@ -27,6 +27,8 @@
 
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
+import {FieldPath} from "firebase-admin/firestore";
+import {isDeepStrictEqual} from "node:util";
 
 import {auth, db, fieldValue} from "./firebase";
 import {
@@ -42,6 +44,7 @@ import {
   LINK_STATUS,
   OPEN_LINK_STATUSES,
   assertEnrollerCaller,
+  readClubEnrollmentRight,
 } from "./club_enrollment";
 import {EMAIL_SECRETS} from "./email_delivery";
 import {provisionAccountCore} from "./managed_accounts";
@@ -177,18 +180,19 @@ async function loadPlayer(
  *
  * @param {string} playerUid uid du joueur.
  * @param {string} clubUid uid du club declarant.
+ * @param {FirebaseFirestore.Transaction} tx Transaction de declaration.
  * @return {Promise<void>} Rien, ou une erreur.
  */
 async function assertNoOpenLink(
   playerUid: string,
   clubUid: string,
+  tx: FirebaseFirestore.Transaction,
 ): Promise<void> {
-  const existing = await db
+  const existing = await tx.get(db
     .collection(LINKS)
     .where("playerUid", "==", playerUid)
     .where("status", "in", OPEN_STATUSES)
-    .limit(1)
-    .get();
+    .limit(1));
 
   if (existing.empty) return;
 
@@ -204,31 +208,6 @@ async function assertNoOpenLink(
     "Ce joueur est deja rattache a un autre club. Adfoot doit trancher " +
       "avant un nouveau rattachement.",
   );
-}
-
-/** Un rattachement charge, avec de quoi le reecrire. */
-type LoadedLink = {
-  ref: FirebaseFirestore.DocumentReference;
-  data: Record<string, unknown>;
-};
-
-/**
- * Charge un rattachement, sans decider qui a le droit d'agir dessus.
- *
- * L'autorisation appartient a chaque callable, parce qu'elle n'est pas la
- * meme : confirmer et contester sont reserves au joueur, clore est ouvert au
- * joueur, a son club et a l'administration.
- *
- * @param {string} linkId Identifiant du rattachement.
- * @return {Promise<LoadedLink>} Rattachement charge.
- */
-async function loadLink(linkId: string): Promise<LoadedLink> {
-  const ref = db.collection(LINKS).doc(linkId);
-  const snapshot = await ref.get();
-  if (!snapshot.exists) {
-    throw new HttpsError("not-found", "Rattachement introuvable.");
-  }
-  return {ref, data: snapshot.data() ?? {}};
 }
 
 /**
@@ -263,27 +242,47 @@ export const proposeClubLink = onCall(
 
     const club = await loadClub(clubUid);
     await loadPlayer(playerUid);
-    await assertNoOpenLink(playerUid, clubUid);
 
     const declaredFacts = sanitizeDeclaredFacts(request.data ?
       (request.data as Record<string, unknown>)["declaredFacts"] :
       null);
 
     const linkRef = db.collection(LINKS).doc();
-    await linkRef.set({
-      id: linkRef.id,
-      clubUid,
-      clubName: club.nom,
-      playerUid,
-      status: LINK_STATUS.declared,
-      declaredFacts,
-      // La reference de l'accord sous lequel cette declaration a ete faite.
-      // C'est elle qui rend la cascade de revocation possible : retirer
-      // l'habilitation d'un club doit pouvoir retrouver ce qu'il a declare.
-      declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
-      declaredAt: fieldValue.serverTimestamp(),
-      declaredBy: caller.uid,
-      updatedAt: fieldValue.serverTimestamp(),
+    await db.runTransaction(async (tx) => {
+      const playerRef = db.collection("users").doc(playerUid);
+      const player = await tx.get(playerRef);
+      const currentClub = await tx.get(db.collection("users").doc(clubUid));
+      if (!currentClub.exists || currentClub.get("role") !== "club" ||
+        currentClub.get("authDisabled") === true) {
+        throw new HttpsError("permission-denied", "Club indisponible.");
+      }
+      if (!player.exists || player.get("authDisabled") === true ||
+        player.get("role") !== "joueur") {
+        throw new HttpsError("failed-precondition", "Joueur indisponible.");
+      }
+      if (!caller.isAdmin &&
+        !readClubEnrollmentRight(currentClub.data()).active) {
+        throw new HttpsError("permission-denied", "Habilitation inactive.");
+      }
+      await assertNoOpenLink(playerUid, clubUid, tx);
+      // Serialise aussi deux propositions concurrentes sur un joueur.
+      tx.update(playerRef, {clubLinkUpdatedAt: fieldValue.serverTimestamp()});
+      tx.set(linkRef, {
+        id: linkRef.id,
+        clubUid,
+        clubName: club.nom,
+        playerUid,
+        status: LINK_STATUS.declared,
+        declaredFacts,
+        // La reference de l'accord sous lequel cette declaration a ete faite.
+        // C'est elle qui rend la cascade de revocation possible : retirer
+        // l'habilitation d'un club doit pouvoir retrouver ce qu'il a declare.
+        declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
+        declaredAt: fieldValue.serverTimestamp(),
+        declaredBy: caller.uid,
+        declaredByAdmin: caller.isAdmin,
+        updatedAt: fieldValue.serverTimestamp(),
+      });
     });
 
     logger.info("club link proposed", {
@@ -323,75 +322,119 @@ export const confirmClubLink = onCall(
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
-    const {ref, data} = await loadLink(linkId);
-    if (data["playerUid"] !== uid) {
-      throw new HttpsError(
-        "permission-denied",
-        "Seul le joueur concerne peut confirmer son rattachement.",
-      );
-    }
-    if (data["status"] !== LINK_STATUS.declared &&
+    const ref = db.collection(LINKS).doc(linkId);
+    await db.runTransaction(async (tx) => {
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists) {
+        throw new HttpsError("not-found", "Rattachement introuvable.");
+      }
+      const data = snapshot.data() ?? {};
+      if (data["playerUid"] !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Seul le joueur concerne peut confirmer son rattachement.",
+        );
+      }
+      if (data["status"] !== LINK_STATUS.declared &&
       data["status"] !== LINK_STATUS.contested) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Ce rattachement n'est plus en attente de confirmation.",
-      );
-    }
+        throw new HttpsError(
+          "failed-precondition",
+          "Ce rattachement n'est plus en attente de confirmation.",
+        );
+      }
 
-    const corrections = sanitizeDeclaredFacts(request.data ?
-      (request.data as Record<string, unknown>)["corrections"] :
-      null);
-    const declared = (data["declaredFacts"] ?? {}) as Record<string, unknown>;
-    const accepted = {...declared, ...corrections};
+      const raw = request.data?.corrections;
+      const corrections = sanitizeDeclaredFacts(raw);
+      for (const key of ["positionCodes", "nationalities"]) {
+        if (Array.isArray(raw?.[key]) && raw[key].length === 0) {
+          corrections[key] = [];
+        }
+      }
+      const declared = sanitizeDeclaredFacts(data["declaredFacts"]);
+      const accepted = {...declared, ...corrections};
 
-    const playerRef = db.collection("users").doc(uid);
-    const playerSnapshot = await playerRef.get();
-    const alreadySubmitted =
+      const playerRef = db.collection("users").doc(uid);
+      const playerSnapshot = await tx.get(playerRef);
+      const clubSnapshot = await tx.get(db.collection("users")
+        .doc(String(data["clubUid"])));
+      const right = readClubEnrollmentRight(clubSnapshot.data());
+      if (!playerSnapshot.exists ||
+      playerSnapshot.get("authDisabled") === true ||
+      playerSnapshot.get("role") !== "joueur") {
+        throw new HttpsError("permission-denied", "Compte joueur inactif.");
+      }
+      if (!clubSnapshot.exists || clubSnapshot.get("role") !== "club" ||
+      clubSnapshot.get("authDisabled") === true ||
+      (data["declaredByAdmin"] !== true && (!right.active ||
+        data["declaredUnderAgreementRef"] !== right.agreementRef))) {
+        throw new HttpsError("failed-precondition",
+          "Le droit du club a change. Adfoot doit examiner le rattachement.");
+      }
+      const otherLinks = await tx.get(db.collection(LINKS)
+        .where("playerUid", "==", uid)
+        .where("status", "==", LINK_STATUS.confirmed));
+      if (otherLinks.docs.some((link) => link.id !== linkId)) {
+        throw new HttpsError("failed-precondition",
+          "Un autre rattachement est actif. Contactez Adfoot.");
+      }
+      const alreadySubmitted =
       (playerSnapshot.data() ?? {})["profileSubmittedAt"] != null;
-    const batch = db.batch();
 
-    batch.set(ref, {
-      status: LINK_STATUS.confirmed,
-      confirmedFacts: accepted,
-      corrections,
-      confirmedAt: fieldValue.serverTimestamp(),
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
-
-    // Les faits acceptes entrent dans le profil, et le nom du club vient du
-    // club declarant, jamais de sa declaration : c'est ce qui empeche un club
-    // de rattacher un joueur a un autre club que lui.
-    //
-    // Confirmer vaut soumission du dossier, et c'est ce qui publie la fiche.
-    //
-    // Sans cette ligne, le lot perdrait son objet : la projection refuse un
-    // profil majeur sans `profileSubmittedAt` depuis le lot precedent, donc un
-    // joueur enrole par son club aurait confirme ses faits sans jamais
-    // apparaitre nulle part, et il aurait fallu lui demander un second geste
-    // dont il ne comprendrait pas la necessite. Le geste existe deja : il
-    // vient de relire ce que son club a declare et de l'accepter.
-    //
-    // `profileSubmittedAt` n'ecrase pas une soumission plus ancienne : un
-    // joueur deja publie n'a pas a voir sa date de soumission avancer parce
-    // qu'il rejoint un club, cette date servant a mesurer un delai de
-    // traitement.
-    batch.set(playerRef, {
-      ...accepted,
-      ...(alreadySubmitted ? {} : {
-        profileSubmittedAt: fieldValue.serverTimestamp(),
-      }),
-      currentClubName: data["clubName"] ?? null,
-      clubAffiliation: {
-        linkId,
-        clubUid: data["clubUid"],
-        clubName: data["clubName"] ?? null,
+      tx.update(ref, {
         status: LINK_STATUS.confirmed,
+        confirmedFacts: accepted,
+        corrections,
         confirmedAt: fieldValue.serverTimestamp(),
-      },
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
+        updatedAt: fieldValue.serverTimestamp(),
+      });
 
-    await batch.commit();
+      // Les faits acceptes entrent dans le profil, et le nom du club vient du
+      // club declarant, jamais de sa declaration : c'est ce qui empeche un club
+      // de rattacher un joueur a un autre club que lui.
+      //
+      // Confirmer vaut soumission du dossier, et c'est ce qui publie la fiche.
+      //
+      // Sans cette ligne, le lot perdrait son objet : la projection refuse un
+      // profil majeur sans `profileSubmittedAt` depuis le lot precedent,
+      // joueur enrole par son club aurait confirme ses faits sans jamais
+      // apparaitre nulle part, et il aurait fallu lui demander un second geste
+      // dont il ne comprendrait pas la necessite. Le geste existe deja : il
+      // vient de relire ce que son club a declare et de l'accepter.
+      //
+      // `profileSubmittedAt` n'ecrase pas une soumission plus ancienne : un
+      // joueur deja publie n'a pas a voir sa date de soumission avancer parce
+      // qu'il rejoint un club, cette date servant a mesurer un delai de
+      // traitement.
+      const facts = {...accepted, currentClubName: data["clubName"] ?? null};
+      const changed = Object.entries(facts).some(([key, value]) =>
+        !isDeepStrictEqual(playerSnapshot.get(key), value));
+      const verified = playerSnapshot.get("profileVerified") === true ||
+      playerSnapshot.get("profileVerificationStatus") === "verified";
+      tx.update(playerRef, {
+        ...accepted,
+        ...(alreadySubmitted ? {} : {
+          profileSubmittedAt: fieldValue.serverTimestamp(),
+        }),
+        currentClubName: data["clubName"] ?? null,
+        clubAffiliation: {
+          linkId,
+          clubUid: data["clubUid"],
+          clubName: data["clubName"] ?? null,
+          status: LINK_STATUS.confirmed,
+          confirmedAt: fieldValue.serverTimestamp(),
+        },
+        ...(changed && verified ? {
+          profileVerified: false,
+          profileVerificationStatus: "pending",
+          profileVerificationUpdatedAt: fieldValue.serverTimestamp(),
+          profileVerificationUpdatedBy: uid,
+          profileVerificationInvalidatedAt: fieldValue.serverTimestamp(),
+          profileVerificationInvalidatedBy: uid,
+          profileVerificationInvalidationReason: "profile_updated_by_user",
+        } : {}),
+        updatedAt: fieldValue.serverTimestamp(),
+      });
+    });
 
     logger.info("club link confirmed", {linkId, playerUid: uid});
 
@@ -420,28 +463,39 @@ export const contestClubLink = onCall(
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
-    const {ref, data} = await loadLink(linkId);
-    if (data["playerUid"] !== uid) {
-      throw new HttpsError(
-        "permission-denied",
-        "Seul le joueur concerne peut contester son rattachement.",
-      );
-    }
-    if (!OPEN_STATUSES.includes(String(data["status"] ?? ""))) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Ce rattachement est deja clos.",
-      );
-    }
+    const ref = db.collection(LINKS).doc(linkId);
+    await db.runTransaction(async (tx) => {
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists) {
+        throw new HttpsError("not-found", "Rattachement introuvable.");
+      }
+      const data = snapshot.data() ?? {};
+      const player = await tx.get(db.collection("users").doc(uid));
+      if (!player.exists || player.get("authDisabled") === true) {
+        throw new HttpsError("permission-denied", "Compte inactif.");
+      }
+      if (data["playerUid"] !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Seul le joueur concerne peut contester son rattachement.",
+        );
+      }
+      if (!OPEN_STATUSES.includes(String(data["status"] ?? ""))) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Ce rattachement est deja clos.",
+        );
+      }
 
-    const reason = getString(request.data, "reason").slice(0, 500);
+      const reason = getString(request.data, "reason").slice(0, 500);
 
-    await ref.set({
-      status: LINK_STATUS.contested,
-      contestReason: reason || null,
-      contestedAt: fieldValue.serverTimestamp(),
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
+      tx.update(ref, {
+        status: LINK_STATUS.contested,
+        contestReason: reason || null,
+        contestedAt: fieldValue.serverTimestamp(),
+        updatedAt: fieldValue.serverTimestamp(),
+      });
+    });
 
     logger.info("club link contested", {linkId, playerUid: uid});
 
@@ -473,53 +527,76 @@ export const endClubLink = onCall(
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
-    const {ref, data} = await loadLink(linkId);
-    const claims = token as Record<string, unknown> | null;
-    const isAdmin = claims?.["admin"] === true ||
+    const ref = db.collection(LINKS).doc(linkId);
+    await db.runTransaction(async (tx) => {
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists) {
+        throw new HttpsError("not-found", "Rattachement introuvable.");
+      }
+      const data = snapshot.data() ?? {};
+      const claims = token as Record<string, unknown> | null;
+      const isAdmin = claims?.["admin"] === true ||
       claims?.["platformAdmin"] === true ||
       claims?.["superAdmin"] === true;
 
-    // Le club declarant peut aussi clore, pour enregistrer un depart qu'il
-    // constate. Ce qu'il ne peut pas faire, c'est empecher le joueur de clore.
-    const isPlayer = data["playerUid"] === uid;
-    const isClub = data["clubUid"] === uid;
-    if (!isPlayer && !isClub && !isAdmin) {
-      throw new HttpsError(
-        "permission-denied",
-        "Seuls le joueur, son club ou Adfoot peuvent clore un rattachement.",
-      );
-    }
-    if (!OPEN_STATUSES.includes(String(data["status"] ?? ""))) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Ce rattachement est deja clos.",
-      );
-    }
+      // Le club declarant peut aussi clore, pour enregistrer un depart qu'il
+      // constate. Il ne peut pas empecher le joueur de clore.
+      const isPlayer = data["playerUid"] === uid;
+      const isClub = data["clubUid"] === uid;
+      if (!isPlayer && !isClub && !isAdmin) {
+        throw new HttpsError(
+          "permission-denied",
+          "Seuls le joueur, son club ou Adfoot peuvent clore un rattachement.",
+        );
+      }
+      if (!OPEN_STATUSES.includes(String(data["status"] ?? ""))) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Ce rattachement est deja clos.",
+        );
+      }
 
-    const playerUid = String(data["playerUid"] ?? "");
-    const batch = db.batch();
+      const playerUid = String(data["playerUid"] ?? "");
+      const caller = await tx.get(db.collection("users").doc(uid));
+      const playerRef = playerUid ?
+        db.collection("users").doc(playerUid) : null;
+      const player = playerRef ? await tx.get(playerRef) : null;
+      if (!isAdmin && (!caller.exists ||
+      caller.get("authDisabled") === true)) {
+        throw new HttpsError("permission-denied", "Compte inactif.");
+      }
 
-    batch.set(ref, {
-      status: LINK_STATUS.ended,
-      endedAt: fieldValue.serverTimestamp(),
-      endedBy: uid,
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
-
-    // Le club courant disparait de la fiche, l'historique reste dans le
-    // rattachement clos. Les faits sportifs restent au joueur : son poste et
-    // sa nationalite ne changent pas parce qu'il a quitte un club.
-    if (playerUid) {
-      batch.set(db.collection("users").doc(playerUid), {
-        currentClubName: fieldValue.delete(),
-        clubAffiliation: fieldValue.delete(),
+      tx.update(ref, {
+        status: LINK_STATUS.ended,
+        endedAt: fieldValue.serverTimestamp(),
+        endedBy: uid,
         updatedAt: fieldValue.serverTimestamp(),
-      }, {merge: true});
-    }
+      });
 
-    await batch.commit();
+      // Le club courant disparait de la fiche, l'historique reste dans le
+      // rattachement clos. Les faits sportifs restent au joueur : son poste et
+      // sa nationalite ne changent pas parce qu'il a quitte un club.
+      if (playerRef && player?.exists &&
+      player.get("clubAffiliation.linkId") === linkId) {
+        tx.update(playerRef, {
+          currentClubName: fieldValue.delete(),
+          clubAffiliation: fieldValue.delete(),
+          ...((player.get("profileVerified") === true ||
+            player.get("profileVerificationStatus") === "verified") ? {
+              profileVerified: false,
+              profileVerificationStatus: "pending",
+              profileVerificationUpdatedAt: fieldValue.serverTimestamp(),
+              profileVerificationUpdatedBy: uid,
+              profileVerificationInvalidatedAt: fieldValue.serverTimestamp(),
+              profileVerificationInvalidatedBy: uid,
+              profileVerificationInvalidationReason: "profile_updated_by_user",
+            } : {}),
+          updatedAt: fieldValue.serverTimestamp(),
+        });
+      }
+    });
 
-    logger.info("club link ended", {linkId, endedBy: uid, isAdmin});
+    logger.info("club link ended", {linkId, endedBy: uid});
 
     return {
       success: true,
@@ -593,9 +670,6 @@ export const enrollClubPlayer = onCall(
         "Le declarant doit etre un compte club.",
       );
     }
-    const clubName = String(
-      clubData["nomClub"] ?? clubData["nom"] ?? "",
-    ).trim();
 
     // Voir le commentaire de tete : refuser une adresse connue evite qu'un
     // club touche au compte d'un joueur deja inscrit.
@@ -615,6 +689,8 @@ export const enrollClubPlayer = onCall(
     }
 
     const payload = (request.data ?? {}) as Record<string, unknown>;
+    const declaredFacts = sanitizeDeclaredFacts(payload["declaredFacts"]);
+    const linkRef = db.collection(CLUB_LINKS_COLLECTION).doc();
     const provisioned = await provisionAccountCore({
       email,
       displayName,
@@ -623,25 +699,15 @@ export const enrollClubPlayer = onCall(
       rawBirthDate: payload["birthDate"],
       rawGuardianConsent: payload["guardianConsent"],
       actor: {uid: caller.uid, kind: caller.isAdmin ? "admin" : "club"},
+      clubDeclaration: {
+        linkId: linkRef.id,
+        clubUid,
+        agreementRef: caller.enrollment?.agreementRef ?? null,
+        declaredFacts,
+      },
     });
 
     const playerUid = provisioned.data.uid;
-    const declaredFacts = sanitizeDeclaredFacts(payload["declaredFacts"]);
-
-    const linkRef = db.collection("player_club_links").doc();
-    await linkRef.set({
-      id: linkRef.id,
-      clubUid,
-      clubName,
-      playerUid,
-      status: LINK_STATUS.declared,
-      declaredFacts,
-      declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
-      declaredAt: fieldValue.serverTimestamp(),
-      declaredBy: caller.uid,
-      updatedAt: fieldValue.serverTimestamp(),
-    });
-
     logger.info("club player enrolled", {
       clubUid,
       playerUid,
@@ -649,10 +715,22 @@ export const enrollClubPlayer = onCall(
       byAdmin: caller.isAdmin,
     });
 
+    let message = "Joueur declare. Son invitation est partie.";
+    if (provisioned.data.inviteEmailReason === "guardian_consent_pending") {
+      message = "Joueur déclaré. Son invitation attend l’accord parental " +
+        "enregistré par Adfoot.";
+    } else if (provisioned.data.inviteEmailReason ===
+      "minor_media_purge_pending") {
+      message = "Joueur déclaré. Son invitation attend le traitement des " +
+        "médias. Contactez Adfoot pour terminer l’opération sur son dossier.";
+    } else if (!provisioned.data.inviteEmailSent) {
+      message = "Joueur declare. L'invitation n'a pas pu etre envoyee. " +
+        "Contactez Adfoot pour la renvoyer.";
+    }
     return {
       success: true,
       code: "club_player_enrolled",
-      message: "Joueur declare. Son invitation est partie.",
+      message,
       data: {
         ...provisioned.data,
         linkId: linkRef.id,
@@ -707,98 +785,84 @@ export type RevocationCascade = {
  * et une revocation interrompue doit pouvoir etre relancee.
  *
  * @param {string} clubUid Club dont l'habilitation est retiree.
- * @param {string} reason Motif saisi par l'administration.
- * @param {string} adminUid Operateur qui revoque.
- * @return {Promise<RevocationCascade>} Compte de ce qui a change.
+ * @param {string} operationId Identifiant de la decision a reprendre.
+ * @return {Promise} Compteurs cumules et etat de la cascade.
  */
 export async function cascadeClubEnrollmentRevocation(
-  clubUid: string,
-  reason: string,
-  adminUid: string,
-): Promise<RevocationCascade> {
-  const cascade: RevocationCascade = {
-    cancelled: 0,
-    flaggedForReview: 0,
-    leftContested: 0,
-  };
-
-  const pageSize = 200;
-  let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
-
-  for (;;) {
-    let query = db
-      .collection(LINKS)
-      .where("clubUid", "==", clubUid)
-      .where("status", "in", OPEN_STATUSES)
-      .orderBy("declaredAt", "desc")
-      .limit(pageSize);
-    if (cursor) query = query.startAfter(cursor);
-
-    const page = await query.get();
-    if (page.empty) break;
-
-    const batch = db.batch();
-    for (const document of page.docs) {
-      const data = document.data();
-      const status = String(data["status"] ?? "");
-
-      if (status === LINK_STATUS.contested) {
-        cascade.leftContested += 1;
-        continue;
+  clubUid: string, operationId: string,
+) {
+  const club = db.collection("users").doc(clubUid);
+  // A bounded call also fits inside the callable timeout. A scheduler picks
+  // up the next page when a club has a large roster or a request times out.
+  const pageSize = 25;
+  for (let page = 0; page < 4; page++) {
+    const result = await db.runTransaction(async (tx) => {
+      const snapshot = await tx.get(club);
+      const job = snapshot.get("clubEnrollmentRevocation");
+      if (!job || job.id !== operationId) {
+        throw new HttpsError("failed-precondition", "Ce retrait a changé.");
       }
-
-      if (status === LINK_STATUS.declared) {
-        batch.set(document.ref, {
-          status: LINK_STATUS.ended,
-          endedReason: REVOCATION_REASON,
-          endedAt: fieldValue.serverTimestamp(),
-          endedBy: adminUid,
-          revocationReason: reason || null,
-          updatedAt: fieldValue.serverTimestamp(),
-        }, {merge: true});
-        cascade.cancelled += 1;
-        continue;
+      const counts: RevocationCascade = {...job.counts};
+      if (job.state === "completed") return {...counts, cascadePending: false};
+      // Document IDs stay ordered even when the status or timestamp changes.
+      let query = db.collection(LINKS).where("clubUid", "==", clubUid)
+        .orderBy(FieldPath.documentId()).limit(pageSize);
+      if (job.cursor) query = query.startAfter(job.cursor);
+      const links = await tx.get(query);
+      const confirmed = links.docs.filter((doc) =>
+        doc.get("status") === LINK_STATUS.confirmed && doc.get("playerUid"));
+      const players = new Map<string, FirebaseFirestore.DocumentSnapshot>();
+      for (const doc of confirmed) {
+        const ref = db.collection("users").doc(doc.get("playerUid"));
+        players.set(doc.id, await tx.get(ref));
       }
-
-      // Confirme : signale, pas defait.
-      batch.set(document.ref, {
-        reviewRequired: true,
-        reviewReason: REVOCATION_REASON,
-        reviewRequestedAt: fieldValue.serverTimestamp(),
-        reviewRequestedBy: adminUid,
-        revocationReason: reason || null,
-        updatedAt: fieldValue.serverTimestamp(),
-      }, {merge: true});
-
-      const playerUid = String(data["playerUid"] ?? "");
-      if (playerUid) {
-        // La fiche garde le nom du club, qui est vrai, et cesse d'etre
-        // presentee comme adossee a un club habilite.
-        // Carte imbriquee et non cle pointee : `set` prend une cle contenant
-        // un point pour un nom de champ, la ou seul `update` y voit un chemin.
-        // La premiere version creait donc un champ litteralement appele
-        // « clubAffiliation.provenanceRevoked », a cote de l'affiliation,
-        // qu'aucun lecteur n'aurait trouve. Avec `merge: true`, une carte
-        // imbriquee se fond clef par clef, donc le nom du club et l'identifiant
-        // du rattachement survivent.
-        batch.set(db.collection("users").doc(playerUid), {
-          clubAffiliation: {
-            provenanceRevoked: true,
-            provenanceRevokedAt: fieldValue.serverTimestamp(),
-          },
-          updatedAt: fieldValue.serverTimestamp(),
-        }, {merge: true});
+      const stamp = fieldValue.serverTimestamp();
+      const reason = snapshot.get("clubEnrollmentRevokedReason") ?? null;
+      const adminUid = snapshot.get("clubEnrollmentRevokedBy");
+      for (const doc of links.docs) {
+        switch (doc.get("status")) {
+        case LINK_STATUS.contested:
+          counts.leftContested++;
+          break;
+        case LINK_STATUS.declared:
+          tx.update(doc.ref, {
+            status: LINK_STATUS.ended, endedReason: REVOCATION_REASON,
+            endedAt: stamp, endedBy: adminUid, revocationReason: reason,
+            updatedAt: stamp,
+          });
+          counts.cancelled++;
+          break;
+        case LINK_STATUS.confirmed: {
+          tx.update(doc.ref, {
+            reviewRequired: true, reviewReason: REVOCATION_REASON,
+            reviewRequestedAt: stamp, reviewRequestedBy: adminUid,
+            revocationReason: reason, updatedAt: stamp,
+          });
+          const player = players.get(doc.id);
+          if (player?.get("clubAffiliation.linkId") === doc.id) {
+            tx.update(player.ref, {
+              "clubAffiliation.provenanceRevoked": true,
+              "clubAffiliation.provenanceRevokedAt": stamp,
+              "updatedAt": stamp,
+            });
+          }
+          counts.flaggedForReview++;
+          break;
+        }
+        }
       }
-      cascade.flaggedForReview += 1;
-    }
-
-    await batch.commit();
-
-    if (page.size < pageSize) break;
-    cursor = page.docs[page.size - 1];
+      const more = links.size === pageSize;
+      tx.update(club, {
+        clubEnrollmentRevocation: {id: operationId, counts,
+          state: more ? "pending" : "completed",
+          cursor: more ? links.docs[links.size - 1].id : null},
+        clubEnrollmentRevocationPendingAt: more ? stamp : fieldValue.delete(),
+      });
+      return {...counts, cascadePending: more};
+    });
+    if (!result.cascadePending || page === 3) return result;
   }
-
-  return cascade;
+  throw new Error("Revocation page limit unavailable.");
 }
 
 /**
@@ -832,31 +896,48 @@ export const respondToClubVideo = onCall(
       true;
 
     const videoRef = db.collection("videos").doc(videoId);
-    const snapshot = await videoRef.get();
-    if (!snapshot.exists) {
-      throw new HttpsError("not-found", "Video introuvable.");
-    }
+    await db.runTransaction(async (tx) => {
+      const snapshot = await tx.get(videoRef);
+      if (!snapshot.exists) {
+        throw new HttpsError("not-found", "Video introuvable.");
+      }
 
-    const data = snapshot.data() ?? {};
-    if (data["playerUid"] !== uid) {
-      throw new HttpsError(
-        "permission-denied",
-        "Seul le joueur concerne peut repondre sur cette video.",
-      );
-    }
-    if (data["playerConsentRequired"] !== true) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Cette video n'attend aucune reponse de votre part.",
-      );
-    }
+      const data = snapshot.data() ?? {};
+      const player = await tx.get(db.collection("users").doc(uid));
+      if (!player.exists || player.get("authDisabled") === true) {
+        throw new HttpsError("permission-denied", "Compte joueur inactif.");
+      }
+      if (data["playerUid"] !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Seul le joueur concerne peut repondre sur cette video.",
+        );
+      }
+      if (data["playerConsentRequired"] !== true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Cette video n'attend aucune reponse de votre part.",
+        );
+      }
+      if (accepted && (data["finalizedAt"] == null ||
+        data["optimized"] !== true)) {
+        throw new HttpsError("failed-precondition",
+          "Attendez la fin du traitement avant de regarder et accepter.");
+      }
 
-    await videoRef.set({
-      playerConsentAt: accepted ? fieldValue.serverTimestamp() : null,
-      playerConsentDecision: accepted ? "accepted" : "refused",
-      playerConsentDecidedAt: fieldValue.serverTimestamp(),
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
+      tx.update(videoRef, {
+        playerConsentAt: accepted ? fieldValue.serverTimestamp() : null,
+        playerConsentDecision: accepted ? "accepted" : "refused",
+        playerConsentDecidedAt: fieldValue.serverTimestamp(),
+        ...(!accepted ? {
+          status: "under_review",
+          moderationStatus: "pending",
+          visibility: "private",
+          isPublic: false,
+        } : {}),
+        updatedAt: fieldValue.serverTimestamp(),
+      });
+    });
 
     logger.info("club video consent recorded", {videoId, uid, accepted});
 

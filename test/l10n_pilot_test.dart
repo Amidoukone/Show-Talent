@@ -40,7 +40,7 @@ void main() {
     expect(l10n.signupTitle, 'Obtenir un accès');
     expect(
       l10n.signupRolesCardMessage('joueur, fan, club'),
-      'Tous les comptes sont provisionnés dans le portail admin : '
+      'Profils concernés : '
       'joueur, fan, club.',
     );
     expect(
@@ -202,7 +202,7 @@ void main() {
     expect(l10n.signupTitle, isNot('Obtenir un accès'));
     expect(
       l10n.signupRolesCardMessage('joueur, fan, club'),
-      'All accounts are provisioned in the admin portal: '
+      'Eligible profiles: '
       'joueur, fan, club.',
     );
     expect(

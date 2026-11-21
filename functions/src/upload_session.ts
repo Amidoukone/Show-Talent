@@ -5,6 +5,7 @@
 
 import {createHash, randomUUID} from "crypto";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
+import {videoSubjectUid} from "./profile_access_sync";
 import * as logger from "firebase-functions/logger";
 import {db, fieldValue, storage} from "./firebase";
 import {UPLOAD_CALLABLE_OPTIONS, logAppCheckState} from "./function_runtime";
@@ -77,6 +78,7 @@ interface ThumbnailGuard {
 
 interface VideoDoc {
   uid?: string;
+  playerUid?: string;
   storagePath?: string;
   thumbnailPath?: string;
   // Download URL of the still, once one exists. See resolveThumbnailDownloadUrl.
@@ -398,6 +400,11 @@ async function assertUploadCallerEligible(
       {}) as CallerProfile :
     userData;
 
+  if (subjectData.role !== VIDEO_UPLOAD_ROLE ||
+    subjectData.authDisabled === true) {
+    throw new HttpsError("permission-denied", "Profil joueur inactif.");
+  }
+
   if (
     subjectData.isMinorProfile === true &&
     (subjectData.minorProfileApproved !== true ||
@@ -426,6 +433,36 @@ async function assertUploadCallerEligible(
       emailVerifiedAt: fieldValue.serverTimestamp(),
       updatedAt: fieldValue.serverTimestamp(),
     }, {merge: true});
+  }
+}
+
+// Read eligibility again at commit time, after any Storage I/O. Both
+// reservation and finalization must honor concurrent revocations/deletions.
+async function assertTransactionalUploadEligibility(
+  transaction: FirebaseFirestore.Transaction,
+  subjectUid: string,
+  clubUid: string | null,
+): Promise<void> {
+  const subject = await transaction.get(db.collection("users").doc(subjectUid));
+  if (!subject.exists || subject.get("role") !== VIDEO_UPLOAD_ROLE ||
+    subject.get("authDisabled") === true ||
+    (subject.get("isMinorProfile") === true &&
+      (subject.get("minorProfileApproved") !== true ||
+        subject.get("minorMediaConsentApproved") !== true ||
+        subject.get("minorMediaPurgePending") === true))) {
+    throw new HttpsError("permission-denied", "Profil joueur indisponible.");
+  }
+  if (clubUid) {
+    const club = await transaction.get(db.collection("users").doc(clubUid));
+    const links = await transaction.get(db.collection(CLUB_LINKS_COLLECTION)
+      .where("clubUid", "==", clubUid)
+      .where("playerUid", "==", subjectUid)
+      .where("status", "==", LINK_STATUS.confirmed).limit(1));
+    if (!club.exists || club.get("role") !== ENROLLER_ROLE ||
+      club.get("authDisabled") === true ||
+      !readClubEnrollmentRight(club.data()).active || links.empty) {
+      throw new HttpsError("failed-precondition", "Rattachement inactif.");
+    }
   }
 }
 
@@ -788,25 +825,32 @@ export const createUploadSession = onCall(
     let thumbnailPath = `thumbnails/thumbnail_${sessionId}.jpg`;
     let lifecycle = resolveUploadLifecycleState(undefined);
 
-    const existing = await videoRef.get();
-    const isExistingSession = existing.exists;
-    if (existing.exists) {
-      const doc = existing.data() as VideoDoc | undefined;
-      if (doc?.uid && doc.uid !== uid) {
-        throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
-      }
-      if (isFinalizedUploadSession(doc)) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Session upload deja finalisee.",
-        );
-      }
-      storagePath = normalizeVideoStoragePath(sessionId, doc?.storagePath);
-      thumbnailPath = normalizeThumbnailStoragePath(sessionId, doc?.thumbnailPath);
-      lifecycle = resolveUploadLifecycleState(doc);
-    }
-
     await db.runTransaction(async (transaction) => {
+      const existing = await transaction.get(videoRef);
+      const isExistingSession = existing.exists;
+      if (existing.exists) {
+        const doc = existing.data() as VideoDoc | undefined;
+        if (doc?.uid && doc.uid !== uid) {
+          throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
+        }
+        const existingSubject = typeof doc?.playerUid === "string" ?
+          doc.playerUid : doc?.uid;
+        if (existingSubject !== subjectUid) {
+          throw new HttpsError("failed-precondition",
+            "Cette session concerne un autre joueur. Creez une nouvelle session.");
+        }
+        if (isFinalizedUploadSession(doc)) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Session upload deja finalisee.",
+          );
+        }
+        storagePath = normalizeVideoStoragePath(sessionId, doc?.storagePath);
+        thumbnailPath = normalizeThumbnailStoragePath(sessionId, doc?.thumbnailPath);
+        lifecycle = resolveUploadLifecycleState(doc);
+      }
+
+      await assertTransactionalUploadEligibility(transaction, subjectUid, clubUid);
       await assertUploadRateLimits(
         transaction,
         subjectUid,
@@ -892,11 +936,6 @@ export const requestThumbnailUploadUrl = onCall(
   async (request): Promise<Record<string, unknown>> => {
     const {uid, token} = await resolveCallableAuth(request);
     logAppCheckState("requestThumbnailUploadUrl", request, uid);
-    await assertUploadCallerEligible(
-      uid,
-      token ?? undefined,
-      uid,
-    );
 
     const data = (request.data as Record<string, unknown>) ?? {};
     const sessionId = typeof data.sessionId === "string" ? data.sessionId.trim() : "";
@@ -920,6 +959,8 @@ export const requestThumbnailUploadUrl = onCall(
     if (doc?.uid !== uid) {
       throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
     }
+    const {subjectUid} = await resolveUploadSubject(uid, doc);
+    await assertUploadCallerEligible(uid, token ?? undefined, subjectUid);
 
     const thumbnailPath = sanitizeThumbnailPath(
       sessionId,
@@ -941,8 +982,21 @@ export const requestThumbnailUploadUrl = onCall(
       },
     });
 
-    await videoRef.set(
-      {
+    await db.runTransaction(async (transaction) => {
+      const current = await transaction.get(videoRef);
+      if (!current.exists) {
+        throw new HttpsError("not-found", "Session upload introuvable.");
+      }
+      if (current.get("uid") !== uid) {
+        throw new HttpsError("permission-denied", "Session appartenant a un autre utilisateur.");
+      }
+      if (videoSubjectUid(current.data()) !== subjectUid) {
+        throw new HttpsError("failed-precondition", "Le joueur de la session a change.");
+      }
+      await assertTransactionalUploadEligibility(
+        transaction, subjectUid, subjectUid === uid ? null : uid,
+      );
+      transaction.update(videoRef, {
         thumbnailPath,
         thumbnailGuard: {
           hash,
@@ -951,9 +1005,8 @@ export const requestThumbnailUploadUrl = onCall(
           contentType,
         },
         updatedAt: fieldValue.serverTimestamp(),
-      },
-      {merge: true},
-    );
+      });
+    });
 
     return {
       uploadUrl,
@@ -972,11 +1025,6 @@ export const finalizeUpload = onCall(
   async (request): Promise<Record<string, unknown>> => {
     const {uid, token} = await resolveCallableAuth(request);
     logAppCheckState("finalizeUpload", request, uid);
-    await assertUploadCallerEligible(
-      uid,
-      token ?? undefined,
-      uid,
-    );
 
     const data = (request.data as Record<string, unknown>) ?? {};
     const sessionId = typeof data.sessionId === "string" ? data.sessionId.trim() : "";
@@ -990,6 +1038,8 @@ export const finalizeUpload = onCall(
     if (doc?.uid !== uid) {
       throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
     }
+    const {subjectUid} = await resolveUploadSubject(uid, doc);
+    await assertUploadCallerEligible(uid, token ?? undefined, subjectUid);
 
     // Idempotent, not an error.
     //
@@ -1142,6 +1192,18 @@ export const finalizeUpload = onCall(
     await db.runTransaction(async (transaction) => {
       const currentSnap = await transaction.get(videoRef);
       const currentDoc = currentSnap.data() as VideoDoc | undefined;
+      if (!currentSnap.exists) {
+        throw new HttpsError("not-found", "Session upload introuvable.");
+      }
+      if (currentDoc?.uid !== uid) {
+        throw new HttpsError("permission-denied", "Session appartenant a un autre utilisateur.");
+      }
+      if (videoSubjectUid(currentDoc) !== subjectUid) {
+        throw new HttpsError("failed-precondition", "Le joueur de la session a change.");
+      }
+      await assertTransactionalUploadEligibility(
+        transaction, subjectUid, subjectUid === uid ? null : uid,
+      );
 
       // Re-checked here for the same reason: a retry whose first attempt
       // committed while this one was validating must still write nothing.

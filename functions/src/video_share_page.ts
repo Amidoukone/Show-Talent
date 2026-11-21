@@ -8,6 +8,7 @@ import * as logger from "firebase-functions/logger";
 
 import {db} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
+import {videoSubjectUid} from "./profile_access_sync";
 
 const DEFAULT_SHARE_BASE_URL = "https://adfoot.org";
 const DEFAULT_ANDROID_PACKAGE_NAME = "org.adfoot.app";
@@ -160,8 +161,12 @@ function extractVideoId(path: string): string | null {
   const segments = cleanPath.split("/").filter(Boolean);
   if (segments.length < 2 || segments[0] !== "v") return null;
 
-  const videoId = decodeURIComponent(segments[1]).trim();
-  return VIDEO_ID_PATTERN.test(videoId) ? videoId : null;
+  try {
+    const videoId = decodeURIComponent(segments[1]).trim();
+    return VIDEO_ID_PATTERN.test(videoId) ? videoId : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizedBaseUrl(
@@ -266,10 +271,16 @@ async function buildViewModel(
   }
   // This route is anonymous and uses Admin SDK, which bypasses all rules.
   // Check the current owner as well as the materialized feed audience.
-  const ownerUid = getString(data, "uid");
+  const ownerUid = videoSubjectUid(data);
   if (!ownerUid || data.publicFeedVisible !== true) return null;
   const owner = await db.collection("users").doc(ownerUid).get();
-  if (owner.data()?.isMinorProfile !== false) return null;
+  if (owner.data()?.isMinorProfile !== false ||
+    owner.data()?.authDisabled === true ||
+    owner.data()?.estActif === false ||
+    owner.data()?.profilePublic === false ||
+    (data.playerConsentRequired === true && data.playerConsentAt == null)) {
+    return null;
+  }
 
   const videoUrl = resolveVideoUrl(data);
   const playbackUrls = resolvePlaybackUrls(data);
@@ -397,6 +408,8 @@ function renderVideoPage(view: VideoShareViewModel): string {
   <meta property="og:title" content="${title}">
   <meta property="og:description" content="${description}">
   <meta property="og:url" content="${canonicalUrl}">
+  ${new URL(view.canonicalUrl).origin === DEFAULT_SHARE_BASE_URL ?
+    `<meta name="apple-itunes-app" content="app-id=6811051563, app-argument=${canonicalUrl}">` : ""}
   ${thumbnailMeta}
   ${videoMeta}
   <meta name="twitter:card" content="summary_large_image">
@@ -421,8 +434,9 @@ function renderVideoPage(view: VideoShareViewModel): string {
           <small>${role}</small>
         </div>
         <div class="actions">
-          <a class="button" href="${androidIntentUrl}">Ouvrir dans l'application</a>
-          <a class="button button--secondary" href="${androidDownloadUrl}">Télécharger l’application</a>
+          <a class="button" href="${androidIntentUrl}">Ouvrir dans l'application Android</a>
+          <a class="button button--secondary" href="${androidDownloadUrl}">Télécharger l’application Android</a>
+          <a class="button button--secondary" href="https://apps.apple.com/app/adfoot/id6811051563">Adfoot pour iPhone</a>
         </div>
         <p class="hint">Si Adfoot est installée sur ce téléphone, la vidéo s’ouvre directement dans l’application.</p>
       </aside>

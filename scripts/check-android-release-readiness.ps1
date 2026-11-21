@@ -634,10 +634,11 @@ if ($errors.Count -eq 0) {
             $errors.Add(
                 "pubspec version is '$buildName+$buildNumber'. Build number must be >= 1."
             )
-        } elseif ($RequireVersionBump -and $buildNumber -le 1) {
-            $warnings.Add(
-                "pubspec build number is '$buildNumber'. If this is not the first store upload, increase it."
-            )
+        } elseif ($RequireVersionBump) {
+            & node (Join-Path $repoRoot 'scripts/check-store-version.mjs') --platform android
+            if ($LASTEXITCODE -ne 0) {
+                $errors.Add('The candidate version/build must exceed the recorded published store baseline.')
+            }
         } elseif ($buildNumber -le 1) {
             $warnings.Add(
                 "pubspec build number is '$buildNumber'. Consider increasing it before release."

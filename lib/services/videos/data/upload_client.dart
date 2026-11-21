@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:get/get.dart' hide Response;
@@ -31,6 +32,7 @@ class UploadSessionState {
   ///
   /// Null dans le cas majoritaire ou le joueur depose sur lui-meme.
   final String? playerUid;
+  final String? ownerUid;
 
   const UploadSessionState({
     required this.sessionId,
@@ -41,6 +43,7 @@ class UploadSessionState {
     required this.localFilePath,
     this.uploadedBytes = 0,
     this.playerUid,
+    this.ownerUid,
   });
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
@@ -59,6 +62,7 @@ class UploadSessionState {
       localFilePath: localFilePath,
       uploadedBytes: uploadedBytes ?? this.uploadedBytes,
       playerUid: playerUid,
+      ownerUid: ownerUid,
     );
   }
 
@@ -71,6 +75,7 @@ class UploadSessionState {
     'localFilePath': localFilePath,
     'uploadedBytes': uploadedBytes,
     if (playerUid != null) 'playerUid': playerUid,
+    if (ownerUid != null) 'ownerUid': ownerUid,
   };
 
   factory UploadSessionState.fromJson(Map<String, dynamic> json) {
@@ -85,6 +90,7 @@ class UploadSessionState {
       // Absent des sessions ecrites par une version anterieure, et c'est le
       // bon defaut : elles portaient toutes un depot de joueur sur lui-meme.
       playerUid: json['playerUid'] as String?,
+      ownerUid: json['ownerUid'] as String?,
     );
   }
 }
@@ -208,6 +214,7 @@ class UploadClient {
   UploadClient({
     UploadHttpClient? httpClient,
     FirebaseFunctions? functions,
+    String? Function()? currentUserUid,
     this._cachePathProvider,
     this._videoRetryDelay = const Duration(milliseconds: 750),
     this._thumbnailRetryDelay = const Duration(milliseconds: 500),
@@ -215,11 +222,16 @@ class UploadClient {
     int maxCallableRetries = _defaultMaxCallableRetries,
   }) : _httpClient = httpClient ?? DioUploadHttpClient(),
        _functionsOverride = functions,
+       _currentUserUidOverride = currentUserUid,
        _maxChunkRetries = maxChunkRetries < 1 ? 1 : maxChunkRetries,
        _maxCallableRetries = maxCallableRetries < 1 ? 1 : maxCallableRetries;
 
   final UploadHttpClient _httpClient;
   final FirebaseFunctions? _functionsOverride;
+  final String? Function()? _currentUserUidOverride;
+  String? get _currentOwnerUid => _currentUserUidOverride != null
+      ? _currentUserUidOverride()
+      : FirebaseAuth.instance.currentUser?.uid;
   final Future<String> Function()? _cachePathProvider;
   final Duration _videoRetryDelay;
   final Duration _thumbnailRetryDelay;
@@ -386,7 +398,11 @@ class UploadClient {
     String? playerUid,
   }) async {
     final persisted = await loadPersistedSession();
-    if (persisted != null && persisted.localFilePath == localFilePath) {
+    if (persisted != null &&
+        persisted.localFilePath == localFilePath &&
+        persisted.ownerUid != null &&
+        persisted.ownerUid == _currentOwnerUid &&
+        persisted.playerUid == playerUid) {
       // A reservation (no upload URL yet) and an expired session are the same
       // case here: re-negotiate, reusing the id we already claimed.
       return persisted.isExpired || persisted.uploadUrl.isEmpty
@@ -426,6 +442,8 @@ class UploadClient {
         videoPath: '',
         thumbnailPath: '',
         localFilePath: localFilePath,
+        playerUid: playerUid,
+        ownerUid: _currentOwnerUid,
       ),
     );
   }
@@ -438,6 +456,10 @@ class UploadClient {
     String? playerUid,
   }) async {
     final effectiveSessionId = sessionId ?? const Uuid().v4();
+    final ownerUid = _currentOwnerUid;
+    if (ownerUid == null) {
+      throw UploadClientException('callableAuthRequiredMessage'.tr);
+    }
     await _reserveSession(localFilePath, effectiveSessionId, playerUid);
 
     final callable = _functions.httpsCallable(
@@ -456,6 +478,10 @@ class UploadClient {
     );
 
     const callableName = 'createUploadSession';
+    if (_currentOwnerUid != ownerUid) {
+      await clearPersistedSession();
+      throw UploadClientException('callableAuthRequiredMessage'.tr);
+    }
     final session = UploadSessionState(
       sessionId: _requireString(data, 'sessionId', callableName),
       uploadUrl: _requireString(data, 'uploadUrl', callableName),
@@ -465,6 +491,8 @@ class UploadClient {
         _requireEpochMs(data, 'expiresAt', callableName),
       ),
       localFilePath: localFilePath,
+      playerUid: playerUid,
+      ownerUid: ownerUid,
     );
 
     await persistSession(session);

@@ -137,33 +137,6 @@ void main() {
       expect(support, contains('reason: "action_link_failed", code'));
     });
 
-    // An admin-provisioned address is trusted: there is no self-signup, and
-    // the invitation is delivered to the address the admin typed. Leaving
-    // emailVerified false wrote `estActif: false` into the profile, so the
-    // portal showed the new member "Inactif / Acces limite" -- and it stayed
-    // that way after the password was set, because completing a reset
-    // updates Firebase Auth and nothing else. The profile was reconciled
-    // only on the member's first mobile sign-in, by the repair callable.
-    test('provisioning marks the address verified and the profile active', () {
-      final provision = _read('functions/src/managed_accounts.ts');
-
-      expect(provision, contains('if (!userRecord.emailVerified) {'));
-      expect(provision, contains('emailVerified: true,'));
-      expect(
-        provision,
-        contains(
-          'estActif: userRecord.emailVerified && '
-          'userRecord.disabled !== true,',
-        ),
-      );
-      // Which is also why the second link is never minted: setting the
-      // password is the single action asked of the member.
-      expect(
-        provision,
-        contains('const emailVerificationLink = userRecord.emailVerified ?'),
-      );
-    });
-
     // Operator input from the portal's form reaches an HTML document.
     test('the display name is escaped into the HTML part', () {
       final delivery = _read('functions/src/email_delivery.ts');

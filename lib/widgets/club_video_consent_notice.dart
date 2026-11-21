@@ -5,6 +5,9 @@ import 'package:adfoot/services/clubs/club_link_repository.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/widgets/ad_dialogs.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
+import 'package:adfoot/widgets/club_load_failure.dart';
+import 'package:adfoot/screens/club_video_preview_screen.dart';
+import 'package:adfoot/models/video.dart';
 
 /// Demande au joueur s'il accepte la publication d'une vidéo de son club.
 ///
@@ -32,13 +35,13 @@ class ClubVideoConsentNotice extends StatefulWidget {
   final ClubLinkRepository? repository;
 
   @override
-  State<ClubVideoConsentNotice> createState() =>
-      _ClubVideoConsentNoticeState();
+  State<ClubVideoConsentNotice> createState() => _ClubVideoConsentNoticeState();
 }
 
 class _ClubVideoConsentNoticeState extends State<ClubVideoConsentNotice> {
   late final ClubLinkRepository _repository;
-  late final Stream<List<Map<String, dynamic>>> _pending;
+  late Stream<List<Map<String, dynamic>>> _pending;
+  final Set<String> _previewed = <String>{};
   bool _busy = false;
 
   @override
@@ -81,6 +84,13 @@ class _ClubVideoConsentNoticeState extends State<ClubVideoConsentNotice> {
         return;
       }
       AdFeedback.error(l10n.clubVideoActionFailedTitle, response.message);
+    } catch (_) {
+      if (mounted) {
+        AdFeedback.error(
+          l10n.clubVideoActionFailedTitle,
+          l10n.clubActionUnavailable,
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -93,6 +103,15 @@ class _ClubVideoConsentNoticeState extends State<ClubVideoConsentNotice> {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _pending,
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return ClubLoadFailure(
+            onRetry: () => setState(() {
+              _pending = _repository.watchVideosAwaitingConsent(
+                widget.playerUid,
+              );
+            }),
+          );
+        }
         final pending = snapshot.data ?? const <Map<String, dynamic>>[];
         // Rien à demander, rien à afficher : pas de cadre vide qui ferait
         // bouger l'écran.
@@ -100,6 +119,8 @@ class _ClubVideoConsentNoticeState extends State<ClubVideoConsentNotice> {
 
         final video = pending.first;
         final videoId = video['id']?.toString() ?? '';
+        final canPreview =
+            video['optimized'] == true && video['finalizedAt'] != null;
         if (videoId.isEmpty) return const SizedBox.shrink();
 
         return Container(
@@ -142,11 +163,35 @@ class _ClubVideoConsentNoticeState extends State<ClubVideoConsentNotice> {
                   fontSize: 13,
                 ),
               ),
+              if (!canPreview) ...[
+                const SizedBox(height: 8),
+                Text(l10n.clubVideoPreviewUnavailable),
+              ],
               const SizedBox(height: 12),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.play_circle_outline),
+                label: Text(l10n.clubVideoPreviewAction),
+                onPressed: _busy || !canPreview
+                    ? null
+                    : () async {
+                        final watched = await Navigator.of(context).push<bool>(
+                          MaterialPageRoute<bool>(
+                            builder: (_) => ClubVideoPreviewScreen(
+                              video: Video.fromMap(video),
+                            ),
+                          ),
+                        );
+                        if (watched == true && mounted) {
+                          setState(() => _previewed.add(videoId));
+                        }
+                      },
+              ),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   FilledButton(
-                    onPressed: _busy
+                    onPressed:
+                        _busy || !canPreview || !_previewed.contains(videoId)
                         ? null
                         : () => _respond(videoId, true, l10n),
                     child: Text(l10n.clubVideoAcceptAction),

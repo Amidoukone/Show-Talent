@@ -488,9 +488,7 @@ class Video {
           : const <String>[],
       shareCount: _asInt(map['shareCount']) ?? 0,
       reports: map['reports'] is List
-          ? List<String>.from(
-              (map['reports'] as List).map((e) => e.toString()),
-            )
+          ? List<String>.from((map['reports'] as List).map((e) => e.toString()))
           : const <String>[],
       reportCount: _asInt(map['reportCount']) ?? 0,
       status: map['status']?.toString(),
@@ -516,6 +514,7 @@ class Video {
       'caption': caption,
       'profilePhoto': profilePhoto,
       'uid': uid,
+      if (playerUid != null) 'playerUid': playerUid,
       'likes': likes,
       'shareCount': shareCount,
       'reports': reports,

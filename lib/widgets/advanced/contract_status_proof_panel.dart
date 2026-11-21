@@ -55,7 +55,7 @@ class _ContractStatusProofPanelState extends State<ContractStatusProofPanel> {
       allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png'],
     );
     final path = picked?.path;
-    if (path == null || path.isEmpty) return;
+    if (!mounted || path == null || path.isEmpty) return;
 
     setState(() => _sending = true);
     try {

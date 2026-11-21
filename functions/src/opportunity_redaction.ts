@@ -171,13 +171,24 @@ export function redactOpportunity(
     const removed: Record<string, unknown> = {};
     for (const key of Object.keys(record)) {
       if (EMBEDDED_OWNER_KEYS.includes(key)) {
-        kept[key] = record[key];
+        if (["nom", "nomClub", "ligue", "entreprise", "team"]
+          .includes(key)) {
+          const result = scanFreeText(record[key]);
+          kept[key] = result.redacted ? result.cleaned : record[key];
+          if (result.redacted) {
+            flaggedFields.push(ownerField + "." + key);
+            originals[ownerField + "." + key] = record[key];
+          }
+        } else {
+          kept[key] = record[key];
+        }
       } else {
         removed[key] = record[key];
       }
     }
     const removedKeys = Object.keys(removed).sort();
-    if (removedKeys.length > 0) {
+    if (removedKeys.length > 0 ||
+      flaggedFields.some((field) => field.startsWith(ownerField + "."))) {
       patch[ownerField] = kept;
       for (const key of removedKeys) {
         flaggedFields.push(ownerField + "." + key);

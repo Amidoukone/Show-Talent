@@ -6,7 +6,43 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const {
   videoSubjectUid,
+  publicVideoAudience,
 } = require('../../functions/lib/profile_access_sync.js');
+const {publicProfileChanged} = require('../../functions/lib/public_profile_projection.js');
+const {readOptimizationContext, optimizationCanProceed} = require('../../functions/lib/video_optimization_state.js');
+
+test('optimization binds the author, subject and original submission timestamp', () => {
+  const data = {uid:'club',playerUid:'player',createdAt:new Date('2026-11-01'),optimized:false,status:'processing'};
+  const expected = readOptimizationContext(data);
+  assert.equal(optimizationCanProceed({...data},expected),true);
+  for (const change of [{uid:'other'},{playerUid:'other'},{createdAt:new Date('2026-11-02')}]) {
+    assert.equal(optimizationCanProceed({...data,...change},expected),false);
+  }
+  assert.equal(readOptimizationContext(undefined),null);
+  assert.equal(optimizationCanProceed(undefined,expected),false);
+});
+
+test('optimization cannot downgrade a finished submission', () => {
+  const data = {uid:'player',status:'processing',optimized:false};
+  const expected = readOptimizationContext(data);
+  assert.equal(optimizationCanProceed({...data,status:'ready'},expected),false);
+  assert.equal(optimizationCanProceed({...data,status:'under_review',optimized:true},expected),false);
+  assert.equal(optimizationCanProceed({...data,status:'hidden'},expected),true);
+});
+
+test('the public audience respects account state, privacy and video consent', () => {
+  const adult = {isMinorProfile:false};
+  assert.equal(publicVideoAudience(adult,{}),true);
+  for (const change of [{authDisabled:true},{estActif:false},{profilePublic:false},{isMinorProfile:true}]) {
+    assert.equal(publicVideoAudience({...adult,...change},{}),false);
+  }
+  assert.equal(publicVideoAudience(adult,{playerConsentRequired:true,playerConsentAt:null}),false);
+  // Even without a submitted public profile, related videos need a sync.
+  const unsubmitted = {...adult, profileSubmissionRequired: true};
+  for (const change of [{authDisabled:true},{estActif:false},{profilePublic:false}]) {
+    assert.equal(publicProfileChanged('player',unsubmitted,{...unsubmitted,...change}),true);
+  }
+});
 
 /// Le sujet d'une video decide de son audience, pas l'auteur du depot.
 ///

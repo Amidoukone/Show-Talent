@@ -17,6 +17,7 @@
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
+import {createHash} from "node:crypto";
 
 import {db, fieldValue, storage} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
@@ -28,6 +29,7 @@ import {
 } from "./admin_account_support";
 import {resolveCallableAuth} from "./callable_auth";
 import {
+  CONTRACT_PROOF_FILE_NAME_PATTERN,
   CONTRACT_PROOF_FIELD,
   CONTRACT_PROOF_PURGE_COLLECTION,
   PROOF_STATUS,
@@ -70,26 +72,36 @@ function toDate(value: unknown): Date | null {
 }
 
 /**
- * Inscrit un fichier dans la file de destruction.
- *
- * Une ligne par fichier, et jamais une suppression immediate. Une piece
- * remplacee ou ecartee doit survivre au delai de reclamation : un joueur dont
- * la piece a ete refusee demande pourquoi, et la reponse se lit sur la piece.
- *
- * @param {string} uid Titulaire de la piece.
- * @param {string|null} fileUrl Reference du fichier a detruire.
- * @param {string} status Sort fait a la piece, qui decide du terme.
- * @param {string} reason Pourquoi elle quitte le document.
- * @param {Date} now Instant de reference.
- * @return {Promise<void>} Rien, la ligne est ecrite ou il n'y avait rien.
+ * One retention task per immutable file.
+ * @param {string} uid Account owner.
+ * @param {string} fileUrl Immutable file reference.
+ * @return {FirebaseFirestore.DocumentReference} Retention task.
  */
-async function enqueueProofPurge(
+function proofPurgeRef(uid: string, fileUrl: string) {
+  const key = createHash("sha256").update(uid + "\0" + fileUrl)
+    .digest("hex");
+  return db.collection(CONTRACT_PROOF_PURGE_COLLECTION).doc(key);
+}
+
+/**
+ * Schedule retention atomically with the submission or verdict.
+ * @param {FirebaseFirestore.Transaction} tx Current transaction.
+ * @param {string} uid Owner uid.
+ * @param {string|null} fileUrl Immutable object reference.
+ * @param {string} status Review status.
+ * @param {string} reason Scheduling reason.
+ * @param {Date} now Reference time.
+ * @param {Date|null} retainedUntil Existing retention minimum.
+ */
+function enqueueProofPurge(
+  tx: FirebaseFirestore.Transaction,
   uid: string,
   fileUrl: string | null,
   status: string,
   reason: string,
   now: Date,
-): Promise<void> {
+  retainedUntil: Date | null = null,
+): void {
   if (!fileUrl) return;
   const objectPath = contractProofObjectPath(
     fileUrl,
@@ -98,13 +110,50 @@ async function enqueueProofPurge(
   );
   if (!objectPath) return;
 
-  await db.collection(CONTRACT_PROOF_PURGE_COLLECTION).add({
+  tx.set(proofPurgeRef(uid, fileUrl), {
     uid,
     fileUrl,
     objectPath,
     reason,
-    purgeAfter: proofPurgeDate(status, now),
+    purgeAfter: new Date(Math.max(
+      proofPurgeDate(status, now).getTime(), retainedUntil?.getTime() ?? 0,
+    )),
     createdAt: fieldValue.serverTimestamp(),
+    purging: false,
+  });
+}
+
+/** Track an upload independently of mobile submission.
+ * @param {string} bucket Storage bucket.
+ * @param {string} path Finalized object path.
+ * @param {Date} created Creation time of this generation.
+ * @param {boolean} apply Queue unsubmitted objects when true.
+ */
+export async function trackContractProofDraft(
+  bucket: string, path: string, created: Date, apply = true,
+) {
+  const [root, uid, segment, name, ...rest] = path.split("/");
+  if (root !== "identityDocuments" || !uid || segment !== "contractProofs" ||
+      !CONTRACT_PROOF_FILE_NAME_PATTERN.test(name) || rest.length ||
+      bucket !== storage.bucket().name) return "ignored";
+  const fileUrl = `gs://${bucket}/${path}`;
+  const ref = proofPurgeRef(uid, fileUrl);
+  return db.runTransaction(async (tx) => {
+    const user = await tx.get(db.collection("users").doc(uid));
+    const task = await tx.get(ref);
+    if (task.exists) return "tracked";
+    if (readContractStatusProof(user.data()).fileUrl === fileUrl) {
+      return "submitted";
+    }
+    const legacy = await tx.get(db.collection(CONTRACT_PROOF_PURGE_COLLECTION)
+      .where("objectPath", "==", path).limit(1));
+    if (!legacy.empty) return "tracked";
+    if (apply) {
+      tx.create(ref, {uid, fileUrl, objectPath: path, reason: "unsubmitted",
+        purging: false,
+        purgeAfter: new Date(created.getTime() + 7 * 86400000)});
+    }
+    return "unsubmitted";
   });
 }
 
@@ -162,30 +211,59 @@ export const submitContractStatusProof = onCall(
     }
 
     const now = new Date();
-    const previous = readContractStatusProof(userData);
-    if (previous.fileUrl && previous.fileUrl !== fileUrl) {
-      await enqueueProofPurge(
-        uid,
-        previous.fileUrl,
-        previous.status ?? PROOF_STATUS.pending,
-        "replaced",
-        now,
-      );
-    }
+    const submittedStatus = await db.runTransaction(async (tx) => {
+      const fresh = await tx.get(userRef);
+      const purge = await tx.get(proofPurgeRef(uid, fileUrl));
+      if (!fresh.exists || fresh.get("authDisabled") === true ||
+      fresh.get("role") !== PLAYER_ROLE || purge.get("purging") === true) {
+        throw new HttpsError("failed-precondition", "Depot indisponible.");
+      }
+      if (!(await storage.bucket().file(objectPath).exists())[0]) {
+        throw new HttpsError("failed-precondition",
+          "Pièce expirée. Déposez-la à nouveau.");
+      }
+      const previous = readContractStatusProof(fresh.data());
+      if (previous.fileUrl === fileUrl) {
+        return previous.status ?? PROOF_STATUS.pending;
+      }
+      const previousPurge = previous.fileUrl ? await tx.get(
+        proofPurgeRef(uid, previous.fileUrl),
+      ) : null;
+      if (purge.exists && purge.get("reason") !== "unsubmitted") {
+        throw new HttpsError("failed-precondition",
+          "Deposez un nouveau fichier pour remplacer cette piece.");
+      }
+      // A purge that already claimed the expired object must finish; a new
+      // submission cannot cancel its claim or renew the old retention task.
+      if (previous.fileUrl && previous.fileUrl !== fileUrl &&
+        previousPurge?.get("purging") !== true) {
+        enqueueProofPurge(
+          tx,
+          uid,
+          previous.fileUrl,
+          previous.status ?? PROOF_STATUS.pending,
+          "replaced",
+          now,
+          toDate(previousPurge?.get("purgeAfter")),
+        );
+      }
 
-    // `update` et non `set({merge: true})` : la map est remplacee en entier.
-    // Fusionnee, elle garderait le verdict precedent a cote du nouvel etat
-    // « en attente », et le portail afficherait un examen qui n'a pas eu lieu.
-    await userRef.update({
-      [CONTRACT_PROOF_FIELD]: {
-        status: PROOF_STATUS.pending,
-        fileUrl,
-        submittedAt: fieldValue.serverTimestamp(),
-      },
+      // `update` et non `set({merge: true})` : la map est remplacee en entier.
+      // Fusionnee, elle garderait le verdict precedent a cote du nouvel etat
+      // « en attente », et le portail afficherait un examen inexistant.
+      tx.delete(proofPurgeRef(uid, fileUrl));
+      tx.update(userRef, {
+        [CONTRACT_PROOF_FIELD]: {
+          status: PROOF_STATUS.pending,
+          fileUrl,
+          submittedAt: fieldValue.serverTimestamp(),
+        },
+      });
+      return PROOF_STATUS.pending;
     });
 
     logger.info("contract status proof submitted", {uid});
-    return {status: PROOF_STATUS.pending};
+    return {status: submittedStatus};
   },
 );
 
@@ -210,65 +288,111 @@ export const reviewContractStatusProof = onCall(
     }
 
     const verdict = validateContractProofVerdict(request.data);
-    const userRef = db.collection("users").doc(uid);
-    const snapshot = await userRef.get();
-    if (!snapshot.exists) {
-      throw new HttpsError("not-found", "Compte introuvable.");
+    // Clients of the pending queue predate these preconditions.
+    const expectedStatus = request.data.expectedStatus ?? PROOF_STATUS.pending;
+    const expectedRevision = request.data.expectedReviewRevision ?? 0;
+    if (!Object.values(PROOF_STATUS).includes(expectedStatus) ||
+        !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new HttpsError("invalid-argument", "État de réexamen invalide.");
     }
-
-    const userData = snapshot.data() ?? {};
-    const current = readContractStatusProof(userData);
-    if (!current.submitted || !current.fileUrl) {
-      throw new HttpsError(
-        "failed-precondition",
-        "Ce joueur n'a depose aucune piece de statut contractuel.",
-      );
+    const expectedFileUrl = getString(request.data, "expectedFileUrl");
+    if (!expectedFileUrl) {
+      throw new HttpsError("failed-precondition",
+        "Rechargez la piece avant de rendre le verdict.");
     }
-
-    const now = new Date();
-    const record: Record<string, unknown> = {
-      status: verdict.status,
-      fileUrl: current.fileUrl,
-      reviewedAt: fieldValue.serverTimestamp(),
-      reviewedBy: operatorUid,
-    };
-    if (verdict.note) record["reviewNote"] = verdict.note;
-
-    if (verdict.status === PROOF_STATUS.approved) {
-      record["approvedContractStatus"] = verdict.contractStatus;
-      const expectsEnd: readonly string[] =
-        CONTRACT_STATUS_CODES_EXPECTING_END_DATE;
-      if (expectsEnd.includes(String(verdict.contractStatus))) {
-        const supplied = toDate(
-          (request.data as Record<string, unknown>)["contractEndDate"],
-        );
-        const stored = toDate(userData["contractEndDate"]);
-        const endDate = supplied ?? stored;
-        if (endDate == null) {
-          throw new HttpsError(
-            "invalid-argument",
-            "Ce statut attend une date de fin de contrat.",
-          );
-        }
-        record["approvedContractEndDate"] = endDate;
-      }
-    }
-
-    await userRef.update({[CONTRACT_PROOF_FIELD]: record});
-    await enqueueProofPurge(
-      uid,
-      current.fileUrl,
-      verdict.status,
-      "reviewed",
-      now,
+    const path = contractProofObjectPath(
+      expectedFileUrl, uid, storage.bucket().name,
     );
+    if (!path || !(await storage.bucket().file(path).exists())[0]) {
+      throw new HttpsError("failed-precondition", "Piece introuvable.");
+    }
+    const userRef = db.collection("users").doc(uid);
+    await db.runTransaction(async (tx) => {
+      const snapshot = await tx.get(userRef);
+      const purge = await tx.get(proofPurgeRef(uid, expectedFileUrl));
+      if (!snapshot.exists) {
+        throw new HttpsError("not-found", "Compte introuvable.");
+      }
+
+      const userData = snapshot.data() ?? {};
+      if (userData.role !== PLAYER_ROLE || userData.authDisabled === true) {
+        throw new HttpsError("failed-precondition", "Compte joueur inactif.");
+      }
+      const current = readContractStatusProof(userData);
+      if (current.fileUrl !== expectedFileUrl ||
+        purge.get("purging") === true) {
+        throw new HttpsError("failed-precondition",
+          "La piece a change. Rechargez et examinez la nouvelle piece.");
+      }
+      if (!current.submitted || !current.fileUrl) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Ce joueur n'a depose aucune piece de statut contractuel.",
+        );
+      }
+
+      const revision = userData[CONTRACT_PROOF_FIELD]?.reviewRevision ?? 0;
+      if (current.status !== expectedStatus || revision !== expectedRevision) {
+        throw new HttpsError("failed-precondition",
+          "La décision a changé. Rechargez le dossier pour la réexaminer.");
+      }
+      const now = new Date();
+      const record: Record<string, unknown> = {
+        reviewRevision: revision + 1,
+        status: verdict.status,
+        fileUrl: current.fileUrl,
+        submittedAt: userData[CONTRACT_PROOF_FIELD]?.submittedAt ??
+        fieldValue.serverTimestamp(),
+        reviewedAt: fieldValue.serverTimestamp(),
+        reviewedBy: operatorUid,
+      };
+      if (verdict.note) record["reviewNote"] = verdict.note;
+
+      if (verdict.status === PROOF_STATUS.approved) {
+        record["approvedContractStatus"] = verdict.contractStatus;
+        const expectsEnd: readonly string[] =
+        CONTRACT_STATUS_CODES_EXPECTING_END_DATE;
+        if (expectsEnd.includes(String(verdict.contractStatus))) {
+          const supplied = toDate(
+            (request.data as Record<string, unknown>)["contractEndDate"],
+          );
+          const stored = toDate(userData["contractEndDate"]);
+          const endDate = supplied ?? stored;
+          if (endDate == null) {
+            throw new HttpsError(
+              "invalid-argument",
+              "Ce statut attend une date de fin de contrat.",
+            );
+          }
+          record["approvedContractEndDate"] = endDate;
+        }
+      }
+
+      tx.update(userRef, {[CONTRACT_PROOF_FIELD]: record});
+      enqueueProofPurge(
+        tx,
+        uid,
+        current.fileUrl,
+        verdict.status,
+        "reviewed",
+        now,
+        toDate(purge.get("purgeAfter")),
+      );
+    });
 
     logger.info("contract status proof reviewed", {
       uid,
       operatorUid,
       status: verdict.status,
     });
-    return {status: verdict.status};
+    return {
+      success: true,
+      code: `contract_status_proof_${verdict.status}`,
+      message: verdict.status === PROOF_STATUS.approved ?
+        "Justificatif approuvé." : "Justificatif refusé.",
+      data: {uid, status: verdict.status},
+      status: verdict.status,
+    };
   },
 );
 
@@ -306,6 +430,14 @@ export const purgeExpiredContractProofs = onSchedule(
       for (const doc of due.docs) {
         const objectPath = String(doc.get("objectPath") ?? "");
         try {
+          const claimed = await db.runTransaction(async (tx) => {
+            const current = await tx.get(doc.ref);
+            const deadline = toDate(current.get("purgeAfter"));
+            if (!current.exists || !deadline || deadline > now) return false;
+            tx.update(doc.ref, {purging: true});
+            return true;
+          });
+          if (!claimed) continue;
           if (objectPath) {
             await storage.bucket()
               .file(objectPath)
@@ -331,6 +463,10 @@ export const purgeExpiredContractProofs = onSchedule(
       });
     } catch (error) {
       logger.error("contract proof purge scan failed", {error});
+      throw error;
+    }
+    if (errors > 0) {
+      throw new Error("Contract proof retention tasks failed: " + errors);
     }
   },
 );

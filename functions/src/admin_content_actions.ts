@@ -12,6 +12,7 @@ import {
   getString,
 } from "./admin_account_support";
 import {normalizeNotificationText} from "./notification_text";
+import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
 import {
   APNS_ALERT_OPTIONS,
   getUserPushToken,
@@ -547,14 +548,18 @@ async function countPublicPlayerVideos(
     return 0;
   }
 
-  const snapshot = await transaction.get(
+  const [authored, featured] = await Promise.all([transaction.get(
     db.collection("videos")
       .where("uid", "==", ownerUid)
       .where("status", "==", "ready"),
-  );
+  ), transaction.get(db.collection("videos")
+    .where("playerUid", "==", ownerUid)
+    .where("status", "==", "ready"))]);
+  const docs = [...new Map([...authored.docs, ...featured.docs]
+    .map((doc) => [doc.id, doc])).values()];
 
   let count = 0;
-  for (const doc of snapshot.docs) {
+  for (const doc of docs) {
     const data = {id: doc.id, ...(doc.data() ?? {})};
     if (isPublicPlayerVideoData(data, excludeVideoId)) {
       count += 1;
@@ -681,7 +686,7 @@ async function notifyVideoOwner(params: {
   }
 }
 
-async function recordVideoModerationDecision(params: {
+type VideoModerationDecisionParams = {
   videoId: string;
   ownerUid: string;
   decision: string;
@@ -689,8 +694,10 @@ async function recordVideoModerationDecision(params: {
   adminUid: string;
   videoData: Record<string, unknown>;
   deletedAssetPaths?: string[];
-}): Promise<void> {
-  await db.collection("videoModerationDecisions").doc(params.videoId).set({
+};
+
+function videoModerationDecisionData(params: VideoModerationDecisionParams) {
+  return {
     videoId: params.videoId,
     ownerUid: params.ownerUid || null,
     decision: params.decision,
@@ -700,7 +707,12 @@ async function recordVideoModerationDecision(params: {
     reviewedAt: fieldValue.serverTimestamp(),
     updatedAt: fieldValue.serverTimestamp(),
     deletedAssetPaths: params.deletedAssetPaths ?? [],
-  }, {merge: true});
+  };
+}
+
+async function recordVideoModerationDecision(params: VideoModerationDecisionParams): Promise<void> {
+  await db.collection("videoModerationDecisions").doc(params.videoId)
+    .set(videoModerationDecisionData(params), {merge: true});
 }
 
 async function rejectVideoWithAdminRights(params: {
@@ -850,19 +862,39 @@ export const adminSetVideoStatus = onCall(
 
       const ownerUid = getString(videoData, "uid");
 
-      const nextStatus = status === "approved" ?
-        "ready" :
-        status === "pending" ?
-          (videoData.optimized === true ? "under_review" : "processing") :
-          status;
       const moderationStatus = status === "pending" ? "pending" : status;
       const isPublic = status === "approved";
 
-      await db.runTransaction(async (transaction) => {
+      const nextStatus = await db.runTransaction(async (transaction) => {
+        const fresh = await transaction.get(videoRef);
+        if (!fresh.exists) {
+          throw new HttpsError("not-found", "Video introuvable.");
+        }
+        const current = fresh.data() ?? {};
+        const subjectUid = videoSubjectUid(current);
+        const subject = subjectUid ? await transaction.get(
+          db.collection("users").doc(subjectUid),
+        ) : null;
         if (status === "approved") {
+          if (current.optimized !== true ||
+            (current.playerConsentRequired === true &&
+              current.playerConsentAt == null)) {
+            throw new HttpsError("failed-precondition",
+              "La video doit etre optimisee et acceptee par le joueur.");
+          }
+          const profile = subject?.data();
+          if (!profile || profile.authDisabled === true ||
+            profile.estActif === false || profile.profilePublic === false ||
+            (profile.isMinorProfile !== false &&
+              (profile.minorProfileApproved !== true ||
+                profile.minorMediaConsentApproved !== true ||
+                profile.minorMediaPurgePending === true))) {
+            throw new HttpsError("failed-precondition",
+              "Le profil ne permet pas la publication de medias.");
+          }
           const publicVideoCount = await countPublicPlayerVideos(
             transaction,
-            ownerUid,
+            subjectUid ?? "",
             videoId,
           );
           if (publicVideoCount >= MAX_PUBLIC_PLAYER_VIDEOS) {
@@ -873,11 +905,18 @@ export const adminSetVideoStatus = onCall(
           }
         }
 
+        const committedStatus = status === "approved" ? "ready" :
+          status === "pending" ?
+            (current.optimized === true ? "under_review" : "processing") :
+            status;
         transaction.set(videoRef, {
-          status: nextStatus,
+          status: committedStatus,
           moderationStatus,
           visibility: isPublic ? "public" : "private",
           isPublic,
+          ...(isPublic ? {
+            publicFeedVisible: publicVideoAudience(subject?.data(), current),
+          } : {}),
           updatedByAdmin: adminUid,
           updatedAt: fieldValue.serverTimestamp(),
           lastModeratedAt: fieldValue.serverTimestamp(),
@@ -903,6 +942,17 @@ export const adminSetVideoStatus = onCall(
             removedAt: fieldValue.serverTimestamp(),
           } : {}),
         }, {merge: true});
+        if (status === "approved") {
+          transaction.set(db.collection("videoModerationDecisions").doc(videoId),
+            videoModerationDecisionData({
+              videoId,
+              ownerUid: getString(current, "uid"),
+              decision: "approved",
+              adminUid,
+              videoData: current,
+            }), {merge: true});
+        }
+        return committedStatus;
       });
 
       // Reported back to the caller, not just logged. "Vidéo approuvée" on
@@ -910,14 +960,6 @@ export const adminSetVideoStatus = onCall(
       // never told -- the only outcome the player actually experiences.
       let notifyOutcome: VideoOwnerNotifyOutcome | null = null;
       if (status === "approved") {
-        await recordVideoModerationDecision({
-          videoId,
-          ownerUid,
-          decision: "approved",
-          adminUid,
-          videoData,
-        });
-
         notifyOutcome = await notifyVideoOwner({
           ownerUid,
           videoId,

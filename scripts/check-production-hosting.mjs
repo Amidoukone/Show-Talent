@@ -25,7 +25,7 @@ for (const origin of publicOrigins) {
     // its icons, and all three were regenerated on 2026-10-14 — the site still
     // carried the old "AD.FOOT" green mark while Android and iOS shipped the
     // black ADFOOT logo.
-    'styles.css', 'manifest.json', 'favicon.ico', 'apple-touch-icon.png',
+    'styles.css', 'download/android/index.html', 'manifest.json', 'favicon.ico', 'apple-touch-icon.png',
     'legal/terms.html', 'legal/terms.en.html',
     'legal/privacy-policy.html', 'legal/privacy-policy.en.html',
     'legal/account-deletion.html', 'legal/account-deletion.en.html',

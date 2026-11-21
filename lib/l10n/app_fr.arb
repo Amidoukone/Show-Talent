@@ -1,4 +1,16 @@
 {
+  "clubActionUnavailable": "Impossible de terminer cette action. Vérifiez votre connexion puis réessayez.",
+  "clubLoadUnavailable": "Impossible de charger les informations du club. Réessayez pour voir les demandes en attente.",
+  "clubLeaveAction": "Quitter ce club",
+  "clubLeaveConfirmTitle": "Mettre fin au rattachement",
+  "clubLeaveConfirmBody": "Votre affiliation actuelle sera retirée. Votre compte et vos informations sportives seront conservés.",
+  "clubLeaveDone": "Votre rattachement au club est terminé.",
+  "clubActiveAffiliation": "Votre rattachement actuel",
+  "clubVideoPreviewAction": "Voir la vidéo avant de décider",
+  "clubVideoPreviewTitle": "Vidéo proposée par votre club",
+  "clubVideoPreviewUnavailable": "Cette vidéo n’est pas encore disponible pour la lecture. Réessayez plus tard avant de donner votre accord.",
+  "clubVideoPreviewDone": "J’ai regardé la vidéo",
+  "clubVideoPreviewPlay": "Lire ou mettre en pause",
   "@@locale": "fr",
 
   "commonBackToLogin": "Retour à la connexion",
@@ -47,11 +59,11 @@
   "resetPasswordGenericFailureMessage": "Impossible d’envoyer le lien de réinitialisation pour le moment.",
 
   "signupTitle": "Obtenir un accès",
-  "signupSubtitle": "Les comptes Adfoot sont créés par notre équipe, et non directement depuis l’application.",
+  "signupSubtitle": "L’accès à Adfoot se fait sur invitation.",
   "signupActiveRuleCardTitle": "Comment ça marche",
-  "signupActiveRuleCardMessage": "La création de compte est gérée exclusivement par l’équipe Adfoot.",
+  "signupActiveRuleCardMessage": "L’équipe Adfoot ouvre les comptes. Un club habilité peut aussi déclarer ses joueurs et les inviter.",
   "signupRolesCardTitle": "Profils concernés",
-  "signupRolesCardMessage": "Tous les comptes sont provisionnés dans le portail admin : {roles}.",
+  "signupRolesCardMessage": "Profils concernés : {roles}.",
   "@signupRolesCardMessage": {
     "description": "roles is a comma-joined list of internal role identifiers (joueur, fan, club...), not translated.",
     "placeholders": {
@@ -61,7 +73,7 @@
     }
   },
   "signupUserJourneyCardTitle": "Étapes à suivre",
-  "signupUserJourneyCardMessage": "1. Contacter l’administration Adfoot.\n2. Recevoir le lien de définition du mot de passe.\n3. Valider l’adresse e-mail.\n4. Se connecter ensuite dans l’application mobile.",
+  "signupUserJourneyCardMessage": "1. Contactez Adfoot ou votre club habilité si vous êtes joueur.\n2. Si l’invitation contient un lien de validation, confirmez d’abord votre adresse e-mail. Définissez ensuite votre mot de passe avec le lien reçu.\n3. Connectez-vous à l’application.",
   "signupAlreadyHaveAccount": "J’ai déjà un compte",
 
   "verifyEmailAppBarTitle": "Vérification e-mail",
@@ -1133,7 +1145,7 @@
   "profileVideoFromClubLabel": "Vidéo publiée par son club",
   "contractProofTitle": "Pièce justificative du statut",
   "contractProofRule": "Votre statut contractuel n’apparaît sur votre fiche publique qu’une fois la pièce vérifiée par Adfoot. Sans pièce vérifiée, la fiche n’affiche aucun statut.",
-  "contractProofPrivacyNote": "La pièce reste privée : vous et l’administration Adfoot êtes les seuls à pouvoir l’ouvrir. Un recruteur ne voit que le résultat de la vérification.",
+  "contractProofPrivacyNote": "La pièce reste privée : vous et l’administration Adfoot êtes les seuls à pouvoir l’ouvrir. Un recruteur ne voit que le résultat de la vérification. Après une interruption, sélectionnez le même fichier sur cet appareil pour reprendre. Une pièce jamais soumise est éligible à la purge après sept jours.",
   "contractProofAcceptedFormats": "Fin de contrat, lettre de libération ou attestation. PDF ou photo, 8 Mo maximum.",
   "contractProofNoneLabel": "Aucune pièce déposée",
   "contractProofPendingLabel": "Pièce reçue, vérification en cours",
@@ -1288,7 +1300,7 @@
   "clubDeclareEmailRequired": "L’adresse e-mail du joueur est requise.",
   "clubDeclareBirthDateLabel": "Date de naissance",
   "clubDeclareBirthDateRequired": "La date de naissance est requise pour déclarer un joueur.",
-  "clubDeclareMinorNotice": "Ce joueur est mineur. Son compte sera créé, mais sa fiche restera invisible jusqu’à ce qu’Adfoot enregistre le consentement de son représentant légal. Votre déclaration ne suffit pas, et l’accord du club ne remplace pas celui de la famille.",
+  "clubDeclareMinorNotice": "Adfoot doit enregistrer l’accord parental avant d’activer le compte et d’envoyer l’invitation.",
   "clubDeclareFootballSectionTitle": "Son profil sportif",
   "clubDeclareFootballSectionSubtitle": "Le poste et la nationalité conditionnent sa présence dans les recherches de recruteurs.",
   "clubDeclareSubmitAction": "Déclarer et inviter",

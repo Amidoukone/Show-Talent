@@ -296,6 +296,12 @@ if (Test-Path -LiteralPath $appleAssociationPath) {
 }
 
 Write-Host "Environment                    : $Environment"
+if ($ReleaseGate -and $Environment -eq 'production') {
+    & node (Join-Path $repoRoot 'scripts/check-store-version.mjs') --platform ios
+    if ($LASTEXITCODE -ne 0) {
+        $errors.Add('The candidate version/build must exceed the recorded published store baseline.')
+    }
+}
 Write-Host "Expected bundle ID             : $expectedBundleId"
 Write-Host "Release gate mode              : $ReleaseGate"
 Write-Host "Require Podfile                : $RequirePodfile"

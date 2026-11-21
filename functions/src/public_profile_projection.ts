@@ -284,6 +284,8 @@ export function shouldGrandfatherSubmission(
   startedAt: Date,
 ): boolean {
   if (source.profileSubmittedAt != null) return false;
+  if (source.profileSubmissionRequired === true ||
+    source.provisionedBy?.kind === "club") return false;
 
   const status = String(source.profileVerificationStatus ?? "")
     .trim()
@@ -450,6 +452,9 @@ export function publicProfileChanged(
   const newProjection = after ?
     buildPublicProfileProjection(uid, after) : null;
   const oldProtectionState = before ? [
+    before.authDisabled === true,
+    before.estActif === false,
+    before.profilePublic === false,
     before.minorProfileApproved === true,
     before.isMinorProfile === true,
     before.minorProtectionRequired === true,
@@ -457,6 +462,9 @@ export function publicProfileChanged(
     before.minorMediaPurgePending === true,
   ] : null;
   const newProtectionState = after ? [
+    after.authDisabled === true,
+    after.estActif === false,
+    after.profilePublic === false,
     after.minorProfileApproved === true,
     after.isMinorProfile === true,
     after.minorProtectionRequired === true,
@@ -494,7 +502,19 @@ export async function syncPublicProfile(
     const user = await tx.get(userRef);
     const contact = await tx.get(userRef.collection("private").doc("contact"));
     const userData = user.data() ?? {};
+    const previousProjection = await tx.get(ref);
     const related = await readProfileAccess(tx, uid);
+    // Preserve an existing public/directory identity in the very write that
+    // activates the new gate, before any scheduled backfill can run.
+    const now = new Date();
+    if (user.exists && previousProjection.exists &&
+      shouldGrandfatherSubmission(userData, now)) {
+      userData.profileSubmittedAt = userData.dateInscription ?? now;
+      tx.update(userRef, {
+        profileSubmittedAt: userData.profileSubmittedAt,
+        profileSubmissionGrandfathered: true,
+      });
+    }
     const birthDate = contact.data()?.birthDate;
     const age = deriveBirthYearAndMinorStatus(birthDate);
     const isMinor = age?.isMinor === true ||

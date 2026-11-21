@@ -22,8 +22,10 @@ import {
   privateGuardianConsentRef,
 } from "./admin_account_support";
 import {EMAIL_SECRETS, sendAccountInviteEmail} from "./email_delivery";
-import {purgeMinorPublicMedia} from "./admin_account_actions";
+import {completePendingMinorMediaPurge, purgeMinorPublicMedia} from "./admin_account_actions";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
+import {accountDeletionRef, deleteAccountAuthOrQueue, reserveClubPlayerUid} from "./account_auth_deletion";
+import {CLUB_LINKS_COLLECTION, LINK_STATUS, readClubEnrollmentRight} from "./club_enrollment";
 import {
   isBelowMinimumPlayerAge,
   isUnderEighteen,
@@ -37,8 +39,8 @@ type ProvisionedManagedAccount = {
   email: string;
   role: string;
   existingUser: boolean;
-  passwordSetupLink: string;
-  emailVerificationLink: string | null;
+  passwordSetupLink?: string;
+  emailVerificationLink?: string | null;
   /**
    * Whether the invitation was e-mailed to the new member.
    *
@@ -68,6 +70,12 @@ export type ProvisionAccountParams = {
   rawBirthDate: unknown;
   rawGuardianConsent: unknown;
   actor: ProvisionActor;
+  clubDeclaration?: {
+    linkId: string;
+    clubUid: string;
+    agreementRef: string | null;
+    declaredFacts: Record<string, unknown>;
+  };
 };
 
 /**
@@ -102,6 +110,12 @@ export async function provisionAccountCore(
 }> {
   const {email, displayName, role, phone, actor} = params;
   const actorUid = actor.uid;
+  if (actor.kind === "club" && params.rawGuardianConsent != null) {
+    throw new HttpsError(
+      "permission-denied",
+      "L'accord parental doit etre examine par l'administration Adfoot.",
+    );
+  }
   const rawBirthDate = params.rawBirthDate;
   let birthDate: Date | null = null;
   let guardianConsent: ReturnType<typeof validateGuardianConsent> | null = null;
@@ -130,6 +144,7 @@ export async function provisionAccountCore(
 
   let userRecord;
   let existingUser = false;
+  let reservedUid: string | undefined;
 
   try {
     userRecord = await auth.getUserByEmail(email);
@@ -140,12 +155,38 @@ export async function provisionAccountCore(
       throw error;
     }
 
-    userRecord = await auth.createUser({
-      email,
-      displayName,
-      password: buildTemporaryPassword(),
-      disabled: false,
-    });
+    if (params.clubDeclaration) reservedUid = await reserveClubPlayerUid(email);
+    try {
+      userRecord = await auth.createUser({
+        ...(reservedUid ? {uid: reservedUid} : {}),
+        email,
+        displayName,
+        password: buildTemporaryPassword(),
+        disabled: isMinor && !guardianConsent,
+        emailVerified: true,
+      });
+    } catch (creationError) {
+      const code = (creationError as {code?: string}).code;
+      if (reservedUid && (code === "auth/uid-already-exists" ||
+          code === "auth/email-already-exists")) {
+        await accountDeletionRef(reservedUid).delete();
+      }
+      if (params.clubDeclaration && code === "auth/email-already-exists") {
+        throw new HttpsError("already-exists", "Un compte existe déjà avec cette adresse.");
+      }
+      throw creationError;
+    }
+  }
+
+  if (existingUser && (actor.kind === "club" || params.clubDeclaration)) {
+    throw new HttpsError(
+      "already-exists",
+      "Un compte existe deja. Proposez un rattachement a son titulaire.",
+    );
+  }
+
+  if (!reservedUid && (await accountDeletionRef(userRecord.uid).get()).exists) {
+    throw new HttpsError("failed-precondition", "La suppression de ce compte est en cours ou finalisee.");
   }
 
   if (existingUser && isPrivilegedClaims(userRecord.customClaims)) {
@@ -156,13 +197,12 @@ export async function provisionAccountCore(
     );
   }
 
-  const existingDoc = await db.collection("users").doc(userRecord.uid).get();
-  const existingData = existingDoc.data() ?? {};
+  const existingDoc = reservedUid ? null :
+    await db.collection("users").doc(userRecord.uid).get();
+  const existingData = existingDoc?.data() ?? {};
   const existingRole = normalizeRole(
     getString(existingData, "role"),
   );
-  const existingContactDoc = await privateContactRef(userRecord.uid).get();
-  const existingContactData = existingContactDoc.data() ?? {};
 
   if (existingRole && existingRole !== role) {
     throw new HttpsError(
@@ -177,7 +217,8 @@ export async function provisionAccountCore(
   ) {
     userRecord = await auth.updateUser(userRecord.uid, {
       displayName,
-      disabled: false,
+      disabled: userRecord.disabled && (isMinor || existingData.isMinorProfile === true ||
+        existingData.minorProtectionRequired === true),
     });
   }
 
@@ -206,21 +247,66 @@ export async function provisionAccountCore(
     });
   }
 
-  const emailVerifiedAt = userRecord.emailVerified ?
-    existingData.emailVerifiedAt ?? fieldValue.serverTimestamp() :
-    null;
-
-  const purgeMinorMedia = isMinor && (
-    existingData.minorMediaPurgePending === true ||
-    existingData.minorMediaConsentApproved !== true ||
-    guardianConsent?.mediaAllowed === false
-  );
-  const guardianApprovalRecorded = isMinor && (
-    guardianConsent !== null || existingData.minorProfileApproved === true
-  );
-  await db.runTransaction(async (provisionBatch) => {
+  const previouslyExisted = existingDoc?.exists === true;
+  const initiallyDisabled = existingData.authDisabled === true;
+  const {purgeMinorMedia, purgeUserData, consentPending} = await db.runTransaction(async (provisionBatch) => {
+    // Every value preserved below comes from this transaction's snapshot,
+    // including privacy, counters and parental consent withdrawn meanwhile.
+    const userRef = db.collection("users").doc(userRecord.uid);
+    const existingDoc = await provisionBatch.get(userRef);
+    const existingData = existingDoc.data() ?? {};
+    const contact = await provisionBatch.get(privateContactRef(userRecord.uid));
+    const existingContactData = contact.data() ?? {};
+    const guardian = await provisionBatch.get(privateGuardianConsentRef(userRecord.uid));
+    const deletion = await provisionBatch.get(accountDeletionRef(userRecord.uid));
+    const declaration = params.clubDeclaration;
+    const club = declaration ? await provisionBatch.get(
+      db.collection("users").doc(declaration.clubUid),
+    ) : null;
+    if (reservedUid ? deletion.get("state") !== "provisioning" : deletion.exists) {
+      throw new HttpsError("failed-precondition", "La suppression de ce compte est en cours ou finalisee.");
+    }
+    if (declaration) {
+      const right = readClubEnrollmentRight(club?.data());
+      if (!club?.exists || club.get("role") !== "club" ||
+        club.get("authDisabled") === true ||
+        (actor.kind === "club" && (!right.active ||
+          right.agreementRef !== declaration.agreementRef))) {
+        throw new HttpsError("failed-precondition", "Le droit du club a change. Rechargez son dossier.");
+      }
+    }
+    if (previouslyExisted && !existingDoc.exists) {
+      throw new HttpsError("not-found", "Le compte a ete supprime.");
+    }
+    const currentRole = normalizeRole(getString(existingData, "role"));
+    if ((currentRole && currentRole !== role) ||
+      ((actor.kind === "club" || declaration) && existingDoc.exists)) {
+      throw new HttpsError("already-exists", "Le compte existe deja. Rechargez son profil.");
+    }
+    if (!initiallyDisabled && existingData.authDisabled === true) {
+      throw new HttpsError("failed-precondition", "Le compte vient d'etre desactive. Rechargez son profil.");
+    }
+    const currentBirthDate = parseManagedBirthDate(existingContactData.birthDate);
+    const effectiveBirthDate = birthDate ?? currentBirthDate;
+    const isMinor = effectiveBirthDate ? isUnderEighteen(effectiveBirthDate) :
+      existingData.isMinorProfile === true || existingData.minorProtectionRequired === true;
+    const purgeMinorMedia = isMinor && (
+      existingData.minorMediaPurgePending === true ||
+      existingData.minorMediaConsentApproved !== true ||
+      guardianConsent?.mediaAllowed === false
+    );
+    const guardianApprovalRecorded = isMinor && (
+      guardianConsent !== null || existingData.minorProfileApproved === true
+    );
+    const identityChanged = existingDoc.exists && (
+      existingData.nom !== displayName ||
+      (Boolean(phone) && phone !== existingContactData.phone) ||
+      (birthDate !== null && currentBirthDate?.getTime() !== birthDate.getTime())
+    );
+    const verified = existingData.profileVerified === true ||
+      existingData.profileVerificationStatus === "verified";
     const related = await readProfileAccess(provisionBatch, userRecord.uid);
-    provisionBatch.set(db.collection("users").doc(userRecord.uid), {
+    const updates = {
       uid: userRecord.uid,
       nom: displayName,
       role,
@@ -228,7 +314,7 @@ export async function provisionAccountCore(
       estActif: userRecord.emailVerified && userRecord.disabled !== true,
       authDisabled: userRecord.disabled === true,
       emailVerified: userRecord.emailVerified,
-      emailVerifiedAt,
+      emailVerifiedAt: existingData.emailVerifiedAt ?? fieldValue.serverTimestamp(),
       dateInscription: existingDoc.exists ?
         (existingData.dateInscription ?? fieldValue.serverTimestamp()) :
         fieldValue.serverTimestamp(),
@@ -257,6 +343,7 @@ export async function provisionAccountCore(
         minorMediaPurgePending: true,
       } : {}),
       createdByAdmin: true,
+      ...(existingDoc.exists ? {} : {profileSubmissionRequired: true}),
       createdByAdminUid: existingData.createdByAdminUid ??
       (existingDoc.exists ? null : actorUid),
       adminCreatedAt: existingData.adminCreatedAt ??
@@ -264,9 +351,37 @@ export async function provisionAccountCore(
       invitedBy: actorUid,
       provisionedBy: existingData.provisionedBy ??
       (existingDoc.exists ? null : {uid: actorUid, kind: actor.kind}),
-      invitedAt: existingData.invitedAt ?? fieldValue.serverTimestamp(),
+      ...(isMinor && !guardianApprovalRecorded ? {} : {
+        invitedAt: existingData.invitedAt ?? fieldValue.serverTimestamp(),
+      }),
+      ...(identityChanged && verified ? {
+        profileVerified: false,
+        profileVerificationStatus: "pending",
+        profileVerificationUpdatedAt: fieldValue.serverTimestamp(),
+        profileVerificationUpdatedBy: actorUid,
+        profileVerificationInvalidatedAt: fieldValue.serverTimestamp(),
+        profileVerificationInvalidatedBy: actorUid,
+        profileVerificationInvalidationReason: "profile_updated_by_admin",
+      } : {}),
       updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
+    };
+    if (reservedUid) provisionBatch.delete(deletion.ref);
+    provisionBatch.set(userRef, updates, {merge: true});
+    if (declaration && club) {
+      provisionBatch.set(db.collection(CLUB_LINKS_COLLECTION).doc(declaration.linkId), {
+        id: declaration.linkId,
+        clubUid: declaration.clubUid,
+        clubName: String(club.get("nomClub") ?? club.get("nom") ?? "").trim(),
+        playerUid: userRecord.uid,
+        status: LINK_STATUS.declared,
+        declaredFacts: declaration.declaredFacts,
+        declaredUnderAgreementRef: declaration.agreementRef,
+        declaredAt: fieldValue.serverTimestamp(),
+        declaredBy: actorUid,
+        declaredByAdmin: actor.kind === "admin",
+        updatedAt: fieldValue.serverTimestamp(),
+      });
+    }
     provisionBatch.set(privateContactRef(userRecord.uid), {
       email,
       phone: phone || existingContactData.phone || null,
@@ -288,7 +403,7 @@ export async function provisionAccountCore(
         withdrawnByAdminUid: fieldValue.delete(),
         withdrawalSource: fieldValue.delete(),
       }, {merge: true});
-    } else if (isMinor && !guardianApprovalRecorded) {
+    } else if (isMinor && !guardianApprovalRecorded && !guardian.exists) {
       provisionBatch.set(privateGuardianConsentRef(userRecord.uid), {
         status: "pending",
         consentScope: {
@@ -311,32 +426,92 @@ export async function provisionAccountCore(
       );
     }
     writeProfileAccess(provisionBatch, userRecord.uid, {
-      ...existingData, isMinorProfile: isMinor,
+      ...existingData, ...updates,
     }, related);
+    return {purgeMinorMedia, purgeUserData: existingData,
+      consentPending: isMinor && !guardianApprovalRecorded};
+  }).catch(async (error) => {
+    if (!existingUser) {
+      try {
+        const current = await db.collection("users").doc(userRecord.uid).get();
+        if (!current.exists) {
+          await deleteAccountAuthOrQueue(userRecord.uid, "failed_provisioning");
+        }
+      } catch (cleanupError) {
+        logger.error("failed provisioning Auth cleanup incomplete", {
+          uid: userRecord.uid, error: cleanupError,
+        });
+      }
+    }
+    throw error;
   });
 
   if (purgeMinorMedia) {
-    await purgeMinorPublicMedia(userRecord.uid, existingData);
-    await db.collection("users").doc(userRecord.uid).update({
-      minorMediaPurgePending: false,
-      minorMediaPurgedAt: fieldValue.serverTimestamp(),
-    });
+    try {
+      await completePendingMinorMediaPurge(userRecord.uid, purgeMinorPublicMedia, purgeUserData);
+    } catch (error) {
+      if (!params.clubDeclaration) throw error;
+      logger.error("declared player media purge pending", {uid: userRecord.uid, error});
+      return {
+        success: true,
+        code: "managed_account_created",
+        message: "Joueur déclaré. Traitement des médias en attente.",
+        data: {
+          uid: userRecord.uid, email, role, existingUser,
+          inviteEmailSent: false, inviteEmailReason: "minor_media_purge_pending",
+        },
+      };
+    }
   }
 
-  const passwordSetupLink = await generateHostedPasswordResetLink(email);
-  const emailVerificationLink = userRecord.emailVerified ?
-    null :
-    await generateHostedEmailVerificationLink(email);
+  if (consentPending || userRecord.disabled) {
+    return {
+      success: true,
+      code: existingUser ? "managed_account_updated" : "managed_account_created",
+      message: "Dossier enregistré. L’administration doit valider l’accès avant l’invitation.",
+      data: {uid: userRecord.uid, email, role, existingUser, inviteEmailSent: false,
+        inviteEmailReason: consentPending ? "guardian_consent_pending" : "account_disabled"},
+    };
+  }
+
+  const latest = await db.collection("users").doc(userRecord.uid).get();
+  if (!latest.exists || latest.get("authDisabled") === true ||
+      ((latest.get("isMinorProfile") || latest.get("minorProtectionRequired")) &&
+       (latest.get("minorProfileApproved") !== true ||
+        (await privateGuardianConsentRef(userRecord.uid).get()).get("status") !== "admin_recorded"))) {
+    throw new HttpsError("failed-precondition", "L’accès doit être validé avant l’invitation.");
+  }
+
+  let passwordSetupLink: string | undefined;
+  let emailVerificationLink: string | null = null;
+  let invite: {sent: boolean; reason?: string} = {
+    sent: false, reason: "activation_link_unavailable",
+  };
+  try {
+    passwordSetupLink = await generateHostedPasswordResetLink(email);
+    emailVerificationLink = userRecord.emailVerified ?
+      null : await generateHostedEmailVerificationLink(email);
+  } catch (error) {
+    if (actor.kind !== "club") throw error;
+    // The account and declaration are already committed. A club cannot
+    // recreate this player on retry; report the invitation failure honestly
+    // so the operator can resend it through the existing admin action.
+    logger.error("club player activation link unavailable", {
+      uid: userRecord.uid, error,
+    });
+  }
 
   // Last, and after the commit above on purpose. The account exists in Auth
   // and Firestore by now, so a relay that refuses the message costs an
   // e-mail, not a half-created member. sendAccountInviteEmail never throws
   // for the same reason.
-  const invite = await sendAccountInviteEmail({
-    to: email,
-    displayName,
-    passwordSetupLink,
-  });
+  if (passwordSetupLink) {
+    invite = await sendAccountInviteEmail({
+      to: email,
+      displayName,
+      passwordSetupLink,
+    });
+  }
 
   return {
     success: true,
@@ -351,8 +526,10 @@ export async function provisionAccountCore(
       email,
       role,
       existingUser,
-      passwordSetupLink,
-      emailVerificationLink,
+      ...(actor.kind === "admin" ? {
+        passwordSetupLink,
+        emailVerificationLink,
+      } : {}),
       inviteEmailSent: invite.sent,
       inviteEmailReason: invite.reason ?? null,
     } satisfies ProvisionedManagedAccount,

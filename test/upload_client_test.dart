@@ -37,12 +37,14 @@ class RefreshingUploadClient extends UploadClient {
     required UploadHttpClient httpClient,
     required this.refreshedSession,
     required Future<String> Function() cachePathProvider,
+    String? Function()? currentUserUid,
   }) : super(
-          httpClient: httpClient,
-          cachePathProvider: cachePathProvider,
-          videoRetryDelay: Duration.zero,
-          maxChunkRetries: 2,
-        );
+         currentUserUid: currentUserUid ?? () => 'test-owner',
+         httpClient: httpClient,
+         cachePathProvider: cachePathProvider,
+         videoRetryDelay: Duration.zero,
+         maxChunkRetries: 2,
+       );
 
   final UploadSessionState refreshedSession;
   int refreshCalls = 0;
@@ -94,6 +96,7 @@ void main() {
 
   UploadSessionState buildSession() {
     return UploadSessionState(
+      ownerUid: 'test-owner',
       sessionId: 'session-1',
       uploadUrl: 'https://upload.example.com/video',
       expiresAt: DateTime.now().add(const Duration(minutes: 10)),
@@ -120,6 +123,7 @@ void main() {
   // stuck at status "processing".
   UploadSessionState buildReservedSession() {
     return UploadSessionState(
+      ownerUid: 'test-owner',
       sessionId: 'reserved-session',
       uploadUrl: '',
       expiresAt: DateTime.fromMillisecondsSinceEpoch(0),
@@ -130,6 +134,28 @@ void main() {
   }
 
   group('an interrupted session is resumed, never duplicated', () {
+    test('signing out never reuses a prior signed upload URL', () async {
+      String? currentUid = 'test-owner';
+      final client = RefreshingUploadClient(
+        currentUserUid: () => currentUid,
+        httpClient: TestUploadHttpClient(
+          (path, {data, options, cancelToken}) async => buildResponse(200),
+        ),
+        refreshedSession: buildSession(),
+        cachePathProvider: () async => '${tempDir.path}/signout.json',
+      );
+      await client.persistSession(buildSession());
+      currentUid = null;
+      await expectLater(
+        client.ensureSession(
+          localFilePath: '${tempDir.path}/video.mp4',
+          fileSizeBytes: 4,
+        ),
+        throwsA(isA<UploadClientException>()),
+      );
+      expect(client.refreshCalls, 0);
+    });
+
     test('a reserved session is renegotiated under the same id', () async {
       final client = RefreshingUploadClient(
         httpClient: TestUploadHttpClient(
@@ -182,6 +208,7 @@ void main() {
 
       await client.persistSession(
         UploadSessionState(
+          ownerUid: 'test-owner',
           sessionId: 'session-1',
           uploadUrl: 'https://upload.example.com/video',
           expiresAt: DateTime.now().subtract(const Duration(minutes: 1)),
@@ -224,15 +251,18 @@ void main() {
       final progressValues = <double>[];
 
       final client = UploadClient(
-        httpClient: TestUploadHttpClient(
-          (path, {data, options, cancelToken}) async {
-            final contentRange = options?.headers?['Content-Range'] as String?;
-            if (contentRange == 'bytes */4') {
-              return buildResponse(400);
-            }
-            return buildResponse(statusCode);
-          },
-        ),
+        httpClient: TestUploadHttpClient((
+          path, {
+          data,
+          options,
+          cancelToken,
+        }) async {
+          final contentRange = options?.headers?['Content-Range'] as String?;
+          if (contentRange == 'bytes */4') {
+            return buildResponse(400);
+          }
+          return buildResponse(statusCode);
+        }),
         cachePathProvider: () async =>
             '${tempDir.path}/session_$statusCode.json',
         videoRetryDelay: Duration.zero,
@@ -260,26 +290,29 @@ void main() {
     var uploadCalls = 0;
 
     final client = UploadClient(
-      httpClient: TestUploadHttpClient(
-        (path, {data, options, cancelToken}) async {
-          final contentRange = options?.headers?['Content-Range'] as String?;
-          if (contentRange == 'bytes */1048592') {
-            return buildResponse(400);
-          }
+      httpClient: TestUploadHttpClient((
+        path, {
+        data,
+        options,
+        cancelToken,
+      }) async {
+        final contentRange = options?.headers?['Content-Range'] as String?;
+        if (contentRange == 'bytes */1048592') {
+          return buildResponse(400);
+        }
 
-          uploadCalls += 1;
-          if (uploadCalls == 1) {
-            return buildResponse(
-              308,
-              headers: const {
-                'range': ['bytes=0-1048575'],
-              },
-            );
-          }
+        uploadCalls += 1;
+        if (uploadCalls == 1) {
+          return buildResponse(
+            308,
+            headers: const {
+              'range': ['bytes=0-1048575'],
+            },
+          );
+        }
 
-          return buildResponse(200);
-        },
-      ),
+        return buildResponse(200);
+      }),
       cachePathProvider: () async => '${tempDir.path}/session_resume.json',
       videoRetryDelay: Duration.zero,
       maxChunkRetries: 2,
@@ -296,26 +329,31 @@ void main() {
     expect(progressValues.last, 1.0);
   });
 
-  test('uploadFile restarts from zero after refreshing an expired URL',
-      () async {
-    final file = await createFile('video_refresh.bin', [1, 2, 3, 4]);
-    final contentRanges = <String>[];
+  test(
+    'uploadFile restarts from zero after refreshing an expired URL',
+    () async {
+      final file = await createFile('video_refresh.bin', [1, 2, 3, 4]);
+      final contentRanges = <String>[];
 
-    final expiredSession = buildSession().copyWith(
-      expiresAt: DateTime.now().subtract(const Duration(minutes: 1)),
-      uploadedBytes: 2,
-    );
-    final refreshedSession = expiredSession.copyWith(
-      uploadUrl: 'https://upload.example.com/video-refreshed',
-      expiresAt: DateTime.now().add(const Duration(minutes: 10)),
-      uploadedBytes: 0,
-    );
+      final expiredSession = buildSession().copyWith(
+        expiresAt: DateTime.now().subtract(const Duration(minutes: 1)),
+        uploadedBytes: 2,
+      );
+      final refreshedSession = expiredSession.copyWith(
+        uploadUrl: 'https://upload.example.com/video-refreshed',
+        expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+        uploadedBytes: 0,
+      );
 
-    final client = RefreshingUploadClient(
-      refreshedSession: refreshedSession,
-      cachePathProvider: () async => '${tempDir.path}/session_refresh.json',
-      httpClient: TestUploadHttpClient(
-        (path, {data, options, cancelToken}) async {
+      final client = RefreshingUploadClient(
+        refreshedSession: refreshedSession,
+        cachePathProvider: () async => '${tempDir.path}/session_refresh.json',
+        httpClient: TestUploadHttpClient((
+          path, {
+          data,
+          options,
+          cancelToken,
+        }) async {
           final contentRange = options?.headers?['Content-Range'] as String?;
           if (contentRange == 'bytes */4') {
             return buildResponse(400);
@@ -324,31 +362,35 @@ void main() {
           contentRanges.add(contentRange ?? '');
           expect(path, refreshedSession.uploadUrl);
           return buildResponse(200);
-        },
-      ),
-    );
+        }),
+      );
 
-    final uploaded = await client.uploadFile(
-      session: expiredSession,
-      file: file,
-      onProgress: (_) {},
-    );
+      final uploaded = await client.uploadFile(
+        session: expiredSession,
+        file: file,
+        onProgress: (_) {},
+      );
 
-    expect(uploaded, isTrue);
-    expect(client.refreshCalls, 1);
-    expect(contentRanges, ['bytes 0-3/4']);
-  });
+      expect(uploaded, isTrue);
+      expect(client.refreshCalls, 1);
+      expect(contentRanges, ['bytes 0-3/4']);
+    },
+  );
 
   test(
-      'uploadFile does not trust a completed local offset without remote state',
-      () async {
-    final file = await createFile('video_unverified.bin', [1, 2, 3, 4]);
-    final contentRanges = <String>[];
-    final progressValues = <double>[];
+    'uploadFile does not trust a completed local offset without remote state',
+    () async {
+      final file = await createFile('video_unverified.bin', [1, 2, 3, 4]);
+      final contentRanges = <String>[];
+      final progressValues = <double>[];
 
-    final client = UploadClient(
-      httpClient: TestUploadHttpClient(
-        (path, {data, options, cancelToken}) async {
+      final client = UploadClient(
+        httpClient: TestUploadHttpClient((
+          path, {
+          data,
+          options,
+          cancelToken,
+        }) async {
           final contentRange = options?.headers?['Content-Range'] as String?;
           if (contentRange == 'bytes */4') {
             return buildResponse(400);
@@ -356,40 +398,44 @@ void main() {
 
           contentRanges.add(contentRange ?? '');
           return buildResponse(200);
-        },
-      ),
-      cachePathProvider: () async => '${tempDir.path}/session_unverified.json',
-      videoRetryDelay: Duration.zero,
-      maxChunkRetries: 2,
-    );
+        }),
+        cachePathProvider: () async =>
+            '${tempDir.path}/session_unverified.json',
+        videoRetryDelay: Duration.zero,
+        maxChunkRetries: 2,
+      );
 
-    final uploaded = await client.uploadFile(
-      session: buildSession().copyWith(uploadedBytes: 4),
-      file: file,
-      onProgress: progressValues.add,
-    );
+      final uploaded = await client.uploadFile(
+        session: buildSession().copyWith(uploadedBytes: 4),
+        file: file,
+        onProgress: progressValues.add,
+      );
 
-    expect(uploaded, isTrue);
-    expect(contentRanges, ['bytes 0-3/4']);
-    expect(progressValues.last, 1.0);
-  });
+      expect(uploaded, isTrue);
+      expect(contentRanges, ['bytes 0-3/4']);
+      expect(progressValues.last, 1.0);
+    },
+  );
 
   test('uploadFile rejects unexpected 400 after bounded retries', () async {
     final file = await createFile('video_error.bin', [1, 2, 3, 4]);
     var uploadAttempts = 0;
 
     final client = UploadClient(
-      httpClient: TestUploadHttpClient(
-        (path, {data, options, cancelToken}) async {
-          final contentRange = options?.headers?['Content-Range'] as String?;
-          if (contentRange == 'bytes */4') {
-            return buildResponse(400);
-          }
-
-          uploadAttempts += 1;
+      httpClient: TestUploadHttpClient((
+        path, {
+        data,
+        options,
+        cancelToken,
+      }) async {
+        final contentRange = options?.headers?['Content-Range'] as String?;
+        if (contentRange == 'bytes */4') {
           return buildResponse(400);
-        },
-      ),
+        }
+
+        uploadAttempts += 1;
+        return buildResponse(400);
+      }),
       cachePathProvider: () async => '${tempDir.path}/session_error.json',
       videoRetryDelay: Duration.zero,
       maxChunkRetries: 2,
@@ -415,51 +461,56 @@ void main() {
     expect(uploadAttempts, 2);
   });
 
-  test('uploadThumbnailFile accepts 204 and rejects 404 after retries',
-      () async {
-    final file = await createFile('thumb.bin', [1, 2, 3, 4]);
-    var failingAttempts = 0;
+  test(
+    'uploadThumbnailFile accepts 204 and rejects 404 after retries',
+    () async {
+      final file = await createFile('thumb.bin', [1, 2, 3, 4]);
+      var failingAttempts = 0;
 
-    final successClient = UploadClient(
-      httpClient: TestUploadHttpClient(
-        (path, {data, options, cancelToken}) async => buildResponse(204),
-      ),
-      thumbnailRetryDelay: Duration.zero,
-      maxChunkRetries: 2,
-    );
+      final successClient = UploadClient(
+        httpClient: TestUploadHttpClient(
+          (path, {data, options, cancelToken}) async => buildResponse(204),
+        ),
+        thumbnailRetryDelay: Duration.zero,
+        maxChunkRetries: 2,
+      );
 
-    final uploaded = await successClient.uploadThumbnailFile(
-      ticket: buildTicket(),
-      file: file,
-      onProgress: (_) {},
-    );
-
-    expect(uploaded, isTrue);
-
-    final failingClient = UploadClient(
-      httpClient: TestUploadHttpClient(
-        (path, {data, options, cancelToken}) async {
-          failingAttempts += 1;
-          return buildResponse(404);
-        },
-      ),
-      thumbnailRetryDelay: Duration.zero,
-      maxChunkRetries: 2,
-    );
-
-    await expectLater(
-      () => failingClient.uploadThumbnailFile(
+      final uploaded = await successClient.uploadThumbnailFile(
         ticket: buildTicket(),
         file: file,
         onProgress: (_) {},
-      ),
-      throwsA(
-        isA<UploadClientException>()
-            .having((e) => e.statusCode, 'statusCode', 404)
-            .having((e) => e.message, 'message', contains('miniature')),
-      ),
-    );
+      );
 
-    expect(failingAttempts, 2);
-  });
+      expect(uploaded, isTrue);
+
+      final failingClient = UploadClient(
+        httpClient: TestUploadHttpClient((
+          path, {
+          data,
+          options,
+          cancelToken,
+        }) async {
+          failingAttempts += 1;
+          return buildResponse(404);
+        }),
+        thumbnailRetryDelay: Duration.zero,
+        maxChunkRetries: 2,
+      );
+
+      await expectLater(
+        () => failingClient.uploadThumbnailFile(
+          ticket: buildTicket(),
+          file: file,
+          onProgress: (_) {},
+        ),
+        throwsA(
+          isA<UploadClientException>()
+              .having((e) => e.statusCode, 'statusCode', 404)
+              .having((e) => e.message, 'message', contains('miniature')),
+        ),
+      );
+
+      expect(failingAttempts, 2);
+    },
+  );
 }

@@ -171,8 +171,9 @@ Notes for the reviewer:
 - Messaging is restricted to accounts that are connected on the platform, so
   the demo account can only write to the contacts it already has.
 - The minimum age is 13. Accounts for players aged 13-17 require a recorded
-  parent or guardian consent, collected by the administrator before the
-  account is created, and such a profile appears in recruiter search only
+  parent or guardian consent, recorded by the administrator before access
+  is enabled or an activation link is issued. A club may prepare a declaration
+  while access is disabled, and such a profile appears in recruiter search only
   after an administrator has approved it.
 - Account deletion is available in the app under Profile -> Settings, and is
   also documented at https://adfoot.org/legal/account-deletion.html

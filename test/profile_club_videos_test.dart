@@ -72,6 +72,7 @@ void main() {
       });
       expect(clubVideo.uid, 'club-1');
       expect(clubVideo.playerUid, 'joueur-1');
+      expect(Video.fromMap(clubVideo.toMap()).playerUid, 'joueur-1');
 
       // Une video publiee par le joueur lui-meme, ou anterieure au depot par
       // les clubs, n en porte pas.

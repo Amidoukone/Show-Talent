@@ -820,24 +820,39 @@ service cloud.firestore {
     }
 
     function canReadExistingVideo() {
-      let ownerUid = videoSubjectUid();
-      let ownerExists = hasUserDoc(ownerUid);
-      let owner = ownerExists ? userDoc(ownerUid).data : {};
-      let ownerCanShareMedia = owner.get("isMinorProfile", null) == false ||
+      return isAdminOperator() ||
+        (signedInAndActive() &&
+          (resource.data.get("uid", "") == request.auth.uid ||
+            resource.data.get("playerUid", "") == request.auth.uid ||
+            resource.data.get("uploadedByClubUid", "") == request.auth.uid)) ||
+        (resource.data.status == "ready" &&
+          (canReadAuthoredPlayerVideo() ||
+            canReadVideoSubject(resource.data.get("playerUid", ""))));
+    }
+
+    function canReadVideoSubject(uid) {
+      let owner = uid != "" && hasUserDoc(uid) ? userDoc(uid).data : {};
+      return owner.get("authDisabled", false) != true &&
+        owner.get("estActif", true) != false &&
+        owner.get("profilePublic", true) != false &&
+        (owner.get("isMinorProfile", null) == false ||
         (owner.get("isMinorProfile", null) == true &&
           owner.get("profilePublic", false) == true &&
           owner.get("minorProfileApproved", false) == true &&
           owner.get("minorMediaPurgePending", false) != true &&
           owner.get("minorMediaConsentApproved", false) == true &&
-          isVerifiedRecruiter());
-      // Le club deposant relit ce qu'il a soumis, meme avant publication :
-      // sans cela il ne pourrait pas verifier que sa propre video est bien
-      // partie, ni suivre son passage en moderation.
-      return isAdminOperator() ||
-        (signedInAndActive() && ownerUid == request.auth.uid) ||
-        (signedInAndActive() &&
-          resource.data.get("uploadedByClubUid", "") == request.auth.uid) ||
-        (resource.data.status == "ready" && ownerCanShareMedia);
+          isVerifiedRecruiter()));
+    }
+
+    // Compatibility for queries from installed builds: a player only uploads
+    // on their own profile. A club author never grants this shortcut.
+    function canReadAuthoredPlayerVideo() {
+      let uid = resource.data.get("uid", "");
+      let author = uid != "" && hasUserDoc(uid) ? userDoc(uid).data : {};
+      return resource.data.status == "ready" &&
+        author.get("role", "") == "joueur" &&
+        author.get("authDisabled", false) != true &&
+        canReadVideoSubject(uid);
     }
 
     match /users/{userId} {
@@ -1087,12 +1102,55 @@ service cloud.firestore {
     // l'endroit ou l'eprouver.
     function offerOwnerBlockIsAllowed() {
       return request.resource.data.recruteur.keys()
-        .hasOnly(embeddedOwnerKeys());
+        .hasOnly(embeddedOwnerKeys()) &&
+        embeddedOwnerTextIsAllowed(request.resource.data.recruteur);
     }
 
     function eventOwnerBlockIsAllowed() {
       return request.resource.data.organisateur.keys()
-        .hasOnly(embeddedOwnerKeys());
+        .hasOnly(embeddedOwnerKeys()) &&
+        embeddedOwnerTextIsAllowed(request.resource.data.organisateur);
+    }
+
+    // Refuse common contact details before a client write becomes readable.
+    // The transaction-backed redactor remains responsible for old documents.
+    function freeTextHasNoContact(value, scanDigits) {
+      return value == null || value == '' ||
+        (value is string && nonemptyTextHasNoContact(value, scanDigits));
+    }
+
+    function nonemptyTextHasNoContact(value, scanDigits) {
+      let text = value is string ? value.lower()
+        .replace('[\\x{200B}-\\x{200D}\\x{2060}\\x{FEFF}]', '') : '';
+      let ascii = text;
+      let withoutSeasons = ascii.replace(
+        '\\b(19|20)[0-9]{2}\\s*([-–—/]|\\s+a\\s+)\\s*(19|20)?[0-9]{2}\\b', '');
+      return (value == null || value is string) &&
+        !ascii.matches('(?s).*[a-z0-9.%+_-]+@[a-z0-9-]+[.][a-z]+.*') &&
+        !ascii.matches('(?s).*\\b(wa[.]me|t[.]me|whats?app|telegram|viber|imo)\\b.*') &&
+        !ascii.matches('(?s).*[a-z0-9._-]+\\s*[(\\[]?\\s*(at|arobase|arrobase)\\s*[)\\]]?\\s*[a-z0-9-]+\\s*([.]|point|dot)\\s*[a-z]{2,6}\\b.*') &&
+        (!scanDigits ||
+          !withoutSeasons.matches('(?s).*[0-9０-９]([\\s.()/+-]*[0-9０-９]){6,}.*'));
+    }
+
+    function embeddedOwnerTextIsAllowed(owner) {
+      return freeTextHasNoContact(owner.get('nom', ''), true) &&
+        freeTextHasNoContact(owner.get('nomClub', ''), true) &&
+        freeTextHasNoContact(owner.get('ligue', ''), true) &&
+        freeTextHasNoContact(owner.get('entreprise', ''), true) &&
+        freeTextHasNoContact(owner.get('team', ''), true);
+    }
+
+    function opportunityFieldIsAllowed(field, scanDigits) {
+      return (resource != null &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([field])) ||
+        freeTextHasNoContact(request.resource.data.get(field, ''), scanDigits);
+    }
+
+    function opportunityTextIsAllowed(location) {
+      return opportunityFieldIsAllowed('titre', true) &&
+        opportunityFieldIsAllowed('description', true) &&
+        opportunityFieldIsAllowed(location, true);
     }
 
     // A la mise a jour, le bloc n'est juge que lorsqu'il est ecrit.
@@ -1130,12 +1188,16 @@ service cloud.firestore {
       allow create: if isRecruiterOrClub() &&
         request.resource.data.recruteur.uid == request.auth.uid &&
         request.resource.data.keys().hasOnly(offerKeys()) &&
+        opportunityTextIsAllowed('localisation') &&
+        opportunityFieldIsAllowed('remuneration', false) &&
         offerOwnerBlockIsAllowed();
       allow update: if signedInAndActive() &&
         (
           (
             resource.data.recruteur.uid == request.auth.uid &&
             writtenKeysAreAllowed(offerKeys()) &&
+            opportunityTextIsAllowed('localisation') &&
+            opportunityFieldIsAllowed('remuneration', false) &&
             offerOwnerBlockWriteIsAllowed()
           ) ||
           canMutateOfferCandidates() ||
@@ -1150,12 +1212,14 @@ service cloud.firestore {
       allow create: if isRecruiterOrClub() &&
         request.resource.data.organisateur.uid == request.auth.uid &&
         request.resource.data.keys().hasOnly(eventKeys()) &&
+        opportunityTextIsAllowed('lieu') &&
         eventOwnerBlockIsAllowed();
       allow update: if signedInAndActive() &&
         (
           (
             resource.data.organisateur.uid == request.auth.uid &&
             writtenKeysAreAllowed(eventKeys()) &&
+            opportunityTextIsAllowed('lieu') &&
             eventOwnerBlockWriteIsAllowed()
           ) ||
           canMutateEventParticipants() ||

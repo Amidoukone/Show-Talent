@@ -6,6 +6,57 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('MessagingPolicy', () {
+    test(
+      'le mode mediatise laisse les demandes mineurs a l administration',
+      () {
+        const policy = MessagingPolicy(mediatedOnly: true);
+        expect(
+          policy.canOpenConversationWith('minor', senderUid: 'scout'),
+          isFalse,
+        );
+        expect(
+          policy.canRequestProfileContact(
+            'minor',
+            senderUid: 'scout',
+            targetIsMinor: true,
+            senderIsVerifiedRecruiter: true,
+          ),
+          isTrue,
+        );
+        expect(
+          policy.canRequestProfileContact(
+            'minor',
+            senderUid: 'scout',
+            targetIsMinor: true,
+            senderIsVerifiedRecruiter: false,
+          ),
+          isFalse,
+        );
+        expect(
+          policy.canRequestProfileContact(
+            'adult',
+            senderUid: 'scout',
+            targetIsMinor: false,
+            senderIsVerifiedRecruiter: true,
+          ),
+          isFalse,
+        );
+      },
+    );
+    test('un compte support peut repondre a un utilisateur ordinaire', () {
+      const policy = MessagingPolicy(
+        mediatedOnly: true,
+        supportUids: ['support'],
+      );
+      expect(
+        policy.canOpenConversationWith('player', senderUid: 'support'),
+        isTrue,
+      );
+      expect(
+        policy.canOpenConversationWith('player', senderUid: 'other'),
+        isFalse,
+      );
+    });
     test('le defaut est la messagerie directe', () {
       // Un document absent, vide ou illisible laisse le produit tel qu'il
       // etait. Refermer la messagerie de tout le monde sur un echec de

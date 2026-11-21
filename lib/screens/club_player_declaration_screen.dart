@@ -179,6 +179,13 @@ class _ClubPlayerDeclarationScreenState
           return;
         }
         AdFeedback.error(l10n.clubDeclareFailedTitle, response.message);
+      } catch (_) {
+        if (mounted) {
+          AdFeedback.error(
+            l10n.clubDeclareFailedTitle,
+            l10n.clubActionUnavailable,
+          );
+        }
       } finally {
         if (mounted) setState(() => _busy = false);
       }
@@ -210,6 +217,13 @@ class _ClubPlayerDeclarationScreenState
         return;
       }
       AdFeedback.error(l10n.clubDeclareFailedTitle, response.message);
+    } catch (_) {
+      if (mounted) {
+        AdFeedback.error(
+          l10n.clubDeclareFailedTitle,
+          l10n.clubActionUnavailable,
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

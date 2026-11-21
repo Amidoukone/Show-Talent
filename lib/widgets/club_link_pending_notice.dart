@@ -5,6 +5,7 @@ import 'package:adfoot/models/club_link.dart';
 import 'package:adfoot/screens/club_link_confirmation_screen.dart';
 import 'package:adfoot/services/clubs/club_link_repository.dart';
 import 'package:adfoot/theme/ad_colors.dart';
+import 'package:adfoot/widgets/club_load_failure.dart';
 
 /// Signale au joueur qu'un club l'a déclaré, et ouvre l'écran de relecture.
 ///
@@ -33,7 +34,7 @@ class ClubLinkPendingNotice extends StatefulWidget {
 
 class _ClubLinkPendingNoticeState extends State<ClubLinkPendingNotice> {
   late final ClubLinkRepository _repository;
-  late final Stream<List<ClubLink>> _links;
+  late Stream<List<ClubLink>> _links;
 
   @override
   void initState() {
@@ -45,10 +46,8 @@ class _ClubLinkPendingNoticeState extends State<ClubLinkPendingNotice> {
   Future<void> _open(ClubLink link) async {
     await Navigator.of(context).push(
       MaterialPageRoute<bool>(
-        builder: (_) => ClubLinkConfirmationScreen(
-          link: link,
-          repository: _repository,
-        ),
+        builder: (_) =>
+            ClubLinkConfirmationScreen(link: link, repository: _repository),
       ),
     );
   }
@@ -60,6 +59,13 @@ class _ClubLinkPendingNoticeState extends State<ClubLinkPendingNotice> {
     return StreamBuilder<List<ClubLink>>(
       stream: _links,
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return ClubLoadFailure(
+            onRetry: () => setState(() {
+              _links = _repository.watchPendingLinks(widget.playerUid);
+            }),
+          );
+        }
         final links = snapshot.data ?? const <ClubLink>[];
         final pending = links
             .where((link) => link.status.awaitsPlayer)

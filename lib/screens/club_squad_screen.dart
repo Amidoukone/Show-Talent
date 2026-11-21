@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:adfoot/widgets/club_load_failure.dart';
 
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/club_link.dart';
@@ -34,7 +35,7 @@ class ClubSquadScreen extends StatefulWidget {
 
 class _ClubSquadScreenState extends State<ClubSquadScreen> {
   late final ClubLinkRepository _repository;
-  late final Stream<List<ClubLink>> _squad;
+  late Stream<List<ClubLink>> _squad;
 
   @override
   void initState() {
@@ -43,15 +44,12 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
     _squad = _repository.watchClubSquad(widget.club.uid);
   }
 
-  bool get _canDeclare =>
-      widget.club.clubEnrollment.activeAt(DateTime.now());
+  bool get _canDeclare => widget.club.clubEnrollment.activeAt(DateTime.now());
 
   Future<void> _declare() async {
     final declared = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
-        builder: (_) => ClubPlayerDeclarationScreen(
-          repository: _repository,
-        ),
+        builder: (_) => ClubPlayerDeclarationScreen(repository: _repository),
       ),
     );
     if (declared == true && mounted) setState(() {});
@@ -199,6 +197,13 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
               child: StreamBuilder<List<ClubLink>>(
                 stream: _squad,
                 builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return ClubLoadFailure(
+                      onRetry: () => setState(() {
+                        _squad = _repository.watchClubSquad(widget.club.uid);
+                      }),
+                    );
+                  }
                   if (snapshot.connectionState == ConnectionState.waiting) {
                     return const Center(child: CircularProgressIndicator());
                   }

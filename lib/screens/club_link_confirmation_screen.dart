@@ -77,9 +77,10 @@ class _ClubLinkConfirmationScreenState
     final positionsChanged =
         _positions.length != _declared.positionCodes.length ||
         !_positions.asMap().entries.every(
-          (entry) => _declared.positionCodes.elementAtOrNull(entry.key) == entry.value,
+          (entry) =>
+              _declared.positionCodes.elementAtOrNull(entry.key) == entry.value,
         );
-    if (positionsChanged && _positions.isNotEmpty) {
+    if (positionsChanged) {
       corrections['positionCodes'] = _positions
           .map((position) => position.code)
           .toList(growable: false);
@@ -88,9 +89,10 @@ class _ClubLinkConfirmationScreenState
     final nationalitiesChanged =
         _nationalities.length != _declared.nationalities.length ||
         !_nationalities.asMap().entries.every(
-          (entry) => _declared.nationalities.elementAtOrNull(entry.key) == entry.value,
+          (entry) =>
+              _declared.nationalities.elementAtOrNull(entry.key) == entry.value,
         );
-    if (nationalitiesChanged && _nationalities.isNotEmpty) {
+    if (nationalitiesChanged) {
       corrections['nationalities'] = _nationalities;
     }
 
@@ -128,6 +130,13 @@ class _ClubLinkConfirmationScreenState
         return;
       }
       AdFeedback.error(l10n.clubLinkActionFailedTitle, response.message);
+    } catch (_) {
+      if (mounted) {
+        AdFeedback.error(
+          l10n.clubLinkActionFailedTitle,
+          l10n.clubActionUnavailable,
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -150,6 +159,13 @@ class _ClubLinkConfirmationScreenState
         return;
       }
       AdFeedback.error(l10n.clubLinkActionFailedTitle, response.message);
+    } catch (_) {
+      if (mounted) {
+        AdFeedback.error(
+          l10n.clubLinkActionFailedTitle,
+          l10n.clubActionUnavailable,
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -181,7 +197,10 @@ class _ClubLinkConfirmationScreenState
             width: 120,
             child: Text(
               label,
-              style: const TextStyle(color: AdColors.onSurfaceMuted, fontSize: 13),
+              style: const TextStyle(
+                color: AdColors.onSurfaceMuted,
+                fontSize: 13,
+              ),
             ),
           ),
           Expanded(
@@ -284,9 +303,8 @@ class _ClubLinkConfirmationScreenState
                           label: Text(countryLabel(code)),
                           onDeleted: _busy
                               ? null
-                              : () => setState(
-                                  () => _nationalities.remove(code),
-                                ),
+                              : () =>
+                                    setState(() => _nationalities.remove(code)),
                         ),
                       ),
                       if (_nationalities.length < 3)
@@ -318,7 +336,10 @@ class _ClubLinkConfirmationScreenState
             Text(
               l10n.clubLinkConfirmNotice,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: AdColors.onSurfaceMuted, fontSize: 13),
+              style: const TextStyle(
+                color: AdColors.onSurfaceMuted,
+                fontSize: 13,
+              ),
             ),
             const SizedBox(height: 20),
             TextButton(

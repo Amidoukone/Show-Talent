@@ -32,8 +32,20 @@ class MessagingPolicy {
   bool isSupport(String uid) => supportUids.contains(uid);
 
   /// Si une conversation peut s'ouvrir avec [uid].
-  bool canOpenConversationWith(String uid) =>
-      !mediatedOnly || isSupport(uid);
+  bool canOpenConversationWith(String uid, {String? senderUid}) =>
+      !mediatedOnly ||
+      isSupport(uid) ||
+      (senderUid != null && isSupport(senderUid));
+
+  /// A minor's contact request is held by the administration and opens no chat.
+  bool canRequestProfileContact(
+    String uid, {
+    String? senderUid,
+    required bool targetIsMinor,
+    required bool senderIsVerifiedRecruiter,
+  }) => targetIsMinor
+      ? senderIsVerifiedRecruiter
+      : canOpenConversationWith(uid, senderUid: senderUid);
 
   static const MessagingPolicy direct = MessagingPolicy();
 

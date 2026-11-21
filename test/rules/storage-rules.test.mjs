@@ -425,7 +425,7 @@ await check("un mineur sans accord média depose sa piece de statut", 'allow', (
     PDF,
   ));
 
-await check("le proprietaire retire une piece en attente d'examen", 'allow', () =>
+await check("le proprietaire ne retire pas une piece soumise avant examen", 'deny', () =>
   deleteObject(ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
 
 // Elle justifie un statut affiche publiquement : la conservation existe pour

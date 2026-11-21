@@ -40,6 +40,7 @@ import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:adfoot/screens/club_squad_screen.dart';
 import 'package:adfoot/widgets/club_link_pending_notice.dart';
+import 'package:adfoot/widgets/club_active_link_notice.dart';
 import 'package:adfoot/widgets/profile_submission_notice.dart';
 import 'package:adfoot/widgets/club_video_consent_notice.dart';
 
@@ -453,6 +454,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
 
+                  if (isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ClubActiveLinkNotice(playerUid: user.uid),
+                      ),
+                    ),
+
                   // Une video que son club a deposee sur lui attend sa
                   // reponse. Pose a cote de la demande de rattachement, et
                   // pour la meme raison : les deux sont des gestes qu'on lui
@@ -753,9 +762,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   controller.profileLoadErrorTitle ??
                       l10n.mainProfileUnavailableTitle,
                   textAlign: TextAlign.center,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                  style: Theme.of(context).textTheme.titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -799,10 +807,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
     // La regle Firestore est l'autorite et refuserait de toute facon. Ce
     // controle-ci evite de proposer une action vouee a echouer, ce qui se lit
     // comme un bogue et non comme une regle.
-    if (!MessagingPolicyService().cached.canOpenConversationWith(user.uid)) {
+    if (!MessagingPolicyService().cached.canRequestProfileContact(
+      user.uid,
+      senderUid: currentUser.uid,
+      targetIsMinor: user.isMinorProfile,
+      senderIsVerifiedRecruiter: currentUser.isVerifiedRecruiter,
+    )) {
       return false;
     }
-    if (user.isMinorProfile) return currentUser.isVerifiedRecruiter;
+    if (user.isMinorProfile) return true;
     return currentUser.allowMessages && user.allowMessages;
   }
 
@@ -820,7 +833,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     // desactive ses messages serait faux, et il chercherait a le contacter
     // autrement plutot qu'a passer par Adfoot.
     final policy = MessagingPolicyService().cached;
-    if (!policy.canOpenConversationWith(user.uid)) {
+    if (!policy.canRequestProfileContact(
+      user.uid,
+      senderUid: currentUser.uid,
+      targetIsMinor: user.isMinorProfile,
+      senderIsVerifiedRecruiter: currentUser.isVerifiedRecruiter,
+    )) {
       AdFeedback.info(
         l10n.messagingMediatedTitle,
         l10n.messagingMediatedMessage,
@@ -866,9 +884,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final existingConversationId = user.isMinorProfile
           ? null
           : await _chatController.findExistingConversationId(
-            currentUserId: currentUserId,
-            otherUserId: user.uid,
-          );
+              currentUserId: currentUserId,
+              otherUserId: user.uid,
+            );
 
       if (existingConversationId != null && existingConversationId.isNotEmpty) {
         if (!mounted) {
@@ -1954,7 +1972,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     final viewer = Get.find<UserController>().user;
     final isFollowing = viewer?.followingsList.contains(user.uid) ?? false;
-    final mayManageFollow = isFollowing ||
+    final mayManageFollow =
+        isFollowing ||
         (user.isMinorProfile != true && viewer?.isMinorProfile == false);
 
     return Row(
@@ -1962,66 +1981,66 @@ class _ProfileScreenState extends State<ProfileScreen> {
         if (mayManageFollow)
           Expanded(
             child: AdButton(
-            leading: isFollowing
-                ? Icons.person_remove_alt_1
-                : Icons.person_add_alt,
-            label: isFollowing
-                ? l10n.profileUnfollowButton
-                : l10n.profileFollowButton,
-            kind: isFollowing ? AdButtonKind.outline : AdButtonKind.tonal,
-            loading: _isFollowActionLoading,
-            onPressed: _isFollowActionLoading
-                ? null
-                : () async {
-                    final shouldFollow = !isFollowing;
-                    setState(() => _isFollowActionLoading = true);
+              leading: isFollowing
+                  ? Icons.person_remove_alt_1
+                  : Icons.person_add_alt,
+              label: isFollowing
+                  ? l10n.profileUnfollowButton
+                  : l10n.profileFollowButton,
+              kind: isFollowing ? AdButtonKind.outline : AdButtonKind.tonal,
+              loading: _isFollowActionLoading,
+              onPressed: _isFollowActionLoading
+                  ? null
+                  : () async {
+                      final shouldFollow = !isFollowing;
+                      setState(() => _isFollowActionLoading = true);
 
-                    _profileController.applyLocalFollowerChange(
-                      currentUserId: currentUserId,
-                      shouldFollow: shouldFollow,
-                    );
+                      _profileController.applyLocalFollowerChange(
+                        currentUserId: currentUserId,
+                        shouldFollow: shouldFollow,
+                      );
 
-                    try {
-                      final ok = isFollowing
-                          ? await _followController.unfollowUser(
-                              currentUserId,
-                              user.uid,
-                            )
-                          : await _followController.followUser(
-                              currentUserId,
-                              user.uid,
-                            );
+                      try {
+                        final ok = isFollowing
+                            ? await _followController.unfollowUser(
+                                currentUserId,
+                                user.uid,
+                              )
+                            : await _followController.followUser(
+                                currentUserId,
+                                user.uid,
+                              );
 
-                      if (!ok) {
+                        if (!ok) {
+                          _profileController.applyLocalFollowerChange(
+                            currentUserId: currentUserId,
+                            shouldFollow: isFollowing,
+                          );
+
+                          if (_authController.currentUid == null) {
+                            return;
+                          }
+
+                          AdFeedback.error(
+                            l10n.profileActionErrorTitle,
+                            l10n.profileActionImpossibleMessage,
+                          );
+                        }
+                      } catch (_) {
                         _profileController.applyLocalFollowerChange(
                           currentUserId: currentUserId,
                           shouldFollow: isFollowing,
                         );
-
-                        if (_authController.currentUid == null) {
-                          return;
-                        }
-
                         AdFeedback.error(
                           l10n.profileActionErrorTitle,
-                          l10n.profileActionImpossibleMessage,
+                          l10n.profileActionImpossibleNowMessage,
                         );
+                      } finally {
+                        if (mounted) {
+                          setState(() => _isFollowActionLoading = false);
+                        }
                       }
-                    } catch (_) {
-                      _profileController.applyLocalFollowerChange(
-                        currentUserId: currentUserId,
-                        shouldFollow: isFollowing,
-                      );
-                      AdFeedback.error(
-                        l10n.profileActionErrorTitle,
-                        l10n.profileActionImpossibleNowMessage,
-                      );
-                    } finally {
-                      if (mounted) {
-                        setState(() => _isFollowActionLoading = false);
-                      }
-                    }
-                  },
+                    },
             ),
           ),
         if (mayManageFollow) const SizedBox(width: 12),

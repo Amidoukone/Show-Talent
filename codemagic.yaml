@@ -160,6 +160,7 @@ workflows:
         script: |
           set -eu
           node scripts/check-ios-build-env.mjs production
+          node scripts/check-store-version.mjs --platform ios
           test "$APP_ENV" = "production" || { echo "APP_ENV must be production"; exit 1; }
           test "$BUNDLE_ID" = "org.adfoot.app" || { echo "Unexpected iOS bundle ID"; exit 1; }
           test "$FIREBASE_IOS_BUNDLE_ID" = "$BUNDLE_ID" || { echo "Firebase iOS bundle ID mismatch"; exit 1; }

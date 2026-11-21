@@ -42,32 +42,35 @@ const BACKFILL_PAGE_SIZE = 100;
  * sur `users/` et jamais dans la projection publique.
  *
  * @param {FirebaseFirestore.DocumentReference} ref Document a nettoyer.
- * @param {Record<string, unknown>} data Son contenu.
+ * @param {Record<string, unknown>} _data Snapshot de l'evenement, non utilise.
  * @param {OpportunityKind} kind Offre ou evenement.
  * @param {string} collection Nom de la collection, pour le signalement.
  * @return {Promise<boolean>} Si quelque chose a ete retire.
  */
 async function cleanOpportunityDocument(
   ref: FirebaseFirestore.DocumentReference,
-  data: Record<string, unknown>,
+  _data: Record<string, unknown>,
   kind: OpportunityKind,
   collection: string,
 ): Promise<boolean> {
-  const {patch, flaggedFields, originals} = redactOpportunity(data, kind);
-  if (flaggedFields.length === 0) return false;
+  return db.runTransaction(async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists) return false;
+    const data = current.data() ?? {};
+    const {patch, flaggedFields, originals} = redactOpportunity(data, kind);
+    if (flaggedFields.length === 0) return false;
 
-  const ownerField = kind === "offer" ?
-    OFFER_OWNER_FIELD :
-    EVENT_OWNER_FIELD;
-  const owner = data[ownerField];
-  const ownerUid = owner != null && typeof owner === "object" ?
-    String((owner as Record<string, unknown>)["uid"] ?? "") :
-    "";
+    const ownerField = kind === "offer" ?
+      OFFER_OWNER_FIELD :
+      EVENT_OWNER_FIELD;
+    const owner = data[ownerField];
+    const ownerUid = owner != null && typeof owner === "object" ?
+      String((owner as Record<string, unknown>)["uid"] ?? "") :
+      "";
 
-  await ref.update(patch);
-  await db.collection(CONTACT_LEAK_REPORTS_COLLECTION)
-    .doc(contactLeakReportId(collection, ref.id))
-    .set({
+    tx.update(ref, patch);
+    tx.set(db.collection(CONTACT_LEAK_REPORTS_COLLECTION)
+      .doc(contactLeakReportId(collection, ref.id)), {
       collection,
       docId: ref.id,
       ownerUid,
@@ -76,12 +79,13 @@ async function cleanOpportunityDocument(
       flaggedAt: fieldValue.serverTimestamp(),
     });
 
-  logger.info("opportunity contact details removed", {
-    collection,
-    docId: ref.id,
-    fields: flaggedFields,
+    logger.info("opportunity contact details removed", {
+      collection,
+      docId: ref.id,
+      fields: flaggedFields,
+    });
+    return true;
   });
-  return true;
 }
 
 /** Retire les coordonnees d'une offre des son ecriture. */
@@ -160,6 +164,7 @@ export const backfillOpportunityContactRedaction = onSchedule(
 
     const page = await query.get();
     let cleaned = 0;
+    let errors = 0;
     for (const doc of page.docs) {
       try {
         const changed = await cleanOpportunityDocument(
@@ -170,12 +175,16 @@ export const backfillOpportunityContactRedaction = onSchedule(
         );
         if (changed) cleaned += 1;
       } catch (error) {
+        errors++;
         logger.error("opportunity redaction backfill failed", {
           collection,
           docId: doc.id,
           error,
         });
       }
+    }
+    if (errors > 0) {
+      throw new Error(`Opportunity backfill incomplete: ${errors} failures.`);
     }
 
     const pageExhausted = page.empty || page.size < BACKFILL_PAGE_SIZE;

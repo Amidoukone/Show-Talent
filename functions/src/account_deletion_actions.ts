@@ -4,7 +4,8 @@
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
-import {auth, db, fieldValue} from "./firebase";
+import {db} from "./firebase";
+import {deleteAccountAuthOrQueue} from "./account_auth_deletion";
 import {MOBILE_CALLABLE_OPTIONS, logAppCheckState} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {purgeAccountData} from "./admin_account_actions";
@@ -106,20 +107,8 @@ export const deleteOwnAccount = onCall(
 
     await purgeAccountData(uid);
 
-    try {
-      await auth.deleteUser(uid);
-    } catch (error) {
-      // Verified Auth users are deliberately skipped by cleanupUnverifiedUsers.
-      // Record a durable retry after the data purge so this failure cannot
-      // leave a verified Auth identity behind indefinitely.
-      logger.error("self-service auth deletion failed after data purge", {
-        uid,
-        error,
-      });
-      await db.collection("account_deletion_pending").doc(uid).set({
-        createdAt: fieldValue.serverTimestamp(),
-        lastErrorAt: fieldValue.serverTimestamp(),
-      }, {merge: true});
+    const authDeleted = await deleteAccountAuthOrQueue(uid);
+    if (!authDeleted) {
       return {
         success: true,
         code: "account_data_deleted_auth_pending",

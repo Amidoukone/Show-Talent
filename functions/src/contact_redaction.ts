@@ -276,6 +276,9 @@ export function findContactLeakFields(
   for (const field of CONTACT_SCANNED_FIELDS) {
     if (scanFreeText(source[field]).redacted) found.push(field);
   }
+  for (const field of NESTED_CONTACT_FIELDS) {
+    redactNestedText(source[field], field, found);
+  }
   return found.sort();
 }
 
@@ -306,5 +309,49 @@ export function redactProjectionFreeText(
       delete projection[field];
     }
   }
+  for (const field of NESTED_CONTACT_FIELDS) {
+    if (projection[field] != null) {
+      projection[field] = redactNestedText(
+        projection[field], field, redactedFields,
+      );
+    }
+  }
   return redactedFields.sort();
+}
+
+const NESTED_CONTACT_FIELDS = [
+  "clubAffiliation", "currentSeason", "seasonHistory", "playerProfile",
+  "clubProfile", "agentProfile", "eventOrganizerProfile",
+];
+
+/**
+ * Copy published nested text without modifying the private source.
+ * @param {unknown} value Value to scan.
+ * @param {string} path Published field path.
+ * @param {string[]} found Changed field paths.
+ * @return {unknown} Sanitized copy.
+ */
+function redactNestedText(
+  value: unknown,
+  path: string,
+  found: string[],
+): unknown {
+  if (Array.isArray(value)) {
+    return value.map((entry, index) =>
+      redactNestedText(entry, `${path}.${index}`, found));
+  }
+  if (value && typeof value === "object") {
+    // Firestore timestamps are values, never football free-text records.
+    if (typeof (value as {toDate?: unknown}).toDate === "function" ||
+      value instanceof Date) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [
+      key,
+      /(?:Uid|Id|Url|Path|At|Code|Codes|Status)$/i.test(key) ? entry :
+        redactNestedText(entry, path + "." + key, found),
+    ]));
+  }
+  if (typeof value !== "string") return value;
+  const result = scanFreeText(value);
+  if (result.redacted) found.push(path);
+  return result.redacted ? result.cleaned : value;
 }

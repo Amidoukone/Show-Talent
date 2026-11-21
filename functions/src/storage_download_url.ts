@@ -6,16 +6,20 @@ import {randomUUID} from "crypto";
 import {db, storage} from "./firebase";
 
 type GcsUserMetadata = Record<string, string | undefined>;
-type GcsFileMetadata = {metadata?: GcsUserMetadata};
+type GcsFileMetadata = {
+  metadata?: GcsUserMetadata;
+  generation?: string | number;
+  metageneration?: string | number;
+};
 
 /**
  * Gives an object a Firebase download token, reusing the one it already has.
  *
  * A Firebase Storage download URL is the object path plus a token held in the
  * object's own user metadata. Minting one is idempotent by construction: the
- * token is read back before a new one is written, so calling this twice on the
- * same object yields the same URL and never invalidates a link already handed
- * out.
+ * A conditional metadata write prevents concurrent callers from rotating the
+ * token another caller has just returned. A failed metadata read propagates;
+ * it must never be interpreted as an object having no token.
  *
  * @param {string} bucketName Bucket the object lives in.
  * @param {string} objectPath Full object path inside that bucket.
@@ -25,28 +29,32 @@ export async function ensureDownloadToken(
   bucketName: string,
   objectPath: string,
 ): Promise<string> {
-  const file = storage.bucket(bucketName).file(objectPath);
-
-  const [metaRaw] = await file.getMetadata().catch((): [null] => [null]);
-  const meta: GcsFileMetadata | null =
-    metaRaw && typeof metaRaw === "object" ?
-      (metaRaw as unknown as GcsFileMetadata) :
-      null;
-
-  const md: GcsUserMetadata = meta?.metadata ?? {};
-  let token =
-    typeof md["firebaseStorageDownloadTokens"] === "string" ?
-      md["firebaseStorageDownloadTokens"].trim() :
-      "";
-
-  if (!token) {
-    token = randomUUID();
-    await file.setMetadata({
-      metadata: {...md, firebaseStorageDownloadTokens: token},
-    });
+  const bucket = storage.bucket(bucketName);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const [raw] = await bucket.file(objectPath).getMetadata();
+    const meta = raw as GcsFileMetadata;
+    const md = meta.metadata ?? {};
+    const stored = md["firebaseStorageDownloadTokens"];
+    const token = typeof stored === "string" ?
+      stored.split(",").map((entry) => entry.trim()).find(Boolean) : undefined;
+    if (token) return token;
+    if (meta.generation == null || meta.metageneration == null) {
+      throw new Error("Storage metadata version unavailable.");
+    }
+    const candidate = randomUUID();
+    try {
+      await bucket.file(objectPath, {preconditionOpts: {
+        ifGenerationMatch: meta.generation,
+        ifMetagenerationMatch: meta.metageneration,
+      }}).setMetadata({
+        metadata: {...md, firebaseStorageDownloadTokens: candidate},
+      });
+      return candidate;
+    } catch (error) {
+      if (Number((error as {code?: unknown}).code) !== 412) throw error;
+    }
   }
-
-  return token;
+  throw new Error("Storage metadata remained busy after five attempts.");
 }
 
 /**

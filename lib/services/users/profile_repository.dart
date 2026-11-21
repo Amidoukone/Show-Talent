@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'dart:typed_data';
 
 import 'package:adfoot/models/user.dart';
@@ -13,6 +17,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'package:adfoot/config/app_environment.dart';
 import 'package:adfoot/services/callable_auth_guard.dart';
+
 import '../app_logger.dart';
 import '../app_check_service.dart';
 
@@ -88,8 +93,10 @@ class ProfileVideoPage {
   final int fetchedCount;
 }
 
-typedef AppCheckReadyCallback =
-    Future<bool> Function({required bool forceRefresh, Duration? timeout});
+typedef AppCheckReadyCallback = Future<bool> Function({
+  required bool forceRefresh,
+  Duration? timeout,
+});
 
 class _SanitizedProfilePatch {
   const _SanitizedProfilePatch({
@@ -213,7 +220,9 @@ class ProfileRepository {
 
   FirebaseFunctions get _functions =>
       _functionsOverride ??
-      FirebaseFunctions.instanceFor(region: AppEnvironmentConfig.functionsRegion);
+      FirebaseFunctions.instanceFor(
+        region: AppEnvironmentConfig.functionsRegion,
+      );
 
   CollectionReference<Map<String, dynamic>> get _usersCollection =>
       _firestore.collection('users');
@@ -254,7 +263,9 @@ class ProfileRepository {
   // profile, uploading a photo or attaching a CV, on every device where Play
   // Integrity attestation fails.
   void _warmUpAppCheckForWrite() {
-    unawaited(_appCheckReady(forceRefresh: false, timeout: appCheckWriteTimeout));
+    unawaited(
+      _appCheckReady(forceRefresh: false, timeout: appCheckWriteTimeout),
+    );
   }
 
   Future<void> _ensureAuthenticatedOwner(String uid) async {
@@ -706,7 +717,14 @@ class ProfileRepository {
   }
 
   static const List<int> _pngHeader = [
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    0x89,
+    0x50,
+    0x4E,
+    0x47,
+    0x0D,
+    0x0A,
+    0x1A,
+    0x0A,
   ];
 
   /// Reads only the first few bytes of [file] to tell JPEG from PNG from
@@ -798,7 +816,10 @@ class ProfileRepository {
     return url;
   }
 
-  Future<void> deletePassportPhoto(String uid, {String? passportPhotoUrl}) async {
+  Future<void> deletePassportPhoto(
+    String uid, {
+    String? passportPhotoUrl,
+  }) async {
     await _ensureAuthenticatedOwner(uid);
 
     await _usersCollection
@@ -893,22 +914,43 @@ class ProfileRepository {
       'png' => 'image/png',
       _ => 'image/jpeg',
     };
-    final fileName =
-        'contract_${DateTime.now().millisecondsSinceEpoch}.$extension';
-    final uploadTask = await _storage
-        .ref('identityDocuments/$uid/contractProofs/$fileName')
-        .putFile(
-          file,
-          SettableMetadata(
-            contentType: contentType,
-            cacheControl: 'private, max-age=0, no-transform',
-            customMetadata: <String, String>{
-              'kind': 'contract_status_proof',
-              'ownerUid': uid,
-            },
-          ),
-        )
-        .timeout(storageWriteTimeout);
+    final digest = await sha256.bind(file.openRead()).first;
+    final prefs = SharedPreferencesAsync();
+    final key = 'contractProofDraft:${_storage.bucket}:$uid:$digest';
+    final previous = await prefs.getString(key);
+    final folder = _storage.ref('identityDocuments/$uid/contractProofs');
+    var ref = folder.child(
+      previous ??
+          'contract_${DateTime.now().microsecondsSinceEpoch}.$extension',
+    );
+    var uploaded = false;
+    if (previous != null) {
+      try {
+        await ref.getMetadata();
+        uploaded = true;
+      } on FirebaseException catch (error) {
+        if (error.code != 'object-not-found') rethrow;
+        ref = folder.child(
+          'contract_${DateTime.now().microsecondsSinceEpoch}.$extension',
+        );
+      }
+    }
+    if (!uploaded) {
+      await prefs.setString(key, ref.name);
+      await ref
+          .putFile(
+            file,
+            SettableMetadata(
+              contentType: contentType,
+              cacheControl: 'private, no-store',
+              customMetadata: <String, String>{
+                'kind': 'contract_status_proof',
+                'ownerUid': uid,
+              },
+            ),
+          )
+          .timeout(storageWriteTimeout);
+    }
 
     final callable = _functions.httpsCallable(
       'submitContractStatusProof',
@@ -917,8 +959,9 @@ class ProfileRepository {
     await CallableAuthGuard.callDataWithHttpFallback<Map<String, dynamic>>(
       callable,
       'submitContractStatusProof',
-      {'fileUrl': 'gs://${uploadTask.ref.bucket}/${uploadTask.ref.fullPath}'},
+      {'fileUrl': 'gs://${ref.bucket}/${ref.fullPath}'},
     );
+    await prefs.remove(key);
   }
 
   /// Reconnaît un PDF, un JPEG ou un PNG à ses premiers octets.
@@ -1014,6 +1057,15 @@ class ProfileRepository {
 
     if (!includeAllStates) {
       query = query.where('status', isEqualTo: 'ready');
+      final profile = await _publicProfilesCollection
+          .doc(uid)
+          .get()
+          .timeout(firestoreReadTimeout);
+      if (profile.data()?['isMinorProfile'] != true) {
+        // A club can author videos of several audiences. This constraint
+        // proves the public audience to Rules for both OR branches.
+        query = query.where('publicFeedVisible', isEqualTo: true);
+      }
     }
 
     query = query.orderBy('updatedAt', descending: true);

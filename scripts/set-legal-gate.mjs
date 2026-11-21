@@ -19,7 +19,7 @@
  * So the script refuses to arm unless the documents it is about to point at
  * are actually being served. `check-production-hosting.mjs` already compares
  * the deployed bytes with this repo; this is the narrower, mandatory check
- * that the four URLs going into the document resolve with a 200. Arming a
+ * that each URL serves its release document and both terms match the gate. Arming a
  * gate towards a 404 is the exact defect the config indirection exists to
  * prevent, and the preflight makes it unrepresentable rather than documented.
  *
@@ -35,10 +35,11 @@
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {createRequire} from 'node:module';
+import {assertLegalPublication} from './legal-publication.mjs';
 
 const DEFAULTS = {
-  requiredVersion: '1.2',
-  effectiveOn: '15 octobre 2026',
+  requiredVersion: '1.3',
+  effectiveOn: '20 novembre 2026',
   termsUrl: 'https://adfoot.org/legal/terms.html',
   privacyUrl: 'https://adfoot.org/legal/privacy-policy.html',
   termsUrlEn: 'https://adfoot.org/legal/terms.en.html',
@@ -77,34 +78,6 @@ if (account.type !== 'service_account' || account.project_id !== projectId) {
   throw new Error(`A ${projectId} service account is required, got ${account.project_id}`);
 }
 
-/** The four URLs must resolve before anyone is asked to accept what they hold. */
-async function assertDocumentsAreServed() {
-  const urls = [
-    DEFAULTS.termsUrl,
-    DEFAULTS.privacyUrl,
-    DEFAULTS.termsUrlEn,
-    DEFAULTS.privacyUrlEn,
-  ];
-  const failures = [];
-  for (const url of urls) {
-    try {
-      const response = await fetch(url, {redirect: 'follow'});
-      console.log(`  ${response.status === 200 ? 'ok  ' : 'FAIL'} ${response.status} ${url}`);
-      if (response.status !== 200) failures.push(`${url} -> ${response.status}`);
-    } catch (error) {
-      console.log(`  FAIL     ${url} (${error.message})`);
-      failures.push(`${url} -> ${error.message}`);
-    }
-  }
-  if (failures.length > 0) {
-    throw new Error(
-      `Refusing to arm the gate: ${failures.length} legal document(s) are not served.\n` +
-        failures.map((line) => `  - ${line}`).join('\n') +
-        '\nDeploy hosting first: npm.cmd run hosting:marketing:deploy:production',
-    );
-  }
-}
-
 const require = createRequire(resolve('functions/package.json'));
 const {initializeApp, cert} = require('firebase-admin/app');
 const {getFirestore} = require('firebase-admin/firestore');
@@ -128,7 +101,7 @@ console.log(JSON.stringify(target, null, 2));
 
 if (!disarm) {
   console.log('\npreflight, are the documents served:');
-  await assertDocumentsAreServed();
+  await assertLegalPublication(target);
 }
 
 if (!apply) {
