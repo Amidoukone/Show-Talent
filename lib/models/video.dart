@@ -299,6 +299,7 @@ class Video {
       caption: caption,
       profilePhoto: profilePhoto,
       uid: uid,
+      playerUid: playerUid,
       likes: likes ?? this.likes,
       shareCount: shareCount ?? this.shareCount,
       reports: reports ?? this.reports,

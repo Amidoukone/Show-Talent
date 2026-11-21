@@ -13,6 +13,7 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/screens/chat_screen.dart';
 import 'package:adfoot/screens/offres_form.dart';
 import 'package:adfoot/screens/profile_screen.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/route_intent.dart';
 import 'package:adfoot/utils/account_role_policy.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
@@ -1514,6 +1515,20 @@ class _OffreScreenState extends State<OffreScreen> {
             conversationId: existingConversationId,
             otherUser: otherUser,
           ),
+        );
+        return;
+      }
+
+      final policy = await MessagingPolicyService().fetch();
+      if (!policy.canRequestProfileContact(
+        otherUser.uid,
+        senderUid: current.uid,
+        targetIsMinor: otherUser.isMinorProfile,
+        senderIsVerifiedRecruiter: current.isVerifiedRecruiter,
+      )) {
+        AdFeedback.info(
+          l10n.messagingMediatedTitle,
+          l10n.messagingMediatedMessage,
         );
         return;
       }

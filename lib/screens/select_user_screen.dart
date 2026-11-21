@@ -12,6 +12,7 @@ import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/contact_intake.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/users/user_repository.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_agency_badge.dart';
@@ -144,9 +145,11 @@ class _SelectUserScreenState extends State<SelectUserScreen> {
           return const Center(child: CircularProgressIndicator());
         }
 
+        final messagingPolicy = MessagingPolicyService().cached;
         final users = _directoryUsers.where((user) {
           return user.uid != currentUid &&
-              user.canAppearInMessagingDirectory &&
+              (user.canAppearInMessagingDirectory ||
+                  messagingPolicy.isSupport(user.uid)) &&
               !blockController.isBlocked(user.uid);
         }).toList();
 
@@ -299,6 +302,18 @@ class _SelectUserScreenState extends State<SelectUserScreen> {
                                   conversationId: existingConversationId,
                                   otherUser: user,
                                 ),
+                              );
+                              return;
+                            }
+
+                            final policy = await MessagingPolicyService().fetch();
+                            if (!policy.canOpenConversationWith(
+                              user.uid,
+                              senderUid: resolvedCurrentUser.uid,
+                            )) {
+                              AdFeedback.info(
+                                l10n.messagingMediatedTitle,
+                                l10n.messagingMediatedMessage,
                               );
                               return;
                             }

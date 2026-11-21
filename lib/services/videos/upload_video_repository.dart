@@ -68,30 +68,33 @@ class UploadVideoRepository {
         .map((doc) => UploadVideoProcessingState.fromData(doc.data()));
   }
 
-  /// Combien de vidéos publiées ce compte détient déjà.
+  /// Combien de vidéos publiées ce joueur sujet détient déjà (propres + club).
   ///
-  /// Une agrégation `count()`, pas une lecture de documents : le coût est
-  /// celui d'une poignée de documents lus, quel que soit le nombre réel, et
-  /// aucune donnée vidéo ne traverse le réseau.
-  ///
-  /// `status == 'ready'` est le miroir fidèle de `isPublicPlayerVideo()`
-  /// (functions/src/upload_session.ts) pour un compte joueur : une vidéo
-  /// masquée ou retirée par la modération voit `adminSetVideoStatus` écrire
-  /// `hidden`/`removed` dans `status` lui-même, elle sort donc du compte des
-  /// deux côtés.
-  ///
-  /// Les règles Firestore acceptent cette requête telle quelle : le filtre
-  /// `uid == <appelant>` satisfait la troisième branche de `canReadVideo()`.
-  Future<int> countPublishedVideos(String uid) async {
-    final snapshot = await _firestore
-        .collection('videos')
-        .where('uid', isEqualTo: uid)
-        .where('status', isEqualTo: 'ready')
-        .count()
-        .get()
-        .timeout(processingReadTimeout);
+  /// Miroir de `countPublicPlayerVideos()` côté serveur : compte les vidéos
+  /// publiées où `uid == subjectUid` ou `playerUid == subjectUid` sans compter
+  /// deux fois un même document, ni bloquer un club après 10 vidéos sur
+  /// l'ensemble de son effectif.
+  Future<int> countPublishedVideos(String subjectUid) async {
+    final results = await Future.wait<QuerySnapshot<Map<String, dynamic>>>([
+      _firestore
+          .collection('videos')
+          .where('uid', isEqualTo: subjectUid)
+          .where('status', isEqualTo: 'ready')
+          .get()
+          .timeout(processingReadTimeout),
+      _firestore
+          .collection('videos')
+          .where('playerUid', isEqualTo: subjectUid)
+          .where('status', isEqualTo: 'ready')
+          .get()
+          .timeout(processingReadTimeout),
+    ]);
 
-    return snapshot.count ?? 0;
+    final uniqueIds = <String>{
+      for (final snap in results)
+        for (final doc in snap.docs) doc.id,
+    };
+    return uniqueIds.length;
   }
 
   Future<void> deletePartialUpload(String videoPath, String thumbPath) {

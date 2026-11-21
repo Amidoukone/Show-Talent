@@ -180,10 +180,34 @@ function timestampToMillis(value: unknown): number {
   return typeof candidate.toMillis === "function" ? candidate.toMillis() : 0;
 }
 
+const VALID_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{6,80}$/;
+
+function assertValidSessionId(raw: string): string {
+  if (!VALID_SESSION_ID_REGEX.test(raw)) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Identifiant de session upload invalide.",
+    );
+  }
+  return raw;
+}
+
+function isModeratedClosedVideoDoc(doc: VideoDoc | undefined): boolean {
+  const status = typeof doc?.status === "string" ? doc.status : "";
+  const moderationStatus =
+    typeof doc?.moderationStatus === "string" ? doc.moderationStatus : "";
+  return ["hidden", "removed", "rejected"].includes(status) ||
+    ["hidden", "removed", "rejected"].includes(moderationStatus);
+}
+
 function resolveUploadLifecycleState(
   doc: VideoDoc | undefined,
 ): {status: string; optimized: boolean} {
   const status = typeof doc?.status === "string" ? doc.status : "";
+
+  if (["hidden", "removed", "rejected"].includes(status)) {
+    return {status, optimized: doc?.optimized === true};
+  }
 
   // Both of the optimizer's terminal states, not just "ready".
   //
@@ -264,6 +288,10 @@ function isLiveVideoDoc(doc: VideoDoc | undefined): boolean {
 
 function isPendingReviewVideo(data: VideoDoc): boolean {
   if (["removed", "rejected", "hidden", "error", "failed", "failure"].includes(data.status ?? "")) {
+    return false;
+  }
+
+  if ((data as Record<string, unknown>)["playerConsentDecision"] === "refused") {
     return false;
   }
 
@@ -818,7 +846,9 @@ export const createUploadSession = onCall(
       );
     }
 
-    const sessionId = providedSessionId || randomUUID();
+    const sessionId = providedSessionId ?
+      assertValidSessionId(providedSessionId) :
+      randomUUID();
     const videoRef = db.collection("videos").doc(sessionId);
 
     let storagePath = `videos/${sessionId}.mp4`;
@@ -839,7 +869,12 @@ export const createUploadSession = onCall(
           throw new HttpsError("failed-precondition",
             "Cette session concerne un autre joueur. Creez une nouvelle session.");
         }
-        if (isFinalizedUploadSession(doc)) {
+        if (
+          isFinalizedUploadSession(doc) ||
+          isLiveVideoDoc(doc) ||
+          isModeratedClosedVideoDoc(doc) ||
+          doc?.optimized === true
+        ) {
           throw new HttpsError(
             "failed-precondition",
             "Session upload deja finalisee.",
@@ -946,6 +981,7 @@ export const requestThumbnailUploadUrl = onCall(
     if (!sessionId || !hash || size <= 0) {
       throw new HttpsError("invalid-argument", "Métadonnées miniature invalides.");
     }
+    assertValidSessionId(sessionId);
 
     if (!/^[a-f0-9]{32}$/i.test(hash)) {
       throw new HttpsError("invalid-argument", "Hash miniature invalide.");
@@ -958,6 +994,16 @@ export const requestThumbnailUploadUrl = onCall(
     const doc = snap.data() as VideoDoc | undefined;
     if (doc?.uid !== uid) {
       throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
+    }
+    if (
+      isFinalizedUploadSession(doc) ||
+      isLiveVideoDoc(doc) ||
+      isModeratedClosedVideoDoc(doc)
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Session upload deja finalisee.",
+      );
     }
     const {subjectUid} = await resolveUploadSubject(uid, doc);
     await assertUploadCallerEligible(uid, token ?? undefined, subjectUid);
@@ -987,10 +1033,21 @@ export const requestThumbnailUploadUrl = onCall(
       if (!current.exists) {
         throw new HttpsError("not-found", "Session upload introuvable.");
       }
-      if (current.get("uid") !== uid) {
+      const currentDoc = current.data() as VideoDoc | undefined;
+      if (currentDoc?.uid !== uid) {
         throw new HttpsError("permission-denied", "Session appartenant a un autre utilisateur.");
       }
-      if (videoSubjectUid(current.data()) !== subjectUid) {
+      if (
+        isFinalizedUploadSession(currentDoc) ||
+        isLiveVideoDoc(currentDoc) ||
+        isModeratedClosedVideoDoc(currentDoc)
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Session upload deja finalisee.",
+        );
+      }
+      if (videoSubjectUid(currentDoc) !== subjectUid) {
         throw new HttpsError("failed-precondition", "Le joueur de la session a change.");
       }
       await assertTransactionalUploadEligibility(
@@ -1029,6 +1086,7 @@ export const finalizeUpload = onCall(
     const data = (request.data as Record<string, unknown>) ?? {};
     const sessionId = typeof data.sessionId === "string" ? data.sessionId.trim() : "";
     if (!sessionId) throw new HttpsError("invalid-argument", "sessionId manquant.");
+    assertValidSessionId(sessionId);
 
     const videoRef = db.collection("videos").doc(sessionId);
     const snap = await videoRef.get();
@@ -1212,6 +1270,13 @@ export const finalizeUpload = onCall(
         return;
       }
 
+      if (isModeratedClosedVideoDoc(currentDoc)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Cette video a ete moderee et ne peut plus etre finalisee.",
+        );
+      }
+
       const alreadyLive = isLiveVideoDoc(currentDoc);
       const lifecycle = resolveUploadLifecycleState(currentDoc);
 
@@ -1221,8 +1286,8 @@ export const finalizeUpload = onCall(
           uid,
           status: lifecycle.status,
           // Submission state, but never a downgrade: a legacy document carries
-          // no `finalizedAt`, so an already-approved video can now reach this
-          // write, and sending it back to pending/private would unpublish it.
+          // no `finalizedAt`, so an already-approved video can reach this write,
+          // and sending it back to pending/private would unpublish it.
           ...(alreadyLive ? {} : {
             moderationStatus: "pending",
             visibility: "private",

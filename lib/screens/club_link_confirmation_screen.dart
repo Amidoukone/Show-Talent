@@ -205,7 +205,9 @@ class _ClubLinkConfirmationScreenState
           ),
           Expanded(
             child: Text(
-              value == null || value.isEmpty ? 'Non renseigne' : value,
+              value == null || value.isEmpty
+                  ? AppLocalizations.of(context)!.clubLinkFieldNotDeclared
+                  : value,
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ),

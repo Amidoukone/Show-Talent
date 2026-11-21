@@ -9,6 +9,7 @@ import '../controller/user_controller.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../models/user.dart';
 import '../services/auth/auth_session_service.dart';
+import '../services/messaging_policy_service.dart';
 import '../widgets/ad_app_bar.dart';
 import '../widgets/ad_button.dart';
 import '../widgets/ad_dialogs.dart';
@@ -207,8 +208,12 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                         return const _SkeletonConversationTile();
                       }
 
-                      // ✅ On conserve la logique de filtrage
-                      if (!otherUser.canAppearInMessagingDirectory) {
+                      // ✅ On conserve la logique de filtrage, tout en laissant
+                      // accessibles les comptes support nommés dans config/messaging.
+                      if (!otherUser.canAppearInMessagingDirectory &&
+                          !MessagingPolicyService().cached.isSupport(
+                            otherUser.uid,
+                          )) {
                         return _InfoCard(
                           title: l10n.conversationsInactiveUserTitle,
                           subtitle: l10n.conversationsInactiveUserMessage,

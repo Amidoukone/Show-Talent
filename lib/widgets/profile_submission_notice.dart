@@ -83,7 +83,16 @@ class _ProfileSubmissionNoticeState extends State<ProfileSubmissionNotice> {
         l10n.profileSubmissionDoneTitle,
         l10n.profileSubmissionDoneMessage,
       );
-      await widget.onSubmitted?.call();
+      try {
+        await widget.onSubmitted?.call();
+      } catch (refreshError, refreshStack) {
+        AppLogger.warning(
+          'post-submit profile refresh failed: $refreshError',
+          source: 'ProfileSubmissionNotice._submit',
+          error: refreshError,
+          stackTrace: refreshStack,
+        );
+      }
     } catch (error, stackTrace) {
       AppLogger.warning(
         'submitProfileForReview failed: $error',

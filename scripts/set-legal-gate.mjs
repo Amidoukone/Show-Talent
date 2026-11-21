@@ -39,7 +39,7 @@ import {assertLegalPublication} from './legal-publication.mjs';
 
 const DEFAULTS = {
   requiredVersion: '1.3',
-  effectiveOn: '20 novembre 2026',
+  effectiveOn: '21 novembre 2026',
   termsUrl: 'https://adfoot.org/legal/terms.html',
   privacyUrl: 'https://adfoot.org/legal/privacy-policy.html',
   termsUrlEn: 'https://adfoot.org/legal/terms.en.html',

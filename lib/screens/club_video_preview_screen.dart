@@ -47,13 +47,25 @@ class _ClubVideoPreviewScreenState extends State<ClubVideoPreviewScreen>
     }
   }
 
+  bool _isPlaying = false;
+
   void _onPlayback() {
     final value = _player?.value;
     if (!mounted || value == null) return;
-    if (value.hasError && !_failed) setState(() => _failed = true);
-    if (!_watched && value.position > Duration.zero) {
-      setState(() => _watched = true);
+    var needsRebuild = false;
+    if (value.hasError && !_failed) {
+      _failed = true;
+      needsRebuild = true;
     }
+    if (!_watched && value.position > Duration.zero) {
+      _watched = true;
+      needsRebuild = true;
+    }
+    if (_isPlaying != value.isPlaying) {
+      _isPlaying = value.isPlaying;
+      needsRebuild = true;
+    }
+    if (needsRebuild) setState(() {});
   }
 
   @override
@@ -109,8 +121,8 @@ class _ClubVideoPreviewScreenState extends State<ClubVideoPreviewScreen>
               ),
               if (_ready && !_failed)
                 OutlinedButton.icon(
-                  onPressed: () => _setPlaying(!_player!.value.isPlaying),
-                  icon: const Icon(Icons.play_arrow),
+                  onPressed: () => _setPlaying(!_isPlaying),
+                  icon: Icon(_isPlaying ? Icons.pause : Icons.play_arrow),
                   label: Text(l10n.clubVideoPreviewPlay),
                 ),
               FilledButton(

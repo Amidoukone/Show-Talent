@@ -376,10 +376,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 )
               else if (!isOwnProfile && currentUid != null) ...[
                 IconButton(
-                  icon: const Icon(Icons.message),
-                  onPressed: canMessage && !_isMessageActionLoading
-                      ? () => _handleSendMessage(user)
-                      : null,
+                  icon: Icon(
+                    Icons.message,
+                    color: canMessage ? null : AdColors.onSurfaceMuted,
+                  ),
+                  onPressed: _isMessageActionLoading
+                      ? null
+                      : () => _handleSendMessage(user),
                 ),
                 _buildBlockMenu(user),
               ],
@@ -874,13 +877,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       return;
     }
 
-    if (!_canSendMessage(user)) {
-      _showMessagingDisabledNotice(user);
-      return;
-    }
-
     setState(() => _isMessageActionLoading = true);
     try {
+      await MessagingPolicyService().fetch();
       final existingConversationId = user.isMinorProfile
           ? null
           : await _chatController.findExistingConversationId(
@@ -903,6 +902,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
 
       if (!mounted) {
+        return;
+      }
+
+      if (!_canSendMessage(user)) {
+        _showMessagingDisabledNotice(user);
         return;
       }
 
@@ -1068,10 +1072,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           if (!isOwnProfile && _authController.currentUid != null) ...[
             IconButton(
-              icon: const Icon(Icons.message),
-              onPressed: canMessage && !_isMessageActionLoading
-                  ? () => _handleSendMessage(user)
-                  : null,
+              icon: Icon(
+                Icons.message,
+                color: canMessage ? null : AdColors.onSurfaceMuted,
+              ),
+              onPressed: _isMessageActionLoading
+                  ? null
+                  : () => _handleSendMessage(user),
             ),
             // Reachable even though the profile itself is hidden -- the
             // blocker's own view of this profile goes private the moment
@@ -1890,7 +1897,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         );
       }
 
-      if (user.passportPhotoUrl != null) {
+      if (user.passportPhotoUrl != null && _canViewerOpenCv(user)) {
         tiles.add(
           Material(
             color: Colors.transparent,
@@ -2050,9 +2057,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
             label: l10n.profileContactButton,
             kind: AdButtonKind.tonal,
             loading: _isMessageActionLoading,
-            onPressed: canMessage && !_isMessageActionLoading
-                ? () => _handleSendMessage(user)
-                : null,
+            onPressed: _isMessageActionLoading
+                ? null
+                : () => _handleSendMessage(user),
           ),
         ),
       ],

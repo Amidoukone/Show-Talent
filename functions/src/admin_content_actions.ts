@@ -697,9 +697,11 @@ type VideoModerationDecisionParams = {
 };
 
 function videoModerationDecisionData(params: VideoModerationDecisionParams) {
+  const subjectUid = videoSubjectUid(params.videoData);
   return {
     videoId: params.videoId,
     ownerUid: params.ownerUid || null,
+    playerUid: subjectUid || null,
     decision: params.decision,
     reason: params.reason?.trim() || null,
     title: resolveVideoTitle(params.videoData),
@@ -958,15 +960,25 @@ export const adminSetVideoStatus = onCall(
       // Reported back to the caller, not just logged. "Vidéo approuvée" on
       // the admin screen used to be the whole story even when the author was
       // never told -- the only outcome the player actually experiences.
+      const subjectUidForNotify = videoSubjectUid(videoData) ?? ownerUid;
       let notifyOutcome: VideoOwnerNotifyOutcome | null = null;
       if (status === "approved") {
         notifyOutcome = await notifyVideoOwner({
-          ownerUid,
+          ownerUid: subjectUidForNotify,
           videoId,
           decision: "approved",
           title: "Vidéo approuvée",
           body: "Votre vidéo est en ligne. Les clubs et les recruteurs peuvent maintenant la voir.",
         });
+        if (ownerUid && ownerUid !== subjectUidForNotify) {
+          await notifyVideoOwner({
+            ownerUid,
+            videoId,
+            decision: "approved",
+            title: "Vidéo approuvée",
+            body: "La vidéo déposée pour votre joueur est maintenant en ligne.",
+          });
+        }
       }
 
       logger.info("admin video status updated", {

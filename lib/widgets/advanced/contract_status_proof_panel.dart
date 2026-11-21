@@ -78,7 +78,10 @@ class _ContractStatusProofPanelState extends State<ContractStatusProofPanel> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final proof = widget.user.contractStatusProof;
+    final liveUser = widget.profileController.user;
+    final proof = (liveUser != null && liveUser.uid == widget.user.uid)
+        ? liveUser.contractStatusProof
+        : widget.user.contractStatusProof;
     final covers = proof.covers(widget.selectedStatus, widget.selectedEndDate);
 
     final String stateLabel;

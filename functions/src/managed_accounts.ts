@@ -142,7 +142,7 @@ export async function provisionAccountCore(
     }
   }
 
-  let userRecord;
+  let userRecord: Awaited<ReturnType<typeof auth.getUser>>;
   let existingUser = false;
   let reservedUid: string | undefined;
 
@@ -211,45 +211,14 @@ export async function provisionAccountCore(
     );
   }
 
-  if (
-    existingUser &&
-    (userRecord.displayName !== displayName || userRecord.disabled === true)
-  ) {
-    userRecord = await auth.updateUser(userRecord.uid, {
-      displayName,
-      disabled: userRecord.disabled && (isMinor || existingData.isMinorProfile === true ||
-        existingData.minorProtectionRequired === true),
-    });
-  }
-
-  // The address is trusted the moment an admin provisions it, and saying so
-  // here is what makes the account usable immediately.
-  //
-  // There is no self-signup on this platform: an admin types the address
-  // and the invitation is delivered to it, so nobody arrives without an
-  // admin vouching for their mailbox. Leaving the flag false only moved the
-  // cost around. The profile below was written `estActif: false`, the
-  // portal showed the member "Inactif / Acces limite", and it stayed that
-  // way even after the password was set -- completing a reset updates
-  // Firebase Auth and nothing else. The profile was reconciled only on the
-  // member's first mobile sign-in, by the repair callable, so an operator
-  // looking at the portal in between saw an account that appeared broken
-  // and had no button that would fix it.
-  //
-  // It grants no new access. The account still holds the random temporary
-  // password from createUser, which nobody knows, so the only way in
-  // remains the link e-mailed to that same address. What changes is that
-  // the verification link is no longer minted at all: setting the password
-  // is the single action asked of the member.
-  if (!userRecord.emailVerified) {
-    userRecord = await auth.updateUser(userRecord.uid, {
-      emailVerified: true,
-    });
-  }
-
   const previouslyExisted = existingDoc?.exists === true;
   const initiallyDisabled = existingData.authDisabled === true;
-  const {purgeMinorMedia, purgeUserData, consentPending} = await db.runTransaction(async (provisionBatch) => {
+  const {
+    purgeMinorMedia,
+    purgeUserData,
+    consentPending,
+    effectiveDisabled,
+  } = await db.runTransaction(async (provisionBatch) => {
     // Every value preserved below comes from this transaction's snapshot,
     // including privacy, counters and parental consent withdrawn meanwhile.
     const userRef = db.collection("users").doc(userRecord.uid);
@@ -290,13 +259,20 @@ export async function provisionAccountCore(
     const effectiveBirthDate = birthDate ?? currentBirthDate;
     const isMinor = effectiveBirthDate ? isUnderEighteen(effectiveBirthDate) :
       existingData.isMinorProfile === true || existingData.minorProtectionRequired === true;
-    const purgeMinorMedia = isMinor && (
+    const guardianApprovalRecorded = isMinor && (
+      guardianConsent !== null || existingData.minorProfileApproved === true
+    );
+    const effectiveDisabled = existingDoc.exists ?
+      (isMinor && !guardianApprovalRecorded) ||
+        (userRecord.disabled === true && isMinor && !guardianApprovalRecorded) :
+      (isMinor && !guardianApprovalRecorded);
+    // A brand-new account has no uploaded media; marking minorMediaPurgePending
+    // on creation triggers an unnecessary Storage/Firestore purge that races
+    // against deriveUserSearchFields and syncPublicProfileOnContactWrite.
+    const purgeMinorMedia = existingDoc.exists && isMinor && (
       existingData.minorMediaPurgePending === true ||
       existingData.minorMediaConsentApproved !== true ||
       guardianConsent?.mediaAllowed === false
-    );
-    const guardianApprovalRecorded = isMinor && (
-      guardianConsent !== null || existingData.minorProfileApproved === true
     );
     const identityChanged = existingDoc.exists && (
       existingData.nom !== displayName ||
@@ -311,9 +287,13 @@ export async function provisionAccountCore(
       nom: displayName,
       role,
       photoProfil: purgeMinorMedia ? "" : existingData.photoProfil ?? "",
-      estActif: userRecord.emailVerified && userRecord.disabled !== true,
-      authDisabled: userRecord.disabled === true,
-      emailVerified: userRecord.emailVerified,
+      estActif: !effectiveDisabled,
+      authDisabled: effectiveDisabled,
+      ...(!effectiveDisabled && initiallyDisabled ? {
+        authDisabledBy: fieldValue.delete(),
+        authDisabledAt: fieldValue.delete(),
+      } : {}),
+      emailVerified: true,
       emailVerifiedAt: existingData.emailVerifiedAt ?? fieldValue.serverTimestamp(),
       dateInscription: existingDoc.exists ?
         (existingData.dateInscription ?? fieldValue.serverTimestamp()) :
@@ -428,8 +408,12 @@ export async function provisionAccountCore(
     writeProfileAccess(provisionBatch, userRecord.uid, {
       ...existingData, ...updates,
     }, related);
-    return {purgeMinorMedia, purgeUserData: existingData,
-      consentPending: isMinor && !guardianApprovalRecorded};
+    return {
+      purgeMinorMedia,
+      purgeUserData: existingData,
+      consentPending: isMinor && !guardianApprovalRecorded,
+      effectiveDisabled,
+    };
   }).catch(async (error) => {
     if (!existingUser) {
       try {
@@ -445,6 +429,19 @@ export async function provisionAccountCore(
     }
     throw error;
   });
+
+  if (
+    existingUser &&
+    (userRecord.displayName !== displayName ||
+      userRecord.disabled !== effectiveDisabled ||
+      !userRecord.emailVerified)
+  ) {
+    userRecord = await auth.updateUser(userRecord.uid, {
+      displayName,
+      disabled: effectiveDisabled,
+      emailVerified: true,
+    });
+  }
 
   if (purgeMinorMedia) {
     try {

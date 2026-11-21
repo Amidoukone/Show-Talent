@@ -51,6 +51,15 @@ class _ClubVideoConsentNoticeState extends State<ClubVideoConsentNotice> {
     _pending = _repository.watchVideosAwaitingConsent(widget.playerUid);
   }
 
+  @override
+  void didUpdateWidget(covariant ClubVideoConsentNotice oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.playerUid != widget.playerUid) {
+      _previewed.clear();
+      _pending = _repository.watchVideosAwaitingConsent(widget.playerUid);
+    }
+  }
+
   Future<void> _respond(
     String videoId,
     bool accepted,

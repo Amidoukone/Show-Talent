@@ -201,7 +201,7 @@ void main() {
       expect(pick, isNonNegative);
       final body = addVideo.substring(pick);
 
-      final check = body.indexOf('checkPublicationQuota()');
+      final check = body.indexOf('checkPublicationQuota(');
       final picker = body.indexOf('_picker.pickVideo(');
       expect(check, isNonNegative);
       expect(picker, isNonNegative);
@@ -223,12 +223,14 @@ void main() {
       final controller = _read('lib/controller/upload_video_controller.dart');
 
       final start = controller.indexOf(
-        'Future<VideoPublicationQuotaState> checkPublicationQuota()',
+        'Future<VideoPublicationQuotaState> checkPublicationQuota(',
       );
       expect(start, isNonNegative);
+      final bodyStart = controller.indexOf('async {', start);
+      expect(bodyStart, isNonNegative);
       final body = controller.substring(
-        start,
-        controller.indexOf('\n  }', start),
+        bodyStart,
+        controller.indexOf('\n  }', bodyStart),
       );
 
       expect(body, contains('return VideoPublicationQuotaState.unknown;'));

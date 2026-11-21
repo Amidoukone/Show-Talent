@@ -18,8 +18,11 @@ service firebase.storage {
     }
 
     function isOwnedVideoDoc(videoId) {
-      return firestore.exists(/databases/(default)/documents/videos/$(videoId)) &&
-        firestore.get(/databases/(default)/documents/videos/$(videoId)).data.uid == request.auth.uid;
+      return signedIn() &&
+        hasActiveUserProfile(request.auth.uid) &&
+        firestore.exists(/databases/(default)/documents/videos/$(videoId)) &&
+        (videoOwnerUid(videoId) == request.auth.uid ||
+          videoSubjectUid(videoId) == request.auth.uid);
     }
 
     // Meme forme que isOwnedVideoDoc, et pour la meme raison : le document

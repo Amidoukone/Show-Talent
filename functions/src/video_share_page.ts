@@ -290,8 +290,7 @@ async function buildViewModel(
   );
   const description = getFirstString(data, ["description", "songName", "title"]);
   const thumbnailUrl = getFirstString(data, ["thumbnail", "thumbnailUrl"]);
-  const uid = getString(data, "uid");
-  const author = await resolveAuthor(uid);
+  const author = await resolveAuthor(ownerUid);
   const primaryText = caption || description;
   const title = primaryText ?
     `${truncate(primaryText, 72)} | Adfoot` :

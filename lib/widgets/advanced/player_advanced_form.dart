@@ -243,7 +243,13 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
     );
     if (picked == null) return;
 
-    setState(() => _contractEndDate = picked);
+    setState(
+      () => _contractEndDate = DateTime.utc(
+        picked.year,
+        picked.month,
+        picked.day,
+      ),
+    );
     _markDirty();
   }
 

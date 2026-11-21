@@ -26,6 +26,11 @@ test('le vocabulaire chiffre du football passe intact', () => {
     'Capitaine des U17 depuis 2024',
     'Ne en 2003 a Bamako',
     'Player at Real Madrid academy',
+    'Played at Bamako. Very fast winger',
+    'Trial at stadium. Bring boots',
+    'Formation. Venez nombreux',
+    'Contrat pro. Club de Bamako',
+    'Championnat national. Venez nombreux',
     'Joueur au Stade Malien de Bamako',
     '3 selections en equipe nationale U20',
   ];
@@ -72,6 +77,8 @@ test('une adresse e-mail est retiree, obfusquee ou non', () => {
     'moussa [at] gmail.com',
     'moussa arobase gmail point com',
     'moussa at gmail dot com',
+    'moussa (at) gmail (dot) com',
+    'moussa at gmail . com',
   ];
 
   for (const value of emails) {
@@ -124,8 +131,11 @@ test('un numero seme de caracteres invisibles est quand meme vu', () => {
   // celle des notifications.
   const zeroWidth = String.fromCharCode(0x200b);
   const bidi = String.fromCharCode(0x202e);
+  const wordJoiner = String.fromCharCode(0x2060);
+  const bom = String.fromCharCode(0xfeff);
+  const softHyphen = String.fromCharCode(0x00ad);
 
-  for (const invisible of [zeroWidth, bidi]) {
+  for (const invisible of [zeroWidth, bidi, wordJoiner, bom, softHyphen]) {
     const value = `Tel 76${invisible}12${invisible}34${invisible}56`;
     const result = scanFreeText(value);
     assert.equal(result.redacted, true, `non detecte avec ${invisible.charCodeAt(0).toString(16)}`);

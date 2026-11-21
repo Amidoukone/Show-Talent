@@ -55,8 +55,8 @@ void main() {
     // utilise une chaine brute. Comparer la meme orthographe des deux cotes
     // faisait echouer ce test sur une difference de langage et non de
     // comportement.
-    expect(server, contains(r'(?:\\.|\\b(?:point|dot)\\b)'));
-    expect(client, contains(r'(?:\.|\b(?:point|dot)\b)'));
+    expect(server, contains(r'(?:\\.(?!\\s)|\\s+\\.\\s+|\\s*(?:\\(|\\[)?\\s*\\b(?:point|dot)\\b\\s*(?:\\)|\\])?\\s*)'));
+    expect(client, contains(r'(?:\.(?!\s)|\s+\.\s+|\s*(?:\(|\[)?\s*\b(?:point|dot)\b\s*(?:\)|\])?\s*)'));
   });
 
   test('les saisons sont neutralisees avant l analyse des chiffres', () {

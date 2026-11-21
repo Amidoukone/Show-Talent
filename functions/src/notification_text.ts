@@ -67,9 +67,12 @@ const INVISIBLE_CHARACTERS = new RegExp(
     charRange(0x00, 0x08) +
     charRange(0x0e, 0x1f) +
     charRange(0x7f, 0x9f) +
+    String.fromCharCode(0x00ad) +
     charRange(0x200b, 0x200f) +
     charRange(0x202a, 0x202e) +
+    String.fromCharCode(0x2060) +
     charRange(0x2066, 0x2069) +
+    String.fromCharCode(0xfeff) +
     "]",
   "g",
 );

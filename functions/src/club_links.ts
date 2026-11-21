@@ -809,10 +809,12 @@ export async function cascadeClubEnrollmentRevocation(
         .orderBy(FieldPath.documentId()).limit(pageSize);
       if (job.cursor) query = query.startAfter(job.cursor);
       const links = await tx.get(query);
-      const confirmed = links.docs.filter((doc) =>
-        doc.get("status") === LINK_STATUS.confirmed && doc.get("playerUid"));
+      const linksToFlagPlayers = links.docs.filter((doc) =>
+        (doc.get("status") === LINK_STATUS.confirmed ||
+          doc.get("status") === LINK_STATUS.contested) &&
+        doc.get("playerUid"));
       const players = new Map<string, FirebaseFirestore.DocumentSnapshot>();
-      for (const doc of confirmed) {
+      for (const doc of linksToFlagPlayers) {
         const ref = db.collection("users").doc(doc.get("playerUid"));
         players.set(doc.id, await tx.get(ref));
       }
@@ -821,9 +823,18 @@ export async function cascadeClubEnrollmentRevocation(
       const adminUid = snapshot.get("clubEnrollmentRevokedBy");
       for (const doc of links.docs) {
         switch (doc.get("status")) {
-        case LINK_STATUS.contested:
+        case LINK_STATUS.contested: {
+          const player = players.get(doc.id);
+          if (player?.get("clubAffiliation.linkId") === doc.id) {
+            tx.update(player.ref, {
+              "clubAffiliation.provenanceRevoked": true,
+              "clubAffiliation.provenanceRevokedAt": stamp,
+              "updatedAt": stamp,
+            });
+          }
           counts.leftContested++;
           break;
+        }
         case LINK_STATUS.declared:
           tx.update(doc.ref, {
             status: LINK_STATUS.ended, endedReason: REVOCATION_REASON,
@@ -919,21 +930,35 @@ export const respondToClubVideo = onCall(
           "Cette video n'attend aucune reponse de votre part.",
         );
       }
+      const currentStatus = typeof data["status"] === "string" ?
+        data["status"] : "";
+      if (["hidden", "removed", "rejected"].includes(currentStatus)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Cette video a deja ete retiree par la moderation.",
+        );
+      }
       if (accepted && (data["finalizedAt"] == null ||
         data["optimized"] !== true)) {
         throw new HttpsError("failed-precondition",
           "Attendez la fin du traitement avant de regarder et accepter.");
       }
 
+      const preserveUnpublishedStatus =
+        ["processing", "error", "failed", "failure"].includes(currentStatus);
+
       tx.update(videoRef, {
         playerConsentAt: accepted ? fieldValue.serverTimestamp() : null,
         playerConsentDecision: accepted ? "accepted" : "refused",
         playerConsentDecidedAt: fieldValue.serverTimestamp(),
         ...(!accepted ? {
-          status: "under_review",
-          moderationStatus: "pending",
+          ...(preserveUnpublishedStatus ? {} : {
+            status: "under_review",
+            moderationStatus: "pending",
+          }),
           visibility: "private",
           isPublic: false,
+          publicFeedVisible: false,
         } : {}),
         updatedAt: fieldValue.serverTimestamp(),
       });

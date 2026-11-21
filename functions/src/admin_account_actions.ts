@@ -355,6 +355,10 @@ export async function purgeMinorPublicMedia(
   // Enumerating the owner's namespace makes the retry complete as well.
   const [cvFiles] = await storage.bucket().getFiles({prefix: `cvs/${uid}/`});
   for (const file of cvFiles) paths.add(file.name);
+  const [passportFiles] = await storage.bucket().getFiles({
+    prefix: `identityDocuments/${uid}/passport_`,
+  });
+  for (const file of passportFiles) paths.add(file.name);
 
   // Firebase download tokens bypass Storage Rules, so delete the objects too.
   await Promise.all([...paths].map((path) =>
@@ -599,6 +603,23 @@ const TRUST_SENSITIVE_PROFILE_FIELDS = [
   "city",
   "region",
   "openToOpportunities",
+  "nationalities",
+  "positionCodes",
+  "strongFoot",
+  "heightCm",
+  "weightKg",
+  "contractStatus",
+  "contractEndDate",
+  "currentClubName",
+  "currentClubLevel",
+  "currentSeason",
+  "seasonHistory",
+  "clubLevel",
+  "clubAgeCategories",
+  "clubFederationId",
+  "agentLicenceNumber",
+  "agentLicenceCountry",
+  "agentCountries",
   "playerProfile",
   "clubProfile",
   "agentProfile",
@@ -854,6 +875,28 @@ function applyFootballFields(
     }
   }
 
+  if ("contractEndDate" in patch) {
+    const raw = patch["contractEndDate"];
+    if (raw === null || raw === "") {
+      updates["contractEndDate"] = null;
+    } else {
+      const parsed = parseManagedBirthDate(raw);
+      if (!parsed) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Date de fin de contrat invalide.",
+        );
+      }
+      updates["contractEndDate"] = Timestamp.fromDate(
+        new Date(Date.UTC(
+          parsed.getUTCFullYear(),
+          parsed.getUTCMonth(),
+          parsed.getUTCDate(),
+        )),
+      );
+    }
+  }
+
   // La saison en cours et le parcours.
   //
   // Ni l'une ni l'autre n'etait corrigeable par l'administration : un dossier
@@ -1004,22 +1047,32 @@ export const enableManagedAccountAuth = onCall(
       );
     }
 
-    await assertMinorAccessApproved(uid, target.userData);
     const alreadyEnabled = target.userRecord.disabled !== true;
-    if (!alreadyEnabled) {
-      await auth.updateUser(uid, {disabled: false});
-    }
-
     const estActif = computeAccountActiveState(target, {
       authDisabled: false,
     });
 
     await db.runTransaction(async (enableBatch) => {
       const current = await enableBatch.get(target.userRef);
-      const related = await readProfileAccess(enableBatch, uid);
       if (!current.exists) {
         throw new HttpsError("not-found", "Compte introuvable.");
       }
+      const currentData = current.data() ?? {};
+      const contact = await enableBatch.get(privateContactRef(uid));
+      const guardian = await enableBatch.get(privateGuardianConsentRef(uid));
+      const birth = parseManagedBirthDate(contact.get("birthDate"));
+      const isMinor = currentData.isMinorProfile === true ||
+        currentData.minorProtectionRequired === true ||
+        (birth != null && isUnderEighteen(birth));
+      if (isMinor &&
+        (currentData.minorProfileApproved !== true ||
+          guardian.get("status") !== "admin_recorded")) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Enregistrez d’abord l’accord parental.",
+        );
+      }
+      const related = await readProfileAccess(enableBatch, uid);
       enableBatch.set(target.userRef, {
         estActif,
         authDisabled: false,
@@ -1032,9 +1085,13 @@ export const enableManagedAccountAuth = onCall(
         authDisabledReason: fieldValue.delete(),
       }, {merge: true});
       writeProfileAccess(enableBatch, uid, {
-        ...current.data(), estActif, authDisabled: false,
+        ...currentData, estActif, authDisabled: false,
       }, related);
     });
+
+    if (!alreadyEnabled) {
+      await auth.updateUser(uid, {disabled: false});
+    }
 
     return {
       success: true,
@@ -1353,7 +1410,26 @@ export const updateManagedAccountProfile = onCall(
         updates["minorMediaPurgePending"] = true;
       }
 
-      const adminExplicitlySetVerification = "profileVerified" in updates;
+      if (
+        updates["profileVerified"] === false &&
+        updates["profileVerificationStatus"] === "verified"
+      ) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Statut de verification incoherent avec profileVerified=false.",
+        );
+      }
+      if (updates["profileVerificationStatus"] === "verified") {
+        updates["profileVerified"] = true;
+      } else if (
+        typeof updates["profileVerificationStatus"] === "string" &&
+        !("profileVerified" in updates)
+      ) {
+        updates["profileVerified"] = false;
+      }
+
+      const adminExplicitlySetVerification =
+        "profileVerified" in updates || "profileVerificationStatus" in updates;
       if (
         !adminExplicitlySetVerification &&
         isProfileCurrentlyVerified(freshData) &&
@@ -1544,6 +1620,7 @@ export const withdrawManagedMinorConsent = onCall(
         allowMessages: false,
         photoProfil: "",
         cvUrl: fieldValue.delete(),
+        passportPhotoUrl: fieldValue.delete(),
         videosPubliees: [],
         minorMediaPurgePending: true,
         minorConsentWithdrawnAt: fieldValue.serverTimestamp(),
@@ -1582,7 +1659,7 @@ export const withdrawManagedMinorConsent = onCall(
 );
 
 export const deleteManagedAccount = onCall(
-  LOW_CPU_CALLABLE_OPTIONS,
+  {...LOW_CPU_CALLABLE_OPTIONS, timeoutSeconds: 300},
   async (request) => {
     const adminUid = await assertAdminCaller(request);
     const uid = getTargetUid(request.data);
@@ -1777,15 +1854,18 @@ export const setManagedAccountMembership = onCall(
       // Effacé, et non ramené à une forme "expirée" : un compte sans dossier
       // doit être indiscernable d'un compte qui n'en a jamais eu, sinon chaque
       // garde-fou devrait apprendre un troisième état dont il n'a pas besoin.
-      await target.userRef.set(
-        {
+      await db.runTransaction(async (tx) => {
+        const current = await tx.get(target.userRef);
+        if (!current.exists) {
+          throw new HttpsError("not-found", "Compte introuvable.");
+        }
+        tx.update(target.userRef, {
           membership: fieldValue.delete(),
           membershipUpdatedAt: fieldValue.serverTimestamp(),
           membershipUpdatedBy: adminUid,
           updatedAt: fieldValue.serverTimestamp(),
-        },
-        {merge: true},
-      );
+        });
+      });
 
       return {
         success: true,
@@ -1795,8 +1875,12 @@ export const setManagedAccountMembership = onCall(
       };
     }
 
-    await target.userRef.set(
-      {
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(target.userRef);
+      if (!current.exists) {
+        throw new HttpsError("not-found", "Compte introuvable.");
+      }
+      tx.update(target.userRef, {
         membership: {
           tier,
           startedAt: fieldValue.serverTimestamp(),
@@ -1806,9 +1890,8 @@ export const setManagedAccountMembership = onCall(
         membershipUpdatedAt: fieldValue.serverTimestamp(),
         membershipUpdatedBy: adminUid,
         updatedAt: fieldValue.serverTimestamp(),
-      },
-      {merge: true},
-    );
+      });
+    });
 
     return {
       success: true,

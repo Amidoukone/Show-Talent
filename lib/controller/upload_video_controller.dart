@@ -124,14 +124,21 @@ class UploadVideoController extends GetxController {
   /// the flow continue and the server answer, because refusing to publish
   /// over one flaky Firestore read would be a worse bug than the one this
   /// prevents.
-  Future<VideoPublicationQuotaState> checkPublicationQuota() async {
-    final uid = _authSessionService.currentUid;
-    if (uid == null || uid.isEmpty) {
+  Future<VideoPublicationQuotaState> checkPublicationQuota({
+    String? subjectUid,
+  }) async {
+    final targetUid =
+        (subjectUid != null && subjectUid.trim().isNotEmpty)
+        ? subjectUid.trim()
+        : (declaredPlayerUid != null && declaredPlayerUid!.trim().isNotEmpty)
+        ? declaredPlayerUid!.trim()
+        : _authSessionService.currentUid;
+    if (targetUid == null || targetUid.isEmpty) {
       return VideoPublicationQuotaState.unknown;
     }
 
     try {
-      final published = await _uploadRepository.countPublishedVideos(uid);
+      final published = await _uploadRepository.countPublishedVideos(targetUid);
       return published >= VideoPublicationQuota.maxPublishedVideos
           ? VideoPublicationQuotaState.exhausted
           : VideoPublicationQuotaState.allowed;

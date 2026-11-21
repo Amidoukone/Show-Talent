@@ -384,13 +384,75 @@ function shouldPersistClientLog(entry: {level: string; source: string}): boolean
   return Math.random() < videoManagerInfoLogSampleRate;
 }
 
+function hasAdminClaimToken(
+  token: Record<string, unknown> | null | undefined,
+): boolean {
+  return token?.admin === true ||
+    token?.platformAdmin === true ||
+    token?.superAdmin === true;
+}
+
+async function assertCanInteractWithVideo(
+  tx: FirebaseFirestore.Transaction,
+  uid: string,
+  token: Record<string, unknown> | null | undefined,
+  videoData: Record<string, unknown>,
+): Promise<void> {
+  const callerSnap = await tx.get(db.collection("users").doc(uid));
+  const callerData = callerSnap.data();
+  if (!callerSnap.exists || !callerData ||
+    callerData.authDisabled === true || callerData.estActif === false) {
+    throw new HttpsError("permission-denied", "Compte inactif.");
+  }
+
+  if (getString(videoData, "status") !== "ready") {
+    throw new HttpsError("failed-precondition", "Vidéo indisponible.");
+  }
+  if (videoData.playerConsentRequired === true &&
+    videoData.playerConsentAt == null) {
+    throw new HttpsError("permission-denied", "Vidéo indisponible.");
+  }
+
+  const ownerUid = getString(videoData, "uid");
+  const subjectUid = videoSubjectUid(videoData) ?? ownerUid;
+  if (hasAdminClaimToken(token) || uid === ownerUid || uid === subjectUid) {
+    return;
+  }
+
+  const subjectSnap = subjectUid ?
+    await tx.get(db.collection("users").doc(subjectUid)) :
+    null;
+  const subject = subjectSnap?.data();
+  if (!subjectSnap?.exists || !subject ||
+    subject.authDisabled === true ||
+    subject.estActif === false ||
+    subject.profilePublic === false) {
+    throw new HttpsError("permission-denied", "Vidéo indisponible.");
+  }
+
+  if (subject.isMinorProfile !== false) {
+    const isVerifiedRecruiter =
+      (callerData.role === "recruteur" || callerData.role === "club") &&
+      (callerData.profileVerified === true ||
+        callerData.profileVerificationStatus === "verified");
+    const minorViewable = subject.profilePublic === true &&
+      subject.minorProfileApproved === true &&
+      subject.minorMediaPurgePending !== true &&
+      subject.minorMediaConsentApproved === true &&
+      isVerifiedRecruiter;
+    if (!minorViewable) {
+      throw new HttpsError("permission-denied", "Vidéo indisponible.");
+    }
+  }
+}
+
 /**
  * Toggle like sur une vidéo
  */
 export const likeVideo = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<{liked: boolean; likes: number}>> => {
-    const uid = await requireAuth(request);
+    const {uid, token} = await resolveCallableAuth(request);
 
     const videoId = getString(request.data, "videoId");
     if (!videoId) {
@@ -406,7 +468,8 @@ export const likeVideo = onCall(
           throw new HttpsError("not-found", "Vidéo introuvable.");
         }
 
-        const data = snap.data() || {};
+        const data = (snap.data() || {}) as Record<string, unknown>;
+        await assertCanInteractWithVideo(tx, uid, token, data);
         const likes = sanitizeStringArray(data.likes);
         const hasLiked = likes.includes(uid);
 
@@ -442,7 +505,7 @@ export const likeVideo = onCall(
 export const reportVideo = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<{reportCount: number}>> => {
-    const uid = await requireAuth(request);
+    const {uid, token} = await resolveCallableAuth(request);
 
     const videoId = getString(request.data, "videoId");
     if (!videoId) {
@@ -458,7 +521,8 @@ export const reportVideo = onCall(
           throw new HttpsError("not-found", "Vidéo introuvable.");
         }
 
-        const data = snap.data() || {};
+        const data = (snap.data() || {}) as Record<string, unknown>;
+        await assertCanInteractWithVideo(tx, uid, token, data);
         const reports = sanitizeStringArray(data.reports);
         if (reports.includes(uid)) {
           return {alreadyReported: true, count: reports.length};
@@ -498,6 +562,11 @@ export const deleteVideo = onCall(
     const videoId = getString(request.data, "videoId");
     if (!videoId) {
       throw new HttpsError("invalid-argument", "videoId manquant.");
+    }
+
+    const callerSnap = await db.collection("users").doc(uid).get();
+    if (!callerSnap.exists || callerSnap.get("authDisabled") === true) {
+      throw new HttpsError("permission-denied", "Compte inactif.");
     }
 
     const ref = db.collection("videos").doc(videoId);
@@ -546,7 +615,7 @@ export const deleteVideo = onCall(
 export const shareVideo = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<{shareCount: number}>> => {
-    const uid = await requireAuth(request);
+    const {uid, token} = await resolveCallableAuth(request);
 
     const videoId = getString(request.data, "videoId");
     if (!videoId) {
@@ -567,6 +636,9 @@ export const shareVideo = onCall(
           throw new HttpsError("not-found", "Vidéo introuvable.");
         }
 
+        const videoData = (snap.data() || {}) as Record<string, unknown>;
+        await assertCanInteractWithVideo(tx, uid, token, videoData);
+
         const shareSnap = await tx.get(throttleRef);
         const shareData = shareSnap.data() || {};
         const lastShareMs = timestampToMillis(shareData.lastShare);
@@ -580,7 +652,6 @@ export const shareVideo = onCall(
           );
         }
 
-        const videoData = snap.data() || {};
         const currentShareCount = getNumber(videoData, "shareCount");
 
         tx.update(videoRef, {shareCount: fieldValue.increment(1)});

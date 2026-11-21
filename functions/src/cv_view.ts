@@ -51,6 +51,19 @@ function hasAdminClaim(claims: Record<string, unknown> | null | undefined): bool
     claims?.platformAdmin === true || claims?.superAdmin === true;
 }
 
+function isAllowedCvContentType(raw: unknown): boolean {
+  if (raw == null || raw === "") return true;
+  if (typeof raw !== "string") return false;
+  const normalized = raw.trim().toLowerCase();
+  return /^application\/pdf(;.*)?$/.test(normalized) ||
+    normalized === "application/x-pdf" ||
+    normalized === "application/acrobat" ||
+    normalized === "application/vnd.pdf" ||
+    normalized === "text/pdf" ||
+    normalized === "text/x-pdf" ||
+    normalized === "application/octet-stream";
+}
+
 async function authorizedCvPath(
   ownerUid: string,
   viewerUid: string,
@@ -61,10 +74,23 @@ async function authorizedCvPath(
     db.collection("users").doc(viewerUid).get(),
   ]);
   const ownerData = owner.data();
+  if (!ownerData) return null;
+
+  if (hasAdminClaim(claims)) {
+    return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
+  }
+
   const viewerData = viewer.data();
-  if (!ownerData || !viewerData ||
-      viewerData.authDisabled === true || viewerData.estActif === false ||
-      ownerData.role !== "joueur") return null;
+  if (!viewerData || viewerData.authDisabled === true) return null;
+
+  if (viewerUid === ownerUid) {
+    return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
+  }
+
+  if (viewerData.estActif === false || ownerData.role !== "joueur") {
+    return null;
+  }
+
   const isVerifiedRecruiter =
     (viewerData.role === "recruteur" || viewerData.role === "club") &&
     (viewerData.profileVerified === true ||
@@ -81,16 +107,16 @@ async function authorizedCvPath(
   // raccourci pratique au-dessus de la regle : il delivre un ticket signe qui
   // contourne Storage, donc il est la seule autorisation effective sur ce
   // chemin pour le flux mobile reel.
-  const mayReadPublishedProfile = ownerData.profilePublic === true &&
+  const mayReadPublishedProfile = ownerData.profilePublic !== false &&
     ownerData.authDisabled !== true && ownerData.estActif !== false &&
     isVerifiedRecruiter &&
     (ownerIsMinor ?
-      ownerData.minorProfileApproved === true &&
+      ownerData.profilePublic === true &&
+        ownerData.minorProfileApproved === true &&
         ownerData.minorMediaPurgePending !== true &&
         ownerData.minorMediaConsentApproved === true :
       ownerData.isMinorProfile === false);
-  const mayRead = viewerUid === ownerUid || hasAdminClaim(claims) ||
-    mayReadPublishedProfile;
+  const mayRead = mayReadPublishedProfile;
   if (!mayRead) return null;
   return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
 }
@@ -163,7 +189,7 @@ export const createCvViewLink = onCall(
     try {
       const [metadata] = await file.getMetadata();
       const size = Number(metadata.size);
-      if (metadata.contentType !== "application/pdf" ||
+      if (!isAllowedCvContentType(metadata.contentType) ||
           !Number.isFinite(size) || size < 1 || size > MAX_CV_BYTES) {
         throw new Error("invalid CV metadata");
       }

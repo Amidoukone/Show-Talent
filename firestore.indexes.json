@@ -864,6 +864,34 @@
       "queryScope": "COLLECTION",
       "fields": [
         {
+          "fieldPath": "clubUid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "declaredAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "public_profiles",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "isMinorProfile",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "directoryPrefixes",
+          "arrayConfig": "CONTAINS"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "player_club_links",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
           "fieldPath": "status",
           "order": "ASCENDING"
         },

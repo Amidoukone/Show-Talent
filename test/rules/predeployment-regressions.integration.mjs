@@ -27,6 +27,7 @@ const projection = require('../../functions/lib/public_profile_projection.js');
 const moderation = require('../../functions/lib/opportunity_moderation.js');
 const {redactOpportunity} = require('../../functions/lib/opportunity_redaction.js');
 const proofs = require('../../functions/lib/contract_proof_actions.js');
+const actions = require('../../functions/lib/actions.js');
 const cleanup = require('../../functions/lib/cleanup.js');
 const {videoSharePage} = require('../../functions/lib/video_share_page.js');
 const env = await initializeTestEnvironment({
@@ -163,12 +164,13 @@ try {
   await check('R03', 'Thumbnail and finalize reject an enrolled club before looking up its session', async () => {
     await users.doc('audit-upload-player').set(base('audit-upload-player'));
     await clubLinks.doc('audit-upload-link').set({clubUid: 'audit-club', playerUid: 'audit-upload-player', status: 'confirmed'});
-    await videos.doc('audit-session').set({uid: 'audit-club', playerUid: 'audit-upload-player', finalizedAt: new Date()});
+    await videos.doc('audit-session').set({uid: 'audit-club', playerUid: 'audit-upload-player', status: 'uploading'});
     const filePrototype = Object.getPrototypeOf(storage.bucket().file('audit'));
     const stub = mock.method(filePrototype, 'createResumableUpload', async () => ['https://example.invalid/upload']);
     try {
       const thumbnail = await uploads.requestThumbnailUploadUrl.run(request('audit-club', {sessionId: 'audit-session', hash: 'a'.repeat(32), size: 30, contentType: 'image/jpeg'}));
       assert.equal(thumbnail.uploadUrl, 'https://example.invalid/upload');
+      await videos.doc('audit-session').update({finalizedAt: new Date()});
       assert.equal((await uploads.finalizeUpload.run(request('audit-club', {sessionId: 'audit-session'}))).ok, true);
       await users.doc('audit-club').update({clubEnrollment: null});
       await assert.rejects(uploads.finalizeUpload.run(request('audit-club', {sessionId: 'audit-session'})), (e) => e.code === 'permission-denied');
@@ -1201,9 +1203,8 @@ try {
     assert.equal((await clubLinks.doc(result.data.linkId).get()).get('playerUid'), result.data.uid);
   });
 
-  await check('R71', 'A committed minor declaration defers the invite until an administrator completes the purge', async () => {
+  await check('R71', 'A committed minor declaration defers the invite until guardian consent and any pending media purge complete', async () => {
     const address = 'media-recovery@example.invalid';
-    const purge = mock.method(accounts, 'purgeMinorPublicMedia', async () => { throw new Error('Storage unavailable'); });
     const send = mock.method(email, 'sendAccountInviteEmail', async () => ({sent: true}));
     const identity = mock.method(auth, 'getUser', async () => authUsers.get(address));
     try {
@@ -1212,12 +1213,13 @@ try {
       }));
       const {uid, linkId} = result.data;
       assert.equal(result.success, true);
-      assert.equal(result.data.inviteEmailReason, 'minor_media_purge_pending');
+      assert.equal(result.data.inviteEmailReason, 'guardian_consent_pending');
       assert.equal(result.data.inviteEmailSent, false);
       assert.equal(result.data.passwordSetupLink, undefined);
-      assert.match(result.message, /Contactez Adfoot/);
       assert.equal(send.mock.callCount(), 0);
-      assert.equal((await users.doc(uid).get()).get('minorMediaPurgePending'), true);
+      assert.notEqual((await users.doc(uid).get()).get('minorMediaPurgePending'), true);
+      // Simulate an existing minor account with a pending media purge (e.g. after consent withdrawal / reprovisioning).
+      await users.doc(uid).update({minorMediaPurgePending: true});
       const resend = request('audit-admin', {uid}, true);
       const bucket = storage.bucket();
       const unavailable = mock.method(Object.getPrototypeOf(bucket), 'getFiles', async () => { throw new Error('Still unavailable'); });
@@ -1239,7 +1241,7 @@ try {
       assert.equal(profile.get('minorMediaConsentApproved'), false);
       assert.equal(profile.get('minorProfileApproved'), true);
       assert.deepEqual((await clubLinks.where('playerUid', '==', uid).get()).docs.map(d => d.id), [linkId]);
-    } finally { identity.mock.restore(); send.mock.restore(); purge.mock.restore(); }
+    } finally { identity.mock.restore(); send.mock.restore(); }
   });
 
   await check('R72', 'A legacy unverified account receives the verification and password steps in both mail formats', async () => {
@@ -1348,6 +1350,200 @@ try {
     assert.ok(response.body.includes('app-id=6811051563, app-argument=https://adfoot.org/v/'+id));
     assert.ok(response.body.includes('href="https://apps.apple.com/app/adfoot/id6811051563"'));
     assert.ok(response.body.includes('href="intent://'));
+  });
+  await check('R77', 'Upload callables reject path-injected sessionId values', async () => {
+    const uid = 'r77-player';
+    await users.doc(uid).set(base(uid));
+    for (const badId of ['a/b/victim-vid', '../escape-id', 'bad id']) {
+      await assert.rejects(
+        uploads.createUploadSession.run(request(uid, {
+          sessionId: badId, contentType: 'video/mp4', fileSizeBytes: 1024,
+        })),
+        (err) => err.code === 'invalid-argument',
+      );
+      await assert.rejects(
+        uploads.requestThumbnailUploadUrl.run(request(uid, {
+          sessionId: badId, hash: 'a'.repeat(32), size: 1024, contentType: 'image/jpeg',
+        })),
+        (err) => err.code === 'invalid-argument',
+      );
+      await assert.rejects(
+        uploads.finalizeUpload.run(request(uid, {sessionId: badId})),
+        (err) => err.code === 'invalid-argument',
+      );
+    }
+  });
+  await check('R78', 'profileVerificationStatus=verified enforces minor guards and football edits invalidate badge', async () => {
+    const minorUid = 'r78-minor';
+    await users.doc(minorUid).set(base(minorUid, 'joueur', {
+      createdByAdmin: true,
+      isMinorProfile: true, team: 'AS Test',
+    }));
+    await assert.rejects(
+      accounts.updateManagedAccountProfile.run(request('audit-admin', {
+        uid: minorUid,
+        patch: {profileVerificationStatus: 'verified'},
+      }, true)),
+      (err) => err.code === 'failed-precondition',
+    );
+    const adultUid = 'r78-adult';
+    await users.doc(adultUid).set(base(adultUid, 'joueur', {
+      createdByAdmin: true,
+      team: 'AS Test',
+      profileVerified: true,
+      profileVerificationStatus: 'verified',
+      positionCodes: ['GK'],
+    }));
+    await accounts.updateManagedAccountProfile.run(request('audit-admin', {
+      uid: adultUid,
+      patch: {positionCodes: ['ST']},
+    }, true));
+    const after = (await users.doc(adultUid).get()).data();
+    assert.equal(after.profileVerified, false);
+    assert.equal(after.profileVerificationStatus, 'pending');
+  });
+  await check('R79', 'Creating a brand-new minor player does not trigger minorMediaPurgePending', async () => {
+    const res = await managed.provisionManagedAccount.run(request('audit-admin', {
+      email: 'r79-brand-new-minor@example.invalid',
+      nom: 'Nouveau Mineur',
+      role: 'joueur',
+      birthDate: '2010-05-10',
+    }, true));
+    assert.equal(res.data.inviteEmailReason, 'guardian_consent_pending');
+    const docData = (await users.doc(res.data.uid).get()).data();
+    assert.notEqual(docData.minorMediaPurgePending, true);
+    assert.equal(docData.authDisabled, true);
+  });
+  await check('R80', 'requestThumbnailUploadUrl and createUploadSession reject finalized or moderated videos', async () => {
+    const uid = 'r80-player';
+    await users.doc(uid).set(base(uid));
+    const liveId = 'r80_live_video';
+    await videos.doc(liveId).set({
+      uid, status: 'ready', moderationStatus: 'approved', isPublic: true, optimized: true,
+      finalizedAt: new Date(),
+    });
+    await assert.rejects(
+      uploads.requestThumbnailUploadUrl.run(request(uid, {
+        sessionId: liveId, hash: 'b'.repeat(32), size: 512, contentType: 'image/jpeg',
+      })),
+      (err) => err.code === 'failed-precondition',
+    );
+    await assert.rejects(
+      uploads.createUploadSession.run(request(uid, {
+        sessionId: liveId, contentType: 'video/mp4', fileSizeBytes: 1024,
+      })),
+      (err) => err.code === 'failed-precondition',
+    );
+    const hiddenId = 'r80_hidden_video';
+    await videos.doc(hiddenId).set({
+      uid, status: 'hidden', moderationStatus: 'hidden', optimized: true,
+    });
+    await assert.rejects(
+      uploads.createUploadSession.run(request(uid, {
+        sessionId: hiddenId, contentType: 'video/mp4', fileSizeBytes: 1024,
+      })),
+      (err) => err.code === 'failed-precondition',
+    );
+  });
+  await check('R81', 'likeVideo/reportVideo/shareVideo enforce ready and minor gates; deleteVideo blocks disabled accounts', async () => {
+    const minorUid = 'r81-minor';
+    const fanUid = 'r81-fan';
+    const disabledUid = 'r81-disabled';
+    await users.doc(minorUid).set(base(minorUid, 'joueur', {
+      isMinorProfile: true, minorProfileApproved: true, minorMediaConsentApproved: true,
+    }));
+    await users.doc(fanUid).set(base(fanUid, 'fan'));
+    await users.doc(disabledUid).set(base(disabledUid, 'joueur', {authDisabled: true}));
+    await videos.doc('r81_minor_vid').set({
+      uid: minorUid, status: 'ready', likes: [], reports: [], reportCount: 0, shareCount: 0,
+    });
+    await videos.doc('r81_pending_vid').set({
+      uid: fanUid, status: 'under_review', likes: [], reports: [], reportCount: 0, shareCount: 0,
+    });
+    await videos.doc('r81_disabled_vid').set({uid: disabledUid, status: 'ready'});
+    await assert.rejects(
+      actions.likeVideo.run(request(fanUid, {videoId: 'r81_minor_vid'})),
+      (err) => err.code === 'permission-denied',
+    );
+    await assert.rejects(
+      actions.reportVideo.run(request(fanUid, {videoId: 'r81_pending_vid'})),
+      (err) => err.code === 'failed-precondition',
+    );
+    await assert.rejects(
+      actions.shareVideo.run(request(fanUid, {videoId: 'r81_minor_vid'})),
+      (err) => err.code === 'permission-denied',
+    );
+    await assert.rejects(
+      actions.deleteVideo.run(request(disabledUid, {videoId: 'r81_disabled_vid'})),
+      (err) => err.code === 'permission-denied',
+    );
+  });
+  await check('R82', 'respondToClubVideo preserves moderation states and videoSharePage credits player subject', async () => {
+    const clubUid = 'r82-club';
+    const playerUid = 'r82-player';
+    await users.doc(clubUid).set(base(clubUid, 'club', {nom: 'Club Secret', profilePublic: false}));
+    await users.doc(playerUid).set(base(playerUid, 'joueur', {nom: 'Moussa Vedette'}));
+    await videos.doc('r82_hidden').set({
+      uid: clubUid, playerUid, playerConsentRequired: true, status: 'hidden', moderationStatus: 'hidden',
+    });
+    await assert.rejects(
+      links.respondToClubVideo.run(request(playerUid, {videoId: 'r82_hidden', accepted: false})),
+      (err) => err.code === 'failed-precondition',
+    );
+    await videos.doc('r82_proc').set({
+      uid: clubUid, playerUid, playerConsentRequired: true, status: 'processing', optimized: false,
+    });
+    await links.respondToClubVideo.run(request(playerUid, {videoId: 'r82_proc', accepted: false}));
+    assert.equal((await videos.doc('r82_proc').get()).get('status'), 'processing');
+    await videos.doc('r82_share').set({
+      uid: clubUid, playerUid, status: 'ready', publicFeedVisible: true,
+      playerConsentRequired: true, playerConsentAt: new Date(),
+    });
+    const res = {
+      status(code) { this.code = code; return this; },
+      set() { return this; },
+      send(html) { this.body = html; return this; },
+    };
+    await videoSharePage({method: 'GET', path: '/v/r82_share', get: () => null}, res);
+    assert.equal(res.code, 200);
+    assert.ok(res.body.includes('Moussa Vedette'));
+    assert.ok(!res.body.includes('Club Secret'));
+  });
+  await check('R83', 'Approved contract proof can be revoked after file purge and minor withdrawal purges passport photo', async () => {
+    const uid = 'r83-revokable';
+    const path = `identityDocuments/${uid}/contractProofs/contract_83.pdf`;
+    const fileUrl = `gs://${storage.bucket().name}/${path}`;
+    await users.doc(uid).set(base(uid, 'joueur', {
+      contractStatus: 'free',
+      contractStatusProof: {
+        status: 'approved',
+        fileUrl,
+        approvedContractStatus: 'free',
+        reviewRevision: 1,
+      },
+    }));
+    // Storage file was already purged at 24 months: revoking to rejected must succeed.
+    await proofs.reviewContractStatusProof.run(request('audit-admin', {
+      uid,
+      expectedFileUrl: fileUrl,
+      expectedStatus: 'approved',
+      expectedReviewRevision: 1,
+      status: 'rejected',
+      note: 'Revoked after expiry',
+    }, true));
+    assert.equal((await users.doc(uid).get()).get('contractStatusProof.status'), 'rejected');
+
+    const minorUid = 'r83-minor-passport';
+    const passportPath = `identityDocuments/${minorUid}/passport_1.jpg`;
+    await users.doc(minorUid).set(base(minorUid, 'joueur', {
+      isMinorProfile: true,
+      minorProfileApproved: true,
+      minorMediaConsentApproved: true,
+      passportPhotoUrl: `gs://${storage.bucket().name}/${passportPath}`,
+    }));
+    await storage.bucket().file(passportPath).save('jpg');
+    await originalPurgeMinorMedia(minorUid, (await users.doc(minorUid).get()).data());
+    assert.equal((await storage.bucket().file(passportPath).exists())[0], false);
   });
 } finally {
   for (const stub of stubs) stub.mock.restore();

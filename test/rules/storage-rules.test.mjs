@@ -488,6 +488,45 @@ await check("le proprietaire supprime son rendu 480p", 'allow', () =>
 await check("le proprietaire supprime sa video", 'allow', () =>
   deleteObject(ref(player, `videos/${VIDEO}.mp4`)));
 
+// P1-11 : le joueur sujet d'une video deposee par un club peut retirer ses
+// objets Storage, et un compte desactive ne peut plus supprimer d'objets.
+const CLUB_VIDEO = 'video_club_delete_1';
+await env.withSecurityRulesDisabled(async (context) => {
+  await setDoc(doc(context.firestore(), 'videos', CLUB_VIDEO), {
+    uid: RECRUITER,
+    playerUid: PLAYER,
+    status: 'ready',
+    playerConsentRequired: true,
+    playerConsentAt: new Date(),
+  });
+  await uploadBytes(
+    ref(context.storage(), `videos/${CLUB_VIDEO}.mp4`),
+    bytes(256),
+  );
+  await setDoc(doc(context.firestore(), 'users', 'disabled_uploader'), {
+    uid: 'disabled_uploader',
+    role: 'joueur',
+    authDisabled: true,
+  });
+  await setDoc(doc(context.firestore(), 'videos', 'video_disabled_owner'), {
+    uid: 'disabled_uploader',
+    status: 'ready',
+  });
+  await uploadBytes(
+    ref(context.storage(), 'videos/video_disabled_owner.mp4'),
+    bytes(256),
+  );
+});
+
+await check("le joueur sujet supprime la video deposee par son club", 'allow', () =>
+  deleteObject(ref(player, `videos/${CLUB_VIDEO}.mp4`)));
+
+await check("un compte desactive ne supprime pas sa video dans Storage", 'deny', () =>
+  deleteObject(ref(
+    env.authenticatedContext('disabled_uploader').storage(),
+    'videos/video_disabled_owner.mp4',
+  )));
+
 /* ---------------- Everything else ---------------- */
 
 await check("un chemin non prevu est ferme en ecriture", 'deny', () =>

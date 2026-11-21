@@ -20,11 +20,13 @@ import 'package:adfoot/widgets/ad_surface_card.dart';
 class UploadForm extends StatefulWidget {
   final File videoFile;
   final String videoPath;
+  final String? declaredPlayerUid;
 
   const UploadForm({
     super.key,
     required this.videoFile,
     required this.videoPath,
+    this.declaredPlayerUid,
   });
 
   @override
@@ -163,6 +165,7 @@ class _UploadFormState extends State<UploadForm> with WidgetsBindingObserver {
     await _releasePreviewController();
 
     try {
+      uploadVideoController.declaredPlayerUid = widget.declaredPlayerUid;
       final isReady = await uploadVideoController.prepareUpload(
         description: descriptionController.text.trim(),
         cap: captionController.text.trim(),

@@ -31,6 +31,14 @@ class _ClubActiveLinkNoticeState extends State<ClubActiveLinkNotice> {
     _active = _repository.watchActiveLink(widget.playerUid);
   }
 
+  @override
+  void didUpdateWidget(covariant ClubActiveLinkNotice oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.playerUid != widget.playerUid) {
+      _active = _repository.watchActiveLink(widget.playerUid);
+    }
+  }
+
   Future<void> _leave(ClubLink link) async {
     final l10n = AppLocalizations.of(context)!;
     final confirmed = await AdDialogs.confirm(

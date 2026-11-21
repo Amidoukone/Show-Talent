@@ -247,6 +247,20 @@ export function readContractStatusProof(
 }
 
 /**
+ * Compare deux dates au jour calendaire UTC (sans exiger l'egalite a la
+ * milliseconde, qui variait selon le fuseau horaire du client).
+ *
+ * @param {Date} left Premiere date.
+ * @param {Date} right Seconde date.
+ * @return {boolean} Vrai si les deux dates designent le meme jour UTC.
+ */
+function sameUtcCalendarDate(left: Date, right: Date): boolean {
+  return left.getUTCFullYear() === right.getUTCFullYear() &&
+    left.getUTCMonth() === right.getUTCMonth() &&
+    left.getUTCDate() === right.getUTCDate();
+}
+
+/**
  * Le statut contractuel publiable, ou rien.
  *
  * Seule autorite sur la question, lue par la projection publique. Trois
@@ -287,7 +301,7 @@ export function publishedContractStatus(
   const currentEnd = toDate(source["contractEndDate"]);
   const approvedEnd = proof.approvedContractEndDate;
   if (currentEnd == null || approvedEnd == null) return null;
-  if (currentEnd.getTime() !== approvedEnd.getTime()) return null;
+  if (!sameUtcCalendarDate(currentEnd, approvedEnd)) return null;
 
   return {
     contractStatus: current,

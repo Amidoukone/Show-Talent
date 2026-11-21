@@ -816,30 +816,35 @@ export const optimizeMp4Video = onObjectFinalized(
 
     console.log("🎯 Optimize trigger:", filePath);
 
+    const videoPathMatch = /^videos\/([A-Za-z0-9_-]+)\.mp4$/i.exec(filePath);
     if (
       !filePath.startsWith("videos/") ||
-      !filePath.endsWith(".mp4") ||
+      !videoPathMatch ||
       !contentType.startsWith("video/")
     ) {
       console.log("⛔️ Ignoré (non MP4)");
       return null;
     }
 
-    const fileName = filePath.split("/").pop();
-    if (!fileName) {
-      console.log("⛔️ Ignoré (fileName introuvable)");
-      return null;
-    }
-
-    const videoId = fileName.replace(/\.mp4$/i, "");
+    const videoId = videoPathMatch[1];
+    const fileName = `${videoId}.mp4`;
     const videoRef = db.collection("videos").doc(videoId);
     // Output events arrive before the worker commits its complete playback
     // contract. They must not mark an unfinished submission as optimized.
     if (object.metadata?.optimized === "true") return null;
     const initialVideo = await videoRef.get();
-    let optimizationContext = readOptimizationContext(initialVideo.data());
+    const initialData = initialVideo.data();
+    const expectedStoragePath = typeof initialData?.storagePath === "string" &&
+      initialData.storagePath.trim() ?
+      initialData.storagePath.trim() :
+      `videos/${videoId}.mp4`;
+    if (expectedStoragePath !== filePath) {
+      console.log("⛔️ Ignoré (chemin source inattendu):", filePath);
+      return null;
+    }
+    let optimizationContext = readOptimizationContext(initialData);
     if (!optimizationContext ||
-      !optimizationCanProceed(initialVideo.data(), optimizationContext)) {
+      !optimizationCanProceed(initialData, optimizationContext)) {
       return null;
     }
     const inputStorage = await getStorage();
@@ -1061,35 +1066,48 @@ export const optimizeMp4Video = onObjectFinalized(
             videoId,
             companionRendition.outputFileName,
           );
-          const [companion] = await bucket.upload(companionFile, {
-            destination: companionPath,
-            metadata: {
-              contentType: "video/mp4",
-              cacheControl: "public,max-age=86400",
-              // Belt and braces: `mp4/` is outside the trigger prefix, but a
-              // future trigger widening must not turn this into a loop.
-              metadata: {optimized: "true"},
-            },
-          });
-          if (companion.metadata?.generation != null) {
-            ownedOutputs.set(companionPath, companion.metadata.generation);
-          }
+          let uploadedCompanionGeneration: string | number | null = null;
+          try {
+            const [companion] = await bucket.upload(companionFile, {
+              destination: companionPath,
+              metadata: {
+                contentType: "video/mp4",
+                cacheControl: "public,max-age=86400",
+                // Belt and braces: `mp4/` is outside the trigger prefix, but a
+                // future trigger widening must not turn this into a loop.
+                metadata: {optimized: "true"},
+              },
+            });
+            if (companion.metadata?.generation != null) {
+              uploadedCompanionGeneration = companion.metadata.generation;
+              ownedOutputs.set(companionPath, uploadedCompanionGeneration);
+            }
 
-          const companionToken = await ensureDownloadToken(
-            bucketName,
-            companionPath,
-          );
-          const companionSource = buildMp4PlaybackSource(
-            buildStorageDownloadUrl(bucketName, companionPath, companionToken),
-            companionPath,
-            companionRendition,
-          );
-          // Appended, never prepended: `playback.fallback`, `sourceAsset` and
-          // any consumer reading `sources.first` must keep resolving to the
-          // full-quality asset exactly as they do today. Only the adaptive
-          // selector, which sorts by height itself, looks further.
-          mp4Sources.push(companionSource);
-          console.log(`Companion rendition published: ${companionPath}`);
+            const companionToken = await ensureDownloadToken(
+              bucketName,
+              companionPath,
+            );
+            const companionSource = buildMp4PlaybackSource(
+              buildStorageDownloadUrl(bucketName, companionPath, companionToken),
+              companionPath,
+              companionRendition,
+            );
+            // Appended, never prepended: `playback.fallback`, `sourceAsset` and
+            // any consumer reading `sources.first` must keep resolving to the
+            // full-quality asset exactly as they do today. Only the adaptive
+            // selector, which sorts by height itself, looks further.
+            mp4Sources.push(companionSource);
+            console.log(`Companion rendition published: ${companionPath}`);
+          } catch (uploadOrTokenError) {
+            if (uploadedCompanionGeneration != null) {
+              ownedOutputs.delete(companionPath);
+              await bucket
+                .file(companionPath, {generation: uploadedCompanionGeneration})
+                .delete({ignoreNotFound: true})
+                .catch(() => {});
+            }
+            throw uploadOrTokenError;
+          }
         } catch (companionError) {
           console.warn(
             "⚠️ Companion rendition skipped:",
@@ -1107,10 +1125,18 @@ export const optimizeMp4Video = onObjectFinalized(
 
       // Best effort, and no longer the only chance: finalizeUpload resolves
       // the same still afterwards, so losing the race here costs nothing.
-      const thumbnail = await resolveThumbnailDownloadUrl({
-        bucketName,
-        videoId,
-      });
+      let thumbnail = "";
+      try {
+        thumbnail = await resolveThumbnailDownloadUrl({
+          bucketName,
+          videoId,
+        });
+      } catch (thumbnailError) {
+        console.warn(
+          "⚠️ Resolution miniature ignoree:",
+          (thumbnailError as Error).message,
+        );
+      }
 
       /* ---------------------- Firestore write ---------------------- */
 

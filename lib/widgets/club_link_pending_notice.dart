@@ -43,6 +43,14 @@ class _ClubLinkPendingNoticeState extends State<ClubLinkPendingNotice> {
     _links = _repository.watchPendingLinks(widget.playerUid);
   }
 
+  @override
+  void didUpdateWidget(covariant ClubLinkPendingNotice oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.playerUid != widget.playerUid) {
+      _links = _repository.watchPendingLinks(widget.playerUid);
+    }
+  }
+
   Future<void> _open(ClubLink link) async {
     await Navigator.of(context).push(
       MaterialPageRoute<bool>(

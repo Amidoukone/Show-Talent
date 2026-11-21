@@ -226,7 +226,7 @@ export const retryPendingAccountDeletions = onSchedule(
         await marker.ref.update({
           lastErrorAt: fieldValue.serverTimestamp(),
           attemptCount: fieldValue.increment(1),
-        });
+        }).catch(() => {});
         logger.error("pending account Auth deletion retry failed", {
           uid: marker.id,
           error,
@@ -612,13 +612,22 @@ export const reapAbandonedUploadSessions = onSchedule(
 
       for (const doc of stale.docs) {
         try {
-          await doc.ref.set({
-            status: "error",
-            optimized: false,
-            optimizationError: "abandoned_upload_timeout",
-            updatedAt: fieldValue.serverTimestamp(),
-          }, {merge: true});
-          reaped += 1;
+          const didReap = await db.runTransaction(async (tx) => {
+            const fresh = await tx.get(doc.ref);
+            if (!fresh.exists) return false;
+            const current = fresh.data() ?? {};
+            if (current.status !== "processing" || current.optimized === true) {
+              return false;
+            }
+            tx.update(doc.ref, {
+              status: "error",
+              optimized: false,
+              optimizationError: "abandoned_upload_timeout",
+              updatedAt: fieldValue.serverTimestamp(),
+            });
+            return true;
+          });
+          if (didReap) reaped += 1;
         } catch (error) {
           errors += 1;
           logger.error("Abandoned upload session reap failed", {

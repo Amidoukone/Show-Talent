@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 
 import 'package:adfoot/services/app_logger.dart';
 
@@ -85,6 +86,8 @@ class MessagingPolicyService {
 
   MessagingPolicy _cached = MessagingPolicy.direct;
   DateTime _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
+  final ValueNotifier<MessagingPolicy> policyNotifier =
+      ValueNotifier<MessagingPolicy>(MessagingPolicy.direct);
 
   MessagingPolicy get cached => _cached;
 
@@ -92,6 +95,7 @@ class MessagingPolicyService {
   void reset() {
     _cached = MessagingPolicy.direct;
     _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
+    policyNotifier.value = _cached;
   }
 
   Future<MessagingPolicy> fetch({
@@ -108,6 +112,7 @@ class MessagingPolicyService {
           .get();
       _cached = MessagingPolicy.fromData(doc.data() ?? <String, dynamic>{});
       _lastFetch = now;
+      policyNotifier.value = _cached;
     } catch (error, stackTrace) {
       AppLogger.warning(
         'messaging policy fetch failed',

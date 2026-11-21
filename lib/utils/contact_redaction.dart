@@ -76,9 +76,12 @@ final RegExp _invisibleCharacters = RegExp(
   '${_charRange(0x00, 0x08)}'
   '${_charRange(0x0e, 0x1f)}'
   '${_charRange(0x7f, 0x9f)}'
+  '${_char(0x00ad)}'
   '${_charRange(0x200b, 0x200f)}'
   '${_charRange(0x202a, 0x202e)}'
+  '${_char(0x2060)}'
   '${_charRange(0x2066, 0x2069)}'
+  '${_char(0xfeff)}'
   ']',
 );
 
@@ -99,7 +102,7 @@ final RegExp _yearRange = RegExp(
 /// Les separateurs admis couvrent les ecritures reelles : « 76 12 34 56 »,
 /// « 76.12.34.56 », « 76-12-34-56 », « (+223) 76123456 ». Le nombre de chiffres
 /// est compte ensuite, la longueur de la suite ne decidant rien par elle-meme.
-final RegExp _digitRun = RegExp(r'[+(]?\d[\d\s.\-()/]{3,}\d');
+final RegExp _digitRun = RegExp(r'\(?\+?\d[\d\s.\-()/]{3,}\d');
 
 /// Adresse e-mail sous sa forme ordinaire.
 final RegExp _emailPlain = RegExp(
@@ -117,7 +120,7 @@ final RegExp _emailObfuscated = RegExp(
   r'[\w.%+\-]+'
   r'\s*(?:\(|\[)?\s*\b(?:at|arobase|arrobase)\b\s*(?:\)|\])?\s*'
   r'[\w\-]+'
-  r'\s*(?:\.|\b(?:point|dot)\b)\s*'
+  r'(?:\.(?!\s)|\s+\.\s+|\s*(?:\(|\[)?\s*\b(?:point|dot)\b\s*(?:\)|\])?\s*)'
   r'[a-z]{2,6}\b',
   caseSensitive: false,
 );

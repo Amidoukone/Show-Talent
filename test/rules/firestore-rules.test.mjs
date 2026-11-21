@@ -1200,6 +1200,22 @@ await check("l'organisateur publie un evenement conforme", 'allow', () =>
     ageCategories: ['U17'],
   }));
 
+// P0-1 : des phrases francaises et anglaises ordinaires contenant "at" dans un
+// mot (formation, contrat, championnat, candidature) ou suivies d'un point + espace
+// ne doivent jamais etre prises pour une adresse e-mail obfusquee.
+await check('une offre en francais normal (formation/contrat/championnat) passe', 'allow', () =>
+  setDoc(doc(recruiter, 'offres', 'offer_french_ok'), offerPayload({
+    id: 'offer_french_ok',
+    titre: 'Formation. Venez nombreux',
+    description: 'Contrat pro. Club de Bamako. Championnat national. Venez nombreux. Played at Bamako. Very fast winger.',
+  })));
+
+await check('une offre avec adresse obfusquee (at) et (dot) est refusee', 'deny', () =>
+  setDoc(doc(recruiter, 'offres', 'offer_obf_deny'), offerPayload({
+    id: 'offer_obf_deny',
+    description: 'Ecrire a moussa (at) gmail (dot) com',
+  })));
+
 await check("un evenement qui porte l'e-mail de son auteur", 'deny', () =>
   setDoc(doc(recruiter, 'events', 'event_leak'), {
     id: 'event_leak',

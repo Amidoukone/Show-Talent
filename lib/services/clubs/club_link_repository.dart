@@ -154,7 +154,11 @@ class ClubLinkRepository {
     return _call('enrollClubPlayer', <String, dynamic>{
       'email': email.trim().toLowerCase(),
       'nom': displayName.trim(),
-      'birthDate': birthDate.toUtc().toIso8601String(),
+      'birthDate': DateTime.utc(
+        birthDate.year,
+        birthDate.month,
+        birthDate.day,
+      ).toIso8601String(),
       if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
       if (declaredFacts.isNotEmpty) 'declaredFacts': declaredFacts,
     });

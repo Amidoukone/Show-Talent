@@ -67,6 +67,7 @@ class VideoActionRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isOwner = video.uid == currentUser.uid;
+    final canDelete = isOwner || video.playerUid == currentUser.uid;
     final isFollowing = currentUser.followingsList.contains(video.uid);
     final isLiked = video.likes.contains(currentUser.uid);
     final hasReported = video.reports.contains(currentUser.uid);
@@ -111,7 +112,7 @@ class VideoActionRail extends StatelessWidget {
             SizedBox(height: actionSpacing),
             _buildMoreAction(
               context: context,
-              isOwner: isOwner,
+              canDelete: canDelete,
               hasReported: hasReported,
             ),
           ],
@@ -214,7 +215,7 @@ class VideoActionRail extends StatelessWidget {
 
   Widget _buildMoreAction({
     required BuildContext context,
-    required bool isOwner,
+    required bool canDelete,
     required bool hasReported,
   }) {
     return _VideoRailActionButton(
@@ -223,7 +224,7 @@ class VideoActionRail extends StatelessWidget {
       label: VideoUiStrings.moreVideoActions,
       onTap: () => _showMoreActions(
         context: context,
-        isOwner: isOwner,
+        canDelete: canDelete,
         hasReported: hasReported,
       ),
       semanticLabel: VideoUiStrings.moreVideoActionsSemantic,
@@ -232,7 +233,7 @@ class VideoActionRail extends StatelessWidget {
 
   void _showMoreActions({
     required BuildContext context,
-    required bool isOwner,
+    required bool canDelete,
     required bool hasReported,
   }) {
     unawaited(
@@ -321,7 +322,7 @@ class VideoActionRail extends StatelessWidget {
                                   _run(onReport);
                                 },
                         ),
-                        if (showDeleteAction && isOwner)
+                        if (showDeleteAction && canDelete)
                           _VideoMoreActionTile(
                             icon: Icons.delete_forever_rounded,
                             label: VideoUiStrings.deleteVideoSemantic,

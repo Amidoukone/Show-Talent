@@ -57,7 +57,13 @@ class _AddVideoState extends State<AddVideo> {
 
   @override
   void dispose() {
-    uploadVideoController.declaredPlayerUid = null;
+    final isUploadInFlight =
+        uploadVideoController.isPreparing.value ||
+        uploadVideoController.isUploading.value ||
+        uploadVideoController.isOptimizing.value;
+    if (!isUploadInFlight) {
+      uploadVideoController.declaredPlayerUid = null;
+    }
     super.dispose();
   }
 
@@ -100,7 +106,9 @@ class _AddVideoState extends State<AddVideo> {
     try {
       isLoading.value = true;
 
-      final quota = await uploadVideoController.checkPublicationQuota();
+      final quota = await uploadVideoController.checkPublicationQuota(
+        subjectUid: widget.declaredPlayerUid,
+      );
       if (!mounted) {
         isLoading.value = false;
         return;
@@ -123,7 +131,13 @@ class _AddVideoState extends State<AddVideo> {
 
       final file = File(pickedFile.path);
       // Navigation vers le formulaire d’upload
-      Get.to(() => UploadForm(videoFile: file, videoPath: pickedFile.path));
+      Get.to(
+        () => UploadForm(
+          videoFile: file,
+          videoPath: pickedFile.path,
+          declaredPlayerUid: widget.declaredPlayerUid,
+        ),
+      );
     } on PlatformException catch (e) {
       isLoading.value = false;
       // Gestion permission/refus galerie

@@ -118,6 +118,14 @@ test('une fin de contrat repoussee apres l examen n est pas publiee', () => {
   }));
   assert.equal(fidele.contractStatus, 'under_contract');
 
+  // Meme jour calendaire UTC malgre un horaire different.
+  const memeJour = buildPublicProfileProjection(PLAYER, submittedPlayer({
+    contractStatus: 'under_contract',
+    contractEndDate: new Date('2027-06-30T14:30:00Z'),
+    contractStatusProof: approved,
+  }));
+  assert.equal(memeJour.contractStatus, 'under_contract');
+
   const repoussee = buildPublicProfileProjection(PLAYER, submittedPlayer({
     contractStatus: 'under_contract',
     contractEndDate: new Date('2029-06-30T00:00:00Z'),
@@ -354,4 +362,18 @@ test('la conservation suit le sort fait a la piece', () => {
   // Les deux termes decides le 2026-11-19, avant le premier depot.
   assert.equal(APPROVED_PROOF_RETENTION_MS / (24 * 60 * 60 * 1000), 730);
   assert.equal(REJECTED_PROOF_RETENTION_MS / (24 * 60 * 60 * 1000), 90);
+});
+
+test('une edition avant backfill sur un compte historique reveille publicProfileChanged', () => {
+  const before = {
+    nom: 'Ancien joueur',
+    role: 'joueur',
+    profilePublic: true,
+    bio: 'Ancienne bio',
+  };
+  const after = {
+    ...before,
+    bio: 'Nouvelle bio',
+  };
+  assert.equal(publicProfileChanged(PLAYER, before, after), true);
 });

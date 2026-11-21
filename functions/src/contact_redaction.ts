@@ -82,7 +82,7 @@ const YEAR_RANGE =
  * chiffres est compte ensuite, la longueur de la suite ne decidant rien par
  * elle-meme.
  */
-const DIGIT_RUN = /[+(]?\d[\d\s.\-()/]{3,}\d/g;
+const DIGIT_RUN = /\(?\+?\d[\d\s.\-()/]{3,}\d/g;
 
 /** Adresse e-mail sous sa forme ordinaire. */
 const EMAIL_PLAIN = /[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gi;
@@ -106,7 +106,8 @@ const EMAIL_OBFUSCATED = new RegExp(
     "[\\w.%+\\-]+",
     "\\s*(?:\\(|\\[)?\\s*\\b(?:at|arobase|arrobase)\\b\\s*(?:\\)|\\])?\\s*",
     "[\\w\\-]+",
-    "\\s*(?:\\.|\\b(?:point|dot)\\b)\\s*",
+    // eslint-disable-next-line max-len
+    "(?:\\.(?!\\s)|\\s+\\.\\s+|\\s*(?:\\(|\\[)?\\s*\\b(?:point|dot)\\b\\s*(?:\\)|\\])?\\s*)",
     "[a-z]{2,6}\\b",
   ].join(""),
   "gi",

@@ -303,7 +303,12 @@ export const reviewContractStatusProof = onCall(
     const path = contractProofObjectPath(
       expectedFileUrl, uid, storage.bucket().name,
     );
-    if (!path || !(await storage.bucket().file(path).exists())[0]) {
+    const revokingApprovedDecision =
+      verdict.status === PROOF_STATUS.rejected &&
+      expectedStatus === PROOF_STATUS.approved;
+    if (!path ||
+      (!revokingApprovedDecision &&
+        !(await storage.bucket().file(path).exists())[0])) {
       throw new HttpsError("failed-precondition", "Piece introuvable.");
     }
     const userRef = db.collection("users").doc(uid);

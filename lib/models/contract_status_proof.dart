@@ -96,12 +96,20 @@ class ContractStatusProof {
   /// joueur ferait approuver une lettre de liberation puis ecrirait ce qu'il
   /// veut dans le champ, l'approbation servant de caution a une declaration
   /// que personne n'a lue.
+  static bool _sameUtcCalendarDate(DateTime a, DateTime b) {
+    final left = a.toUtc();
+    final right = b.toUtc();
+    return left.year == right.year &&
+        left.month == right.month &&
+        left.day == right.day;
+  }
+
   bool covers(ContractStatus? current, DateTime? currentEndDate) {
     if (!approved || current == null) return false;
     if (approvedContractStatus != current) return false;
     if (!current.expectsEndDate) return true;
     if (currentEndDate == null || approvedContractEndDate == null) return false;
-    return currentEndDate.isAtSameMomentAs(approvedContractEndDate!);
+    return _sameUtcCalendarDate(currentEndDate, approvedContractEndDate!);
   }
 
   static DateTime? _readDate(Object? value) {

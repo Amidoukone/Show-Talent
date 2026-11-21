@@ -84,53 +84,19 @@ class AdDialogs {
     String cancelLabel = 'Annuler',
     int maxLines = 3,
     bool danger = false,
-  }) async {
-    final controller = TextEditingController();
-    try {
-      return await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(title),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(message),
-              const SizedBox(height: AdSpacing.md),
-              TextField(
-                controller: controller,
-                maxLines: maxLines,
-                decoration: InputDecoration(
-                  labelText: fieldLabel,
-                  border: const OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-          actionsAlignment: MainAxisAlignment.end,
-          actionsPadding: const EdgeInsets.fromLTRB(
-            AdSpacing.md,
-            0,
-            AdSpacing.md,
-            AdSpacing.md,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text(cancelLabel),
-            ),
-            AdButton(
-              label: confirmLabel,
-              expanded: false,
-              kind: danger ? AdButtonKind.danger : AdButtonKind.primary,
-              onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      controller.dispose();
-    }
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _ReasonPromptDialog(
+        title: title,
+        message: message,
+        fieldLabel: fieldLabel,
+        confirmLabel: confirmLabel,
+        cancelLabel: cancelLabel,
+        maxLines: maxLines,
+        danger: danger,
+      ),
+    );
   }
 
   static Future<void> info({
@@ -191,6 +157,81 @@ class AdDialogs {
         title: title,
         message: message,
       ),
+    );
+  }
+}
+
+class _ReasonPromptDialog extends StatefulWidget {
+  const _ReasonPromptDialog({
+    required this.title,
+    required this.message,
+    required this.fieldLabel,
+    required this.confirmLabel,
+    required this.cancelLabel,
+    required this.maxLines,
+    required this.danger,
+  });
+
+  final String title;
+  final String message;
+  final String fieldLabel;
+  final String confirmLabel;
+  final String cancelLabel;
+  final int maxLines;
+  final bool danger;
+
+  @override
+  State<_ReasonPromptDialog> createState() => _ReasonPromptDialogState();
+}
+
+class _ReasonPromptDialogState extends State<_ReasonPromptDialog> {
+  late final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.message),
+          const SizedBox(height: AdSpacing.md),
+          TextField(
+            controller: _controller,
+            maxLines: widget.maxLines,
+            decoration: InputDecoration(
+              labelText: widget.fieldLabel,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        ],
+      ),
+      actionsAlignment: MainAxisAlignment.end,
+      actionsPadding: const EdgeInsets.fromLTRB(
+        AdSpacing.md,
+        0,
+        AdSpacing.md,
+        AdSpacing.md,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(widget.cancelLabel),
+        ),
+        AdButton(
+          label: widget.confirmLabel,
+          expanded: false,
+          kind: widget.danger ? AdButtonKind.danger : AdButtonKind.primary,
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+        ),
+      ],
     );
   }
 }

@@ -482,7 +482,34 @@ export function publicProfileChanged(
   // l'on compare.
   const oldLeaks = before ? findContactLeakFields(before) : null;
   const newLeaks = after ? findContactLeakFields(after) : null;
+  // Pre-backfill edits on grandfathered unverified adult accounts: both
+  // buildPublicProfileProjection calls return null before profileSubmittedAt
+  // is stamped. Compare the would-be projections so syncPublicProfile can
+  // apply inline grandfathering and propagate the edit instead of dropping it.
+  let grandfatheredProjectionChanged = false;
+  if (
+    before &&
+    after &&
+    oldProjection === null &&
+    newProjection === null &&
+    after.profileSubmissionRequired !== true &&
+    !hasSubmittedProfileForReview(after)
+  ) {
+    const syntheticBefore = buildPublicProfileProjection(uid, {
+      ...before,
+      profileSubmittedAt: before.dateInscription ?? 1,
+    });
+    const syntheticAfter = buildPublicProfileProjection(uid, {
+      ...after,
+      profileSubmittedAt: after.dateInscription ?? 1,
+    });
+    grandfatheredProjectionChanged = !isDeepStrictEqual(
+      syntheticBefore,
+      syntheticAfter,
+    );
+  }
   return !isDeepStrictEqual(oldProjection, newProjection) ||
+    grandfatheredProjectionChanged ||
     !isDeepStrictEqual(oldProtectionState, newProtectionState) ||
     !isDeepStrictEqual(oldLeaks, newLeaks);
 }
