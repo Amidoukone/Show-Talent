@@ -1,4 +1,5 @@
 import 'package:adfoot/l10n/generated/app_localizations.dart';
+import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/utils/account_role_policy.dart';
 import 'package:adfoot/widgets/ad_button.dart';
@@ -17,16 +18,28 @@ class SignUpScreen extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: cs.surface,
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AdSpacing.lg,
-            vertical: AdSpacing.xl,
+      body: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(0, -0.85),
+            radius: 1.15,
+            colors: <Color>[
+              AdColors.brand.withValues(alpha: 0.12),
+              AdColors.surface,
+            ],
           ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: AdSurfaceCard(
-              child: Column(
+        ),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AdSpacing.lg,
+              vertical: AdSpacing.xl,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: AdSurfaceCard(
+                showTouchlineAccent: true,
+                child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Align(
@@ -101,6 +114,7 @@ class SignUpScreen extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

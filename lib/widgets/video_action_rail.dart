@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/models/video.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
@@ -33,6 +34,9 @@ class VideoActionRail extends StatelessWidget {
     required this.onAddVideo,
     required this.onOpenProfile,
     required this.onFollowPublisher,
+    this.showFavoriteAction = false,
+    this.isFavorited = false,
+    this.onToggleFavorite,
   });
 
   static const double rightInset = 12;
@@ -63,6 +67,9 @@ class VideoActionRail extends StatelessWidget {
   final Future<void> Function()? onAddVideo;
   final Future<void> Function()? onOpenProfile;
   final Future<void> Function()? onFollowPublisher;
+  final bool showFavoriteAction;
+  final bool isFavorited;
+  final Future<void> Function()? onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +78,12 @@ class VideoActionRail extends StatelessWidget {
     final isFollowing = currentUser.followingsList.contains(video.uid);
     final isLiked = video.likes.contains(currentUser.uid);
     final hasReported = video.reports.contains(currentUser.uid);
+    final effectiveActionSpacing = showFavoriteAction && actionSpacing > 12
+        ? actionSpacing - 4
+        : actionSpacing;
+    final effectiveSectionSpacing = showFavoriteAction && sectionSpacing > 14
+        ? sectionSpacing - 4
+        : sectionSpacing;
 
     return Positioned(
       right: rightInset + safeRightInset,
@@ -95,7 +108,7 @@ class VideoActionRail extends StatelessWidget {
                   : VideoUiStrings.likeVideo,
               semanticValue: VideoUiStrings.likeCountValue(video.likes.length),
             ),
-            SizedBox(height: actionSpacing),
+            SizedBox(height: effectiveActionSpacing),
             _VideoRailActionButton(
               icon: Icons.share_rounded,
               color: isShareLoading ? Colors.white70 : Colors.white,
@@ -105,11 +118,35 @@ class VideoActionRail extends StatelessWidget {
               semanticLabel: VideoUiStrings.shareVideo,
               semanticValue: VideoUiStrings.shareCountValue(video.shareCount),
             ),
+            if (showFavoriteAction) ...[
+              SizedBox(height: effectiveActionSpacing),
+              _VideoRailActionButton(
+                icon: isFavorited
+                    ? Icons.bookmark_rounded
+                    : Icons.bookmark_border_rounded,
+                color: isFavorited ? AdColors.brand : AdColors.white,
+                label: isFavorited
+                    ? (AppLocalizations.of(context)
+                              ?.favoritesVideoRailSavedLabel ??
+                          'Suivi')
+                    : (AppLocalizations.of(context)?.favoritesVideoRailLabel ??
+                          'Favori'),
+                onTap: () => _run(onToggleFavorite),
+                emphasized: isFavorited,
+                semanticLabel: isFavorited
+                    ? (AppLocalizations.of(context)
+                              ?.favoritesVideoRailManageSemantic ??
+                          'Gérer ce joueur dans mes favoris')
+                    : (AppLocalizations.of(context)
+                              ?.favoritesVideoRailAddSemantic ??
+                          'Ajouter ce joueur aux favoris'),
+              ),
+            ],
             if (showProfileAction) ...[
-              SizedBox(height: sectionSpacing),
+              SizedBox(height: effectiveSectionSpacing),
               _buildProfileAction(isOwner: isOwner, isFollowing: isFollowing),
             ],
-            SizedBox(height: actionSpacing),
+            SizedBox(height: effectiveActionSpacing),
             _buildMoreAction(
               context: context,
               canDelete: canDelete,

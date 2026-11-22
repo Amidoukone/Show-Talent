@@ -45,8 +45,8 @@ service cloud.firestore {
       let requester = userDoc(request.auth.uid).data;
       return signedInAndActive() &&
         (userRole() == "recruteur" || userRole() == "club") &&
-        (requester.profileVerified == true ||
-          requester.profileVerificationStatus == "verified");
+        (requester.get("profileVerified", false) == true ||
+          requester.get("profileVerificationStatus", "") == "verified");
     }
 
     function isCurrentUserMinor() {
@@ -937,6 +937,92 @@ service cloud.firestore {
 
       match /followers/{followerUserId} {
         allow read, write: if false;
+      }
+
+      // Listes de favoris / shortlists privees des recruteurs, agents et clubs.
+      //
+      // Strictement reservees a leur proprietaire et aux roles habilites au
+      // recrutement (`recruteur`, `agent`, `club`) : un joueur ou un fan ne
+      // peut ni en creer ni en lire, et aucun tiers ne voit les listes ni les
+      // notes de scouting d'un autre compte.
+      //
+      // Placees en sous-collections de `users/{userId}` pour que la suppression
+      // d'un compte (`db.recursiveDelete` dans purgeAccountData) les efface
+      // automatiquement sans balayage supplementaire.
+      function canAccessFavoriteLists(ownerUid) {
+        return isOwner(ownerUid) && isRecruiterOrClub();
+      }
+
+      function favoriteListFieldsValid() {
+        return request.resource.data.name is string &&
+          request.resource.data.name.trim().size() > 0 &&
+          request.resource.data.name.size() <= 60 &&
+          (!("description" in request.resource.data) ||
+            (request.resource.data.description is string &&
+              request.resource.data.description.size() <= 200));
+      }
+
+      function canFavoritePlayer(targetPlayerUid) {
+        return targetPlayerUid is string &&
+          targetPlayerUid != request.auth.uid &&
+          hasActiveAccount(targetPlayerUid) &&
+          userDoc(targetPlayerUid).data.get("estActif", true) != false &&
+          userDoc(targetPlayerUid).data.get("role", "") == "joueur" &&
+          !isBlockedPair(request.auth.uid, targetPlayerUid) &&
+          (targetUserIsMinor(targetPlayerUid) ?
+            (isVerifiedRecruiter() &&
+              userDoc(targetPlayerUid).data.get("minorProfileApproved", false) == true &&
+              userDoc(targetPlayerUid).data.get("profilePublic", false) == true) :
+            (userDoc(targetPlayerUid).data.get("isMinorProfile", null) == false &&
+              userDoc(targetPlayerUid).data.get("profilePublic", true) != false));
+      }
+
+      function favoriteEntryPayloadValid(targetPlayerUid) {
+        return request.resource.data.playerUid == targetPlayerUid &&
+          request.resource.data.listIds is list &&
+          request.resource.data.listIds.size() <= 20 &&
+          request.resource.data.note is string &&
+          request.resource.data.note.size() <= 300;
+      }
+
+      match /favorite_lists/{listId} {
+        allow read: if canAccessFavoriteLists(userId);
+        allow create: if canAccessFavoriteLists(userId) &&
+          request.resource.data.keys().hasOnly([
+            "name",
+            "description",
+            "createdAt",
+            "updatedAt",
+          ]) &&
+          favoriteListFieldsValid() &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if canAccessFavoriteLists(userId) &&
+          changesOnly(["name", "description", "updatedAt"]) &&
+          favoriteListFieldsValid() &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if canAccessFavoriteLists(userId);
+      }
+
+      match /favorites/{playerUid} {
+        allow read: if canAccessFavoriteLists(userId);
+        allow create: if canAccessFavoriteLists(userId) &&
+          request.resource.data.keys().hasOnly([
+            "playerUid",
+            "listIds",
+            "note",
+            "createdAt",
+            "updatedAt",
+          ]) &&
+          canFavoritePlayer(playerUid) &&
+          favoriteEntryPayloadValid(playerUid) &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if canAccessFavoriteLists(userId) &&
+          changesOnly(["listIds", "note", "updatedAt"]) &&
+          favoriteEntryPayloadValid(playerUid) &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if canAccessFavoriteLists(userId);
       }
     }
 

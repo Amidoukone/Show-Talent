@@ -419,6 +419,7 @@ class _EventFormScreenState extends State<EventFormScreen> {
                           // decouper le document (meme limite que
                           // `profilePublic`, documentee dans firestore.rules).
                           SwitchListTile(
+                            tileColor: Colors.transparent,
                             contentPadding: EdgeInsets.zero,
                             title: Text(l10n.eventFormOpenRegistrationLabel),
                             subtitle: Text(

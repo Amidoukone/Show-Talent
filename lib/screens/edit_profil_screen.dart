@@ -662,14 +662,17 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       },
       child: Scaffold(
         backgroundColor: kSurface,
-        appBar: AdAppBar(title: l10n.editProfileAppBarTitle),
+        appBar: AdAppBar(
+          title: l10n.editProfileAppBarTitle,
+          showBottomDivider: true,
+        ),
         body: Theme(
           data: Theme.of(context).copyWith(
             inputDecorationTheme: inputTheme,
             elevatedButtonTheme: ElevatedButtonThemeData(
               style: ElevatedButton.styleFrom(
                 backgroundColor: kPrimary,
-                foregroundColor: Colors.white,
+                foregroundColor: AdColors.brandOn,
                 elevation: 2,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),

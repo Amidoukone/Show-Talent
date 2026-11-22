@@ -1327,5 +1327,126 @@
   "clubVideoRefusedTitle": "Refus enregistré",
   "clubVideoActionFailedTitle": "Action impossible",
   "messagingMediatedTitle": "Les échanges passent par Adfoot",
-  "messagingMediatedMessage": "Pour protéger les joueurs, les messages directs entre comptes sont fermés. Écrivez à Adfoot : nous transmettons aux personnes concernées et vous recontactons."
+  "messagingMediatedMessage": "Pour protéger les joueurs, les messages directs entre comptes sont fermés. Écrivez à Adfoot : nous transmettons aux personnes concernées et vous recontactons.",
+  "favoritesTitle": "Mes favoris",
+  "favoritesListsButtonLabel": "Mes listes de favoris",
+  "favoritesListsButtonWithCount": "Mes listes de favoris ({count})",
+  "@favoritesListsButtonWithCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "favoritesSubtitleEmpty": "Suivi de recrutement",
+  "favoritesSubtitleOne": "1 joueur suivi",
+  "favoritesSubtitleOther": "{count} joueurs suivis",
+  "@favoritesSubtitleOther": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "favoritesAllFilter": "Tous ({count})",
+  "@favoritesAllFilter": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "favoritesCreateListAction": "Nouvelle liste",
+  "favoritesEditListAction": "Modifier la liste",
+  "favoritesDeleteListAction": "Supprimer la liste",
+  "favoritesListNameLabel": "Nom de la liste",
+  "favoritesListNameHint": "Ex : Mercato été, Ailiers U20",
+  "favoritesListNameRequired": "Saisissez un nom pour cette liste.",
+  "favoritesListNameDuplicate": "Une liste portant ce nom existe déjà.",
+  "favoritesListDescriptionLabel": "Description (optionnelle)",
+  "favoritesListDescriptionHint": "Ex : Profils gauchers à revoir avant juin",
+  "favoritesListSuggestionsLabel": "Suggestions rapides",
+  "favoritesListSuggestionPriority": "Prioritaires",
+  "favoritesListSuggestionWatch": "À revoir",
+  "favoritesListSuggestionMercato": "Mercato",
+  "favoritesListSuggestionTrials": "Essais & détections",
+  "favoritesListSaveButton": "Enregistrer la liste",
+  "favoritesListCreateButton": "Créer la liste",
+  "favoritesListLimitReached": "Vous avez atteint la limite de 30 listes de favoris.",
+  "favoritesListCreatedTitle": "Liste créée",
+  "favoritesListCreatedMessage": "La liste « {name} » est prête.",
+  "@favoritesListCreatedMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesListUpdatedTitle": "Liste mise à jour",
+  "favoritesListUpdatedMessage": "Les modifications ont été enregistrées.",
+  "favoritesListDeletedTitle": "Liste supprimée",
+  "favoritesListDeletedMessage": "La liste a été supprimée. Les joueurs restent dans Tous vos favoris.",
+  "favoritesDeleteListConfirmTitle": "Supprimer « {name} » ?",
+  "@favoritesDeleteListConfirmTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesDeleteListConfirmMessage": "Cette liste sera supprimée définitivement. Les joueurs qu’elle contient resteront accessibles dans « Tous » avec leurs notes privées.",
+  "favoritesAddAction": "Ajouter aux favoris",
+  "favoritesManageAction": "Gérer dans mes favoris",
+  "favoritesSheetTitleAdd": "Ajouter aux favoris",
+  "favoritesSheetTitleEdit": "Gérer le favori",
+  "favoritesSheetListsSection": "Classer dans vos listes",
+  "favoritesSheetNoListsHint": "Aucune liste créée pour le moment. Vous pouvez enregistrer ce joueur directement ou créer votre première liste.",
+  "favoritesSheetNoteLabel": "Note privée de scouting",
+  "favoritesSheetNoteHint": "Pied fort, points forts, match observé, disponibilité...",
+  "favoritesSheetNotePrivateHelper": "Visible uniquement par vous.",
+  "favoritesSheetSaveButton": "Enregistrer",
+  "favoritesSheetRemoveButton": "Retirer des favoris",
+  "favoritesAddedTitle": "Ajouté aux favoris",
+  "favoritesAddedMessage": "{name} a été enregistré dans vos favoris.",
+  "@favoritesAddedMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesUpdatedTitle": "Favori mis à jour",
+  "favoritesUpdatedMessage": "Vos listes et votre note ont été enregistrées.",
+  "favoritesRemovedTitle": "Retiré des favoris",
+  "favoritesRemovedMessage": "Ce joueur a été retiré de vos favoris.",
+  "favoritesActionErrorTitle": "Action impossible",
+  "favoritesActionErrorMessage": "Impossible d’enregistrer cette modification pour le moment.",
+  "favoritesSearchHint": "Rechercher par nom, club ou note...",
+  "favoritesOpenOnlyFilter": "Ouverts aux opportunités",
+  "favoritesAllPositionsFilter": "Tous les postes",
+  "favoritesEmptyAllTitle": "Aucun joueur en favori",
+  "favoritesEmptyAllMessage": "Ajoutez des joueurs depuis la recherche de talents, un profil ou une vidéo pour construire vos listes de recrutement.",
+  "favoritesEmptyListTitle": "Liste vide",
+  "favoritesEmptyListMessage": "Ajoutez des joueurs à « {name} » depuis leur profil ou depuis « Tous ».",
+  "@favoritesEmptyListMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesEmptyFilterTitle": "Aucun résultat",
+  "favoritesEmptyFilterMessage": "Aucun joueur de cette liste ne correspond à vos filtres actuels.",
+  "favoritesUnavailablePlayerTitle": "Profil indisponible",
+  "favoritesUnavailablePlayerMessage": "Ce profil n’est plus accessible ou a été masqué.",
+  "favoritesRemoveEntryAction": "Retirer",
+  "favoritesProfileBannerTitle": "Dans vos favoris",
+  "favoritesProfileBannerEdit": "Modifier",
+  "favoritesProfileBannerNoList": "Enregistré sans liste spécifique",
+  "favoritesLoadErrorTitle": "Favoris indisponibles",
+  "favoritesLoadErrorMessage": "Impossible de charger vos listes de favoris pour le moment.",
+  "favoritesVideoRailLabel": "Favori",
+  "favoritesVideoRailSavedLabel": "Suivi",
+  "favoritesVideoRailAddSemantic": "Ajouter ce joueur aux favoris",
+  "favoritesVideoRailManageSemantic": "Gérer ce joueur dans mes favoris"
 }

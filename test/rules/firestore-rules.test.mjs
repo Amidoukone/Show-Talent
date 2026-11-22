@@ -24,7 +24,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   doc, getDoc, getDocs, collection, query, where, orderBy, limit, setDoc, updateDoc, deleteDoc,
-  serverTimestamp, increment, arrayUnion, writeBatch, deleteField,
+  serverTimestamp, increment, arrayUnion, arrayRemove, writeBatch, deleteField,
 } from 'firebase/firestore';
 
 const REPO = path.resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -1323,6 +1323,201 @@ await check("un joueur ecrit dans la file de destruction", 'deny', () =>
     uid: PLAYER,
     objectPath: 'identityDocuments/x/contractProofs/contract_1.pdf',
     purgeAfter: new Date('2030-01-01T00:00:00Z'),
+  }));
+
+/* ---------------- Listes de favoris (recruteurs / agents / clubs) ---------------- */
+
+await check('un recruteur cree une liste de favoris', 'allow', () =>
+  setDoc(doc(recruiter, 'users', RECRUITER, 'favorite_lists', 'list_mercato'), {
+    name: 'Mercato ete',
+    description: 'Attaquants prioritaires',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un recruteur renomme sa liste de favoris', 'allow', () =>
+  updateDoc(doc(recruiter, 'users', RECRUITER, 'favorite_lists', 'list_mercato'), {
+    name: 'Mercato hiver',
+    description: 'Ailiers prioritaires',
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un recruteur ne cree pas une liste au nom vide', 'deny', () =>
+  setDoc(doc(recruiter, 'users', RECRUITER, 'favorite_lists', 'list_empty'), {
+    name: '   ',
+    description: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un joueur ne peut pas creer de liste de favoris', 'deny', () =>
+  setDoc(doc(player, 'users', PLAYER, 'favorite_lists', 'list_player'), {
+    name: 'Ma liste',
+    description: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un tiers ne peut pas lire les listes de favoris dun recruteur', 'deny', () =>
+  getDoc(doc(player, 'users', RECRUITER, 'favorite_lists', 'list_mercato')));
+
+await check('un recruteur ajoute un joueur adulte public en favori', 'allow', () =>
+  setDoc(doc(recruiter, 'users', RECRUITER, 'favorites', RIVAL), {
+    playerUid: RIVAL,
+    listIds: ['list_mercato'],
+    note: 'Tres bon pied gauche',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un recruteur met a jour les listes et la note dun favori', 'allow', () =>
+  updateDoc(doc(recruiter, 'users', RECRUITER, 'favorites', RIVAL), {
+    listIds: [],
+    note: 'A revoir au prochain match',
+    updatedAt: serverTimestamp(),
+  }));
+
+// PLAYER a passe son profil en prive plus haut dans cette suite (L825).
+await check('un recruteur ne peut pas ajouter un joueur au profil prive en favori', 'deny', () =>
+  setDoc(doc(recruiter, 'users', RECRUITER, 'favorites', PLAYER), {
+    playerUid: PLAYER,
+    listIds: [],
+    note: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un recruteur ne peut pas mettre un autre recruteur en favori', 'deny', () =>
+  setDoc(doc(recruiter, 'users', RECRUITER, 'favorites', VERIFIED_SCOUT), {
+    playerUid: VERIFIED_SCOUT,
+    listIds: [],
+    note: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un recruteur non verifie ne peut pas ajouter un mineur en favori', 'deny', () =>
+  setDoc(doc(recruiter, 'users', RECRUITER, 'favorites', MINOR), {
+    playerUid: MINOR,
+    listIds: [],
+    note: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un recruteur verifie peut ajouter un mineur approuve en favori', 'allow', () =>
+  setDoc(doc(verifiedScout, 'users', VERIFIED_SCOUT, 'favorites', MINOR), {
+    playerUid: MINOR,
+    listIds: [],
+    note: 'Vu en tournoi U17',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un joueur ne peut pas lire les favoris dun recruteur', 'deny', () =>
+  getDoc(doc(player, 'users', RECRUITER, 'favorites', RIVAL)));
+
+await check('lire un favori inexistant renvoie absent et non refuse', 'allow', () =>
+  getDoc(doc(recruiter, 'users', RECRUITER, 'favorites', 'nonexistent_player_uid')));
+
+await check('supprimer une liste avec retrait atomique sur les favoris (batch arrayRemove)', 'allow', async () => {
+  await setDoc(doc(recruiter, 'users', RECRUITER, 'favorite_lists', 'list_batch'), {
+    name: 'Batch test',
+    description: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await updateDoc(doc(recruiter, 'users', RECRUITER, 'favorites', RIVAL), {
+    listIds: ['list_batch'],
+    updatedAt: serverTimestamp(),
+  });
+  const batch = writeBatch(recruiter);
+  batch.update(doc(recruiter, 'users', RECRUITER, 'favorites', RIVAL), {
+    listIds: arrayRemove('list_batch'),
+    updatedAt: serverTimestamp(),
+  });
+  batch.delete(doc(recruiter, 'users', RECRUITER, 'favorite_lists', 'list_batch'));
+  await batch.commit();
+});
+
+await check('un recruteur retire un joueur de ses favoris', 'allow', () =>
+  deleteDoc(doc(recruiter, 'users', RECRUITER, 'favorites', RIVAL)));
+
+await check('un recruteur supprime sa liste de favoris', 'allow', () =>
+  deleteDoc(doc(recruiter, 'users', RECRUITER, 'favorite_lists', 'list_mercato')));
+
+// Agents, clubs et fans : verifie les trois autres roles et le blocage.
+await env.withSecurityRulesDisabled(async (ctx) => {
+  const db = ctx.firestore();
+  for (const [uid, role] of [
+    ['fav_agent_1', 'agent'],
+    ['fav_club_1', 'club'],
+    ['fav_fan_1', 'fan'],
+  ]) {
+    await setDoc(doc(db, 'users', uid), {
+      ...embedded(uid, role),
+      profileSubmittedAt: new Date(),
+    });
+  }
+  await setDoc(doc(db, 'blocks', `fav_agent_1_${RIVAL}`), {
+    blockerUid: 'fav_agent_1',
+    blockedUid: RIVAL,
+    createdAt: new Date(),
+  });
+});
+
+const favAgent = env.authenticatedContext('fav_agent_1').firestore();
+const favClub = env.authenticatedContext('fav_club_1').firestore();
+const favFan = env.authenticatedContext('fav_fan_1').firestore();
+
+await check('un agent cree une liste de favoris', 'allow', () =>
+  setDoc(doc(favAgent, 'users', 'fav_agent_1', 'favorite_lists', 'agent_list'), {
+    name: 'Ailiers U21',
+    description: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un club cree une liste et ajoute un joueur adulte public', 'allow', async () => {
+  await setDoc(doc(favClub, 'users', 'fav_club_1', 'favorite_lists', 'club_list'), {
+    name: 'Recrutement ete',
+    description: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await setDoc(doc(favClub, 'users', 'fav_club_1', 'favorites', RIVAL), {
+    playerUid: RIVAL,
+    listIds: ['club_list'],
+    note: 'Cible prioritaire',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+});
+
+await check('un fan ne peut pas creer de liste de favoris', 'deny', () =>
+  setDoc(doc(favFan, 'users', 'fav_fan_1', 'favorite_lists', 'fan_list'), {
+    name: 'Mes joueurs',
+    description: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un agent ne peut pas ajouter un joueur bloque en favori', 'deny', () =>
+  setDoc(doc(favAgent, 'users', 'fav_agent_1', 'favorites', RIVAL), {
+    playerUid: RIVAL,
+    listIds: [],
+    note: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+await check('un agent ne peut pas ajouter un mineur en favori', 'deny', () =>
+  setDoc(doc(favAgent, 'users', 'fav_agent_1', 'favorites', MINOR), {
+    playerUid: MINOR,
+    listIds: [],
+    note: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   }));
 
 /* ---------------- Report ---------------- */

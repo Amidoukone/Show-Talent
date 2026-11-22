@@ -20,6 +20,7 @@ import '../widgets/ad_app_bar.dart';
 import '../widgets/ad_button.dart';
 import '../widgets/ad_dialogs.dart';
 import '../widgets/ad_feedback.dart';
+import '../widgets/ad_pitch_touchline.dart';
 import '../widgets/ad_state_panel.dart';
 import 'package:adfoot/services/app_logger.dart';
 
@@ -258,14 +259,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final currentUser = _resolvedCurrentUser;
     if (currentUser == null && _authSessionService.currentUser != null) {
       return Scaffold(
-        appBar: AdAppBar(title: l10n.chatLoadingTitle),
+        appBar: AdAppBar(
+          title: l10n.chatLoadingTitle,
+          showBottomDivider: true,
+        ),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
 
     if (currentUser == null) {
       return Scaffold(
-        appBar: AdAppBar(title: l10n.profileActionErrorTitle),
+        appBar: AdAppBar(
+          title: l10n.profileActionErrorTitle,
+          showBottomDivider: true,
+        ),
         body: Center(
           child: AdStatePanel.error(
             title: l10n.profileInvalidSessionTitle,
@@ -307,13 +314,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             onPressed: () => _handleBackNavigation(),
           ),
           titleSpacing: 0,
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(1),
-            child: Divider(
-              height: 1,
-              thickness: 1,
-              color: cs.outline.withValues(alpha: 0.35),
-            ),
+          bottom: const PreferredSize(
+            preferredSize: Size.fromHeight(1.2),
+            child: AdPitchTouchline(height: 1.2, intensity: 0.78),
           ),
           title: Row(
             children: [

@@ -320,16 +320,28 @@ class _LoginScreenState extends State<LoginScreen> {
 
     return Scaffold(
       backgroundColor: cs.surface,
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AdSpacing.lg,
-            vertical: AdSpacing.xl,
+      body: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: RadialGradient(
+            center: const Alignment(0, -0.85),
+            radius: 1.15,
+            colors: <Color>[
+              AdColors.brand.withValues(alpha: 0.12),
+              AdColors.surface,
+            ],
           ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: AdSurfaceCard(
-              child: Form(
+        ),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AdSpacing.lg,
+              vertical: AdSpacing.xl,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: AdSurfaceCard(
+                showTouchlineAccent: true,
+                child: Form(
                 key: _formKey,
                 autovalidateMode: AutovalidateMode.disabled,
                 child: Column(
@@ -482,6 +494,7 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

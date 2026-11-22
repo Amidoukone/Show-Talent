@@ -14,6 +14,7 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/users/user_repository.dart';
+import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_agency_badge.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
@@ -157,49 +158,40 @@ class _SelectUserScreenState extends State<SelectUserScreen> {
 
         return Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: cs.surface,
-                  borderRadius: BorderRadius.circular(AdRadius.md),
-                  border: Border.all(
-                    color: theme.dividerColor.withValues(alpha: 0.6),
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              decoration: const BoxDecoration(
+                color: AdColors.surfaceAlt,
+                border: Border(bottom: BorderSide(color: AdColors.divider)),
+              ),
+              child: TextField(
+                controller: searchController,
+                onChanged: (value) {
+                  searchTerm.value = value.trim().toLowerCase();
+                  _searchDebounce?.cancel();
+                  _searchDebounce = Timer(
+                    const Duration(milliseconds: 350),
+                    () => _loadDirectory(reset: true),
+                  );
+                },
+                decoration: InputDecoration(
+                  hintText: l10n.selectUserSearchHint,
+                  isDense: true,
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    color: cs.onSurface.withValues(alpha: 0.65),
                   ),
-                ),
-                child: TextField(
-                  controller: searchController,
-                  onChanged: (value) {
-                    searchTerm.value = value.trim().toLowerCase();
-                    _searchDebounce?.cancel();
-                    _searchDebounce = Timer(
-                      const Duration(milliseconds: 350),
-                      () => _loadDirectory(reset: true),
-                    );
-                  },
-                  decoration: InputDecoration(
-                    hintText: l10n.selectUserSearchHint,
-                    prefixIcon: Icon(
-                      Icons.search,
-                      color: cs.onSurface.withValues(alpha: 0.6),
-                    ),
-                    suffixIcon: searchTerm.value.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: l10n.commonClear,
-                            icon: const Icon(Icons.close_rounded),
-                            onPressed: () {
-                              searchController.clear();
-                              searchTerm.value = '';
-                              _loadDirectory(reset: true);
-                            },
-                          ),
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 14,
-                    ),
-                  ),
+                  suffixIcon: searchTerm.value.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: l10n.commonClear,
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () {
+                            searchController.clear();
+                            searchTerm.value = '';
+                            _loadDirectory(reset: true);
+                          },
+                        ),
                 ),
               ),
             ),

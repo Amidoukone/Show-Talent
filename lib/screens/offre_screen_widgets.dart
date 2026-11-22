@@ -52,15 +52,30 @@ class _StatusBadge extends StatelessWidget {
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(8),
-        border: const BorderSide(color: AdColors.divider).toBorder(),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
+        border: Border.all(color: fg.withValues(alpha: 0.3)),
       ),
-      child: Text(
-        _labelFor(l10n, normalized),
-        style: TextStyle(fontWeight: FontWeight.bold, color: fg),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            _labelFor(l10n, normalized),
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 12,
+              color: fg,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -90,19 +105,22 @@ class _FilterChip extends StatelessWidget {
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         visualDensity: VisualDensity.compact,
         labelPadding: const EdgeInsets.symmetric(horizontal: 8),
-        selectedColor: cs.primary.withValues(alpha: 0.18),
+        selectedColor: cs.primary.withValues(alpha: 0.16),
         backgroundColor: AdColors.surfaceCard,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AdRadius.pill),
+        ),
         labelStyle: TextStyle(
           color: selected ? cs.primary : cs.onSurface,
           fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+          fontSize: 13,
         ),
-        side: const BorderSide(color: AdColors.divider),
+        side: BorderSide(
+          color: selected
+              ? cs.primary.withValues(alpha: 0.55)
+              : AdColors.divider,
+        ),
       ),
     );
   }
-}
-
-extension _BorderSideX on BorderSide {
-  Border toBorder() => Border.fromBorderSide(this);
 }

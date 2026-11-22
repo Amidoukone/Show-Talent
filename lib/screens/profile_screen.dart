@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:adfoot/controller/block_controller.dart';
+import 'package:adfoot/controller/favorite_controller.dart';
 import 'package:adfoot/controller/follow_controller.dart';
 import 'package:adfoot/controller/profile_controller.dart';
 import 'package:adfoot/controller/auth_controller.dart';
@@ -35,12 +36,15 @@ import 'package:adfoot/videos/video_manager.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:adfoot/theme/ad_colors.dart';
+import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/utils/country_codes.dart';
 import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:adfoot/screens/club_squad_screen.dart';
+import 'package:adfoot/screens/favorites_screen.dart';
 import 'package:adfoot/widgets/club_link_pending_notice.dart';
 import 'package:adfoot/widgets/club_active_link_notice.dart';
+import 'package:adfoot/widgets/favorite_player_sheet.dart';
 import 'package:adfoot/widgets/profile_submission_notice.dart';
 import 'package:adfoot/widgets/club_video_consent_notice.dart';
 
@@ -375,6 +379,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   },
                 )
               else if (!isOwnProfile && currentUid != null) ...[
+                _buildFavoriteAppBarAction(user, l10n),
                 IconButton(
                   icon: Icon(
                     Icons.message,
@@ -477,6 +482,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
 
+                  // L'acces aux listes de favoris / shortlists, pour un
+                  // recruteur, un agent ou un club sur son propre profil.
+                  if (isOwnProfile &&
+                      !widget.isReadOnly &&
+                      user.canPublishOpportunities)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: _buildOwnFavoritesShortcut(l10n),
+                      ),
+                    ),
+
                   // L'acces a l'effectif, pour un club sur son propre profil.
                   //
                   // Affiche des que le compte est un club, habilite ou non :
@@ -511,6 +528,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           canMessage: canMessage,
                         ),
                       ),
+                    ),
+
+                  if (!isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: _buildPrivateFavoriteSummaryBanner(user, l10n),
                     ),
 
                   SliverToBoxAdapter(
@@ -1200,20 +1222,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final style = _profileLevelStyle(_badgeKindForLevel(user.profileLevel));
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
         color: style.backgroundColor,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
+        border: Border.all(color: style.borderColor),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(style.icon, color: style.foregroundColor, size: 18),
-          const SizedBox(width: 8),
+          Icon(style.icon, color: style.foregroundColor, size: 17),
+          const SizedBox(width: 7),
           Text(
             user.profileLevelLabel,
             style: TextStyle(
               color: style.foregroundColor,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1282,11 +1306,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
 
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: kPrimary.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: kPrimary.withValues(alpha: 0.2)),
+        borderRadius: BorderRadius.circular(AdRadius.md),
+        border: Border.all(color: kPrimary.withValues(alpha: 0.24)),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -1338,20 +1362,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
       title: l10n.profileNetworkSectionTitle,
       icon: Icons.people_outline,
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
-          _StatChip(
-            label: l10n.profileFollowersLabel,
-            value: user.followers,
-            onTap: () => Get.to(
-              () => FollowListScreen(uid: user.uid, listType: 'followers'),
+          Expanded(
+            child: _StatChip(
+              label: l10n.profileFollowersLabel,
+              value: user.followers,
+              onTap: () => Get.to(
+                () => FollowListScreen(uid: user.uid, listType: 'followers'),
+              ),
             ),
           ),
-          _StatChip(
-            label: l10n.profileFollowingLabel,
-            value: user.followings,
-            onTap: () => Get.to(
-              () => FollowListScreen(uid: user.uid, listType: 'followings'),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _StatChip(
+              label: l10n.profileFollowingLabel,
+              value: user.followings,
+              onTap: () => Get.to(
+                () => FollowListScreen(uid: user.uid, listType: 'followings'),
+              ),
             ),
           ),
         ],
@@ -1859,6 +1887,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.picture_as_pdf, color: Colors.red),
               title: Text(l10n.profileCvViewTitle),
               subtitle: Text(l10n.profileCvViewSubtitle),
@@ -1889,6 +1918,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.picture_as_pdf_outlined),
               title: Text(l10n.profileCvMissingTitle),
               subtitle: Text(l10n.profileCvMissingSubtitle),
@@ -1902,6 +1932,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.badge, color: Colors.blueGrey),
               title: Text(l10n.profilePassportViewTitle),
               subtitle: Text(l10n.profilePassportViewSubtitle),
@@ -1932,6 +1963,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.badge_outlined),
               title: Text(l10n.profilePassportMissingTitle),
               subtitle: Text(l10n.profilePassportMissingSubtitle),
@@ -1965,6 +1997,208 @@ class _ProfileScreenState extends State<ProfileScreen> {
           : l10n.profileAdvancedTitleRecruiter;
     }
     return l10n.profileAdvancedTitleDefault;
+  }
+
+  Widget _buildOwnFavoritesShortcut(AppLocalizations l10n) {
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    if (favoriteController == null) {
+      return AdButton(
+        label: l10n.favoritesListsButtonLabel,
+        leading: Icons.bookmarks_outlined,
+        kind: AdButtonKind.tonal,
+        onPressed: () => unawaited(Get.to(() => const FavoritesScreen())),
+      );
+    }
+
+    return Obx(() {
+      final count = favoriteController.totalFavoritesCount;
+      return AdButton(
+        label: count > 0
+            ? l10n.favoritesListsButtonWithCount(count)
+            : l10n.favoritesListsButtonLabel,
+        leading: count > 0
+            ? Icons.bookmarks_rounded
+            : Icons.bookmarks_outlined,
+        kind: AdButtonKind.tonal,
+        onPressed: () => unawaited(Get.to(() => const FavoritesScreen())),
+      );
+    });
+  }
+
+  Widget _buildFavoriteAppBarAction(AppUser user, AppLocalizations l10n) {
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    if (favoriteController == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Obx(() {
+      if (!favoriteController.canFavoriteTarget(user)) {
+        return const SizedBox.shrink();
+      }
+      final saved = favoriteController.isFavorite(user.uid);
+      return IconButton(
+        icon: Icon(
+          saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+          color: saved ? AdColors.brand : null,
+        ),
+        tooltip: saved ? l10n.favoritesManageAction : l10n.favoritesAddAction,
+        onPressed: () => unawaited(
+          showFavoritePlayerSheet(
+            context,
+            playerUid: user.uid,
+            player: user,
+            controller: favoriteController,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _buildPrivateFavoriteSummaryBanner(
+    AppUser user,
+    AppLocalizations l10n,
+  ) {
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    if (favoriteController == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Obx(() {
+      if (!favoriteController.canFavoriteTarget(user)) {
+        return const SizedBox.shrink();
+      }
+      final entry = favoriteController.entryFor(user.uid);
+      if (entry == null) {
+        return const SizedBox.shrink();
+      }
+      final assignedLists = favoriteController.listsForPlayer(user.uid);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AdRadius.md),
+          onTap: () => unawaited(
+            showFavoritePlayerSheet(
+              context,
+              playerUid: user.uid,
+              player: user,
+              controller: favoriteController,
+            ),
+          ),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AdColors.brand.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(AdRadius.md),
+              border: Border.all(
+                color: AdColors.brand.withValues(alpha: 0.28),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.bookmark_rounded,
+                      color: AdColors.brand,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        l10n.favoritesProfileBannerTitle,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                          color: AdColors.brand,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      l10n.favoritesProfileBannerEdit,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                        color: AdColors.brand,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                if (assignedLists.isNotEmpty)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: assignedLists.map((list) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AdColors.surfaceCard,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: AdColors.divider),
+                        ),
+                        child: Text(
+                          list.name,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      );
+                    }).toList(growable: false),
+                  )
+                else
+                  Text(
+                    l10n.favoritesProfileBannerNoList,
+                    style: const TextStyle(
+                      color: AdColors.onSurfaceMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                if (entry.hasNote) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.lock_outline_rounded,
+                          size: 13,
+                          color: AdColors.onSurfaceMuted,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          entry.note,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AdColors.onSurface,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    });
   }
 
   Widget _buildFollowMessageRow(
@@ -2165,7 +2399,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       decoration: BoxDecoration(
         color: AdColors.surfaceCardAlt,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.md),
         border: Border.all(color: AdColors.divider),
       ),
       child: Row(

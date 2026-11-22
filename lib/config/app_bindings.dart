@@ -6,6 +6,7 @@ import '../controller/auth_controller.dart';
 import '../controller/block_controller.dart';
 import '../controller/chat_controller.dart';
 import '../controller/event_controller.dart';
+import '../controller/favorite_controller.dart';
 import '../controller/follow_controller.dart';
 import '../controller/offre_controller.dart';
 import '../controller/user_controller.dart';
@@ -37,6 +38,7 @@ class AppBindings {
     _registerPermanent<UserController>(() => UserController());
     _registerPermanent<FollowController>(() => FollowController());
     _registerPermanent<BlockController>(() => BlockController());
+    _registerPermanent<FavoriteController>(() => FavoriteController());
     _registerPermanent<ChatController>(() => ChatController());
     _registerPermanent<EventController>(() => EventController());
     _registerPermanent<OffreController>(() => OffreController());

@@ -213,7 +213,9 @@ class _OffreScreenState extends State<OffreScreen> {
                           margin: const EdgeInsets.only(bottom: 12),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(AdRadius.lg),
-                            side: const BorderSide(color: AdColors.divider),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.065),
+                            ),
                           ),
                           elevation: 0,
                           child: InkWell(
@@ -795,11 +797,11 @@ class _OffreScreenState extends State<OffreScreen> {
   /// L'enveloppe commune des menus de la barre de filtres.
   Widget _buildDropdownShell({required Widget child}) {
     return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: AdColors.surfaceCard,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
         border: Border.all(color: AdColors.divider),
       ),
       child: DropdownButtonHideUnderline(child: child),
@@ -991,11 +993,32 @@ class _OffreScreenState extends State<OffreScreen> {
 
   Widget _buildChip(IconData icon, String label) {
     final cs = Theme.of(context).colorScheme;
-    return Chip(
-      avatar: Icon(icon, size: 16, color: cs.primary),
-      label: Text(label, style: TextStyle(color: cs.onSurface)),
-      backgroundColor: AdColors.surfaceCard,
-      side: const BorderSide(color: AdColors.divider),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: AdColors.surfaceCardAlt,
+        borderRadius: BorderRadius.circular(AdRadius.pill),
+        border: Border.all(color: AdColors.divider),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: cs.primary),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1011,10 +1034,10 @@ class _OffreScreenState extends State<OffreScreen> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
         color: AdColors.surfaceAlt,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.md),
         border: Border.all(color: AdColors.divider),
       ),
       child: Row(
@@ -1053,8 +1076,8 @@ class _OffreScreenState extends State<OffreScreen> {
       constraints: const BoxConstraints(minWidth: 140),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AdColors.surfaceCard,
-        borderRadius: BorderRadius.circular(8),
+        color: AdColors.surfaceCardAlt,
+        borderRadius: BorderRadius.circular(AdRadius.md),
         border: Border.all(color: AdColors.divider),
       ),
       child: Row(
@@ -1603,14 +1626,18 @@ class _OffreScreenState extends State<OffreScreen> {
 
     Get.bottomSheet(
       SafeArea(
-        child: Container(
+        child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxHeight),
-          decoration: const BoxDecoration(
+          child: Material(
             color: AdColors.surfaceAlt,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-            border: Border(top: BorderSide(color: AdColors.divider)),
-          ),
-          child: SingleChildScrollView(
+            clipBehavior: Clip.antiAlias,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(AdRadius.xl),
+              ),
+              side: BorderSide(color: AdColors.divider),
+            ),
+            child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1785,6 +1812,7 @@ class _OffreScreenState extends State<OffreScreen> {
               ],
             ),
           ),
+          ),
         ),
       ),
       isScrollControlled: true,
@@ -1806,15 +1834,20 @@ class _OffreScreenState extends State<OffreScreen> {
             sorted.sort((a, b) => a.nom.compareTo(b.nom));
           }
 
-          return Container(
-            padding: const EdgeInsets.all(16),
-            decoration: const BoxDecoration(
-              color: AdColors.surfaceAlt,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+          return Material(
+            color: AdColors.surfaceAlt,
+            clipBehavior: Clip.antiAlias,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(AdRadius.xl),
+              ),
+              side: BorderSide(color: AdColors.divider),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -1855,6 +1888,7 @@ class _OffreScreenState extends State<OffreScreen> {
                       final valid = _isValidPhotoUrl(candidat.photoProfil);
 
                       return ListTile(
+                        tileColor: Colors.transparent,
                         contentPadding: EdgeInsets.zero,
                         leading: AdAvatar(
                           backgroundColor: AdColors.surfaceCardAlt,
@@ -1887,7 +1921,8 @@ class _OffreScreenState extends State<OffreScreen> {
                       );
                     },
                   ),
-              ],
+                ],
+              ),
             ),
           );
         },

@@ -179,13 +179,12 @@ class _EventListScreenState extends State<EventListScreen> {
                           color: AdColors.surfaceCard,
                           clipBehavior: Clip.antiAlias,
                           elevation: 0,
-                          margin: const EdgeInsets.symmetric(
-                            vertical: 6,
-                            horizontal: 6,
-                          ),
+                          margin: const EdgeInsets.only(bottom: 12),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(AdRadius.lg),
-                            side: const BorderSide(color: AdColors.divider),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.065),
+                            ),
                           ),
                           child: InkWell(
                             onTap: () => _openEventDetails(event),
@@ -863,11 +862,11 @@ class _EventListScreenState extends State<EventListScreen> {
 
   Widget _buildDropdownShell({required Widget child}) {
     return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: AdColors.surfaceCard,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
         border: Border.all(color: AdColors.divider),
       ),
       child: DropdownButtonHideUnderline(child: child),
@@ -906,11 +905,32 @@ class _EventListScreenState extends State<EventListScreen> {
   Widget _buildChip(IconData icon, String label) {
     final cs = Theme.of(context).colorScheme;
 
-    return Chip(
-      avatar: Icon(icon, size: 16, color: cs.primary),
-      label: Text(label, style: TextStyle(color: cs.onSurface)),
-      backgroundColor: AdColors.surfaceCard,
-      side: const BorderSide(color: AdColors.divider),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: AdColors.surfaceCardAlt,
+        borderRadius: BorderRadius.circular(AdRadius.pill),
+        border: Border.all(color: AdColors.divider),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: cs.primary),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: cs.onSurface,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -924,33 +944,43 @@ class _EventListScreenState extends State<EventListScreen> {
         ? AdColors.warning
         : AdColors.onSurfaceMuted;
 
-    return Row(
-      children: [
-        Icon(
-          expired ? Icons.timer_off_outlined : Icons.event,
-          size: 16,
-          color: color,
-        ),
-        const SizedBox(width: 4),
-        Expanded(
-          child: Text(
-            l10n.offreDateSummaryLabel(
-              l10n.eventDateRangeLabel(
-                DateFormat('dd MMM yyyy').format(event.dateDebut),
-                DateFormat('dd MMM yyyy').format(event.dateFin),
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: AdColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(AdRadius.md),
+        border: Border.all(color: AdColors.divider),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            expired ? Icons.timer_off_outlined : Icons.event,
+            size: 16,
+            color: color,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              l10n.offreDateSummaryLabel(
+                l10n.eventDateRangeLabel(
+                  DateFormat('dd MMM yyyy').format(event.dateDebut),
+                  DateFormat('dd MMM yyyy').format(event.dateFin),
+                ),
+                _eventTimingSummary(event),
               ),
-              _eventTimingSummary(event),
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 14,
-              color: color,
-              fontWeight: expired || soon ? FontWeight.w700 : null,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                color: color,
+                fontWeight: expired || soon ? FontWeight.w700 : null,
+                height: 1.25,
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1307,15 +1337,30 @@ class _StatusBadge extends StatelessWidget {
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(12),
-        border: const BorderSide(color: AdColors.divider).toBorder(),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
+        border: Border.all(color: fg.withValues(alpha: 0.3)),
       ),
-      child: Text(
-        _labelFor(l10n, normalized),
-        style: TextStyle(fontWeight: FontWeight.bold, color: fg),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            _labelFor(l10n, normalized),
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 12,
+              color: fg,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1345,18 +1390,22 @@ class _FilterChip extends StatelessWidget {
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         visualDensity: VisualDensity.compact,
         labelPadding: const EdgeInsets.symmetric(horizontal: 8),
-        selectedColor: cs.primary.withValues(alpha: 0.18),
+        selectedColor: cs.primary.withValues(alpha: 0.16),
         backgroundColor: AdColors.surfaceCard,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AdRadius.pill),
+        ),
         labelStyle: TextStyle(
           color: selected ? cs.primary : cs.onSurface,
           fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+          fontSize: 13,
         ),
-        side: const BorderSide(color: AdColors.divider),
+        side: BorderSide(
+          color: selected
+              ? cs.primary.withValues(alpha: 0.55)
+              : AdColors.divider,
+        ),
       ),
     );
   }
-}
-
-extension _BorderSideX on BorderSide {
-  Border toBorder() => Border.fromBorderSide(this);
 }

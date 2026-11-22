@@ -56,6 +56,8 @@ class AppTheme {
         backgroundColor: Colors.transparent,
         foregroundColor: AdColors.onSurface,
         elevation: 0,
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
         centerTitle: false,
         titleTextStyle: TextStyle(
           color: AdColors.onSurface,
@@ -205,20 +207,50 @@ class AppTheme {
       ),
       chipTheme: ChipThemeData(
         backgroundColor: AdColors.surfaceCard,
-        selectedColor: AdColors.brand.withValues(alpha: 0.18),
+        selectedColor: AdColors.brand.withValues(alpha: 0.16),
         disabledColor: AdColors.disabled.withValues(alpha: 0.2),
+        checkmarkColor: AdColors.brand,
         labelStyle: const TextStyle(
           color: AdColors.onSurface,
           fontWeight: FontWeight.w600,
+          fontSize: 13,
         ),
         secondaryLabelStyle: const TextStyle(
           color: AdColors.brand,
           fontWeight: FontWeight.w700,
+          fontSize: 13,
         ),
-        side: const BorderSide(color: AdColors.divider),
+        side: WidgetStateBorderSide.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return BorderSide(
+              color: AdColors.brand.withValues(alpha: 0.55),
+              width: 1.1,
+            );
+          }
+          return const BorderSide(color: AdColors.divider);
+        }),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AdRadius.pill),
         ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: AdColors.surfaceCard,
+        surfaceTintColor: Colors.transparent,
+        elevation: AdElevation.medium,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AdRadius.md),
+          side: const BorderSide(color: AdColors.divider),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: AdColors.surfaceCard,
+        surfaceTintColor: Colors.transparent,
+      ),
+      tabBarTheme: const TabBarThemeData(
+        dividerColor: AdColors.divider,
+        labelColor: AdColors.brand,
+        unselectedLabelColor: AdColors.onSurfaceMuted,
+        indicatorColor: AdColors.brand,
       ),
       iconTheme: const IconThemeData(color: AdColors.onSurface),
       dividerColor: AdColors.divider,

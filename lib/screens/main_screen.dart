@@ -24,6 +24,7 @@ import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
+import 'package:adfoot/widgets/ad_pitch_touchline.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -774,21 +775,7 @@ class _MainScreenState extends State<MainScreen> {
                     // fading to a barely-there off-white at both ends -- the
                     // same restraint as the Publier button's fringe, not a
                     // literal painted line.
-                    Container(
-                      height: 1.2,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: <Color>[
-                            AdColors.onSurface.withValues(alpha: 0),
-                            AdColors.onSurface.withValues(alpha: 0.3),
-                            AdColors.brand.withValues(alpha: 0.45),
-                            AdColors.onSurface.withValues(alpha: 0.3),
-                            AdColors.onSurface.withValues(alpha: 0),
-                          ],
-                          stops: const <double>[0, 0.22, 0.5, 0.78, 1],
-                        ),
-                      ),
-                    ),
+                    const AdPitchTouchline(),
                     _NavBarTextScale(
                       child: BottomNavigationBar(
                         backgroundColor: Colors.transparent,

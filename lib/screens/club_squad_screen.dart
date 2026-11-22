@@ -8,6 +8,7 @@ import 'package:adfoot/screens/add_video.dart';
 import 'package:adfoot/screens/club_player_declaration_screen.dart';
 import 'package:adfoot/services/clubs/club_link_repository.dart';
 import 'package:adfoot/theme/ad_colors.dart';
+import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
 import 'package:adfoot/widgets/ad_button.dart';
 import 'package:adfoot/widgets/ad_state_panel.dart';
@@ -107,11 +108,12 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
         .join(' · ');
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AdColors.surfaceCard,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(AdRadius.lg),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.065)),
       ),
       child: Row(
         children: [
@@ -167,7 +169,7 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
     final l10n = AppLocalizations.of(context)!;
 
     return Scaffold(
-      appBar: AdAppBar(title: l10n.clubSquadTitle),
+      appBar: AdAppBar(title: l10n.clubSquadTitle, showBottomDivider: true),
       body: SafeArea(
         child: Column(
           children: [

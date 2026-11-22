@@ -99,7 +99,10 @@ class _ClubVideoPreviewScreenState extends State<ClubVideoPreviewScreen>
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return Scaffold(
-      appBar: AdAppBar(title: l10n.clubVideoPreviewTitle),
+      appBar: AdAppBar(
+        title: l10n.clubVideoPreviewTitle,
+        showBottomDivider: true,
+      ),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),

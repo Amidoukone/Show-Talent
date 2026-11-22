@@ -661,15 +661,30 @@ class _StatusBadge extends StatelessWidget {
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AdColors.divider),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
+        border: Border.all(color: fg.withValues(alpha: 0.3)),
       ),
-      child: Text(
-        _labelFor(l10n, normalized),
-        style: TextStyle(fontWeight: FontWeight.w800, color: fg),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            _labelFor(l10n, normalized),
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 12,
+              color: fg,
+            ),
+          ),
+        ],
       ),
     );
   }

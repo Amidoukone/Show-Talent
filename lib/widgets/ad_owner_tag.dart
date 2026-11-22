@@ -5,6 +5,7 @@ import 'package:get/get.dart';
 import '../models/user.dart';
 import '../screens/profile_screen.dart';
 import '../theme/ad_colors.dart';
+import '../theme/ad_tokens.dart';
 
 /// Compact tag shown instead of a full author/organiser identity block on
 /// your own content (offer, event...) -- seeing your own name/photo on
@@ -22,17 +23,17 @@ class AdOwnerTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: AdColors.brand.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
         border: Border.all(color: AdColors.brand.withValues(alpha: 0.32)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, size: 14, color: AdColors.brand),
-          const SizedBox(width: 4),
+          const SizedBox(width: 5),
           Text(
             label,
             style: const TextStyle(

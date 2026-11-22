@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/contact_intake.dart';
 import 'package:adfoot/models/user.dart';
+import 'package:adfoot/theme/ad_colors.dart';
+import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_button.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -160,15 +162,14 @@ class _ContactIntakeSheetState extends State<ContactIntakeSheet> {
       bottom: false,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: sheetMaxHeight),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: cs.surface,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(16),
+        child: Material(
+          color: AdColors.surfaceCard,
+          clipBehavior: Clip.antiAlias,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(AdRadius.xl),
             ),
-            border: Border(
-              top: BorderSide(color: cs.outline.withValues(alpha: 0.22)),
-            ),
+            side: BorderSide(color: AdColors.divider),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,

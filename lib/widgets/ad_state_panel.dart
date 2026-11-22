@@ -55,13 +55,16 @@ class AdStatePanel extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 48,
-            height: 48,
+            width: 54,
+            height: 54,
             decoration: BoxDecoration(
               color: AdColors.brand.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AdRadius.pill),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: AdColors.brand.withValues(alpha: 0.28),
+              ),
             ),
-            child: Icon(icon, color: AdColors.brand, size: 24),
+            child: Icon(icon, color: AdColors.brand, size: 25),
           ),
           const SizedBox(height: AdSpacing.md),
           Text(
@@ -75,7 +78,8 @@ class AdStatePanel extends StatelessWidget {
             textAlign: TextAlign.center,
             style: textTheme.bodyMedium?.copyWith(
               color: AdColors.onSurfaceMuted,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w500,
+              height: 1.4,
             ),
           ),
           if (action != null) ...[

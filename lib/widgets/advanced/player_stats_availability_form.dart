@@ -314,6 +314,7 @@ class PlayerStatsAvailabilityFormState
 
             const SizedBox(height: 20),
             SwitchListTile(
+              tileColor: Colors.transparent,
               contentPadding: EdgeInsets.zero,
               value: _openToTrials,
               title: Text(l10n.profileOpenToOpportunitiesLabel),

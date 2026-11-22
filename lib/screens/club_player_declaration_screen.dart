@@ -235,7 +235,10 @@ class _ClubPlayerDeclarationScreenState
     final birthDate = _birthDate;
 
     return Scaffold(
-      appBar: AdAppBar(title: l10n.clubDeclareTitle),
+      appBar: AdAppBar(
+        title: l10n.clubDeclareTitle,
+        showBottomDivider: true,
+      ),
       body: SafeArea(
         child: Form(
           key: _formKey,

@@ -1,7 +1,12 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+
+import 'package:adfoot/controller/favorite_controller.dart';
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/screens/event_list_screen.dart';
+import 'package:adfoot/screens/favorites_screen.dart';
 import 'package:adfoot/screens/offre_screen.dart';
 import 'package:adfoot/screens/talent_search_screen.dart';
 import 'package:adfoot/theme/ad_colors.dart';
@@ -121,15 +126,21 @@ class _OpportunitiesScreenState extends State<OpportunitiesScreen>
             ? l10n.opportunitiesSubtitleWithPlayers
             : l10n.opportunitiesSubtitleDefault,
         showBottomDivider: false,
+        actions: widget.showTalentSearch
+            ? <Widget>[_FavoritesActionButton(tooltip: l10n.favoritesTitle)]
+            : null,
         bottom: TabBar(
           controller: _tabController,
           labelColor: AdColors.brand,
           unselectedLabelColor: AdColors.onSurfaceMuted,
           indicatorColor: AdColors.brand,
-          indicatorWeight: 3,
+          indicatorWeight: 2.5,
+          indicatorSize: TabBarIndicatorSize.label,
+          dividerColor: AdColors.divider,
           labelStyle: const TextStyle(
             fontWeight: FontWeight.w800,
             fontSize: 14,
+            letterSpacing: 0.1,
           ),
           unselectedLabelStyle: const TextStyle(
             fontWeight: FontWeight.w700,
@@ -160,5 +171,67 @@ class _OpportunitiesScreenState extends State<OpportunitiesScreen>
       return const SizedBox.shrink();
     }
     return child;
+  }
+}
+
+class _FavoritesActionButton extends StatelessWidget {
+  const _FavoritesActionButton({required this.tooltip});
+
+  final String tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    if (favoriteController == null) {
+      return IconButton(
+        icon: const Icon(Icons.bookmarks_outlined),
+        tooltip: tooltip,
+        onPressed: () => unawaited(Get.to(() => const FavoritesScreen())),
+      );
+    }
+
+    return Obx(() {
+      final count = favoriteController.totalFavoritesCount;
+      return IconButton(
+        tooltip: tooltip,
+        onPressed: () => unawaited(Get.to(() => const FavoritesScreen())),
+        icon: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Icon(
+              count > 0
+                  ? Icons.bookmarks_rounded
+                  : Icons.bookmarks_outlined,
+              color: count > 0 ? AdColors.brand : null,
+            ),
+            if (count > 0)
+              Positioned(
+                right: -6,
+                top: -5,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AdColors.brand,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    count > 99 ? '99+' : '$count',
+                    style: const TextStyle(
+                      color: AdColors.brandOn,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    });
   }
 }

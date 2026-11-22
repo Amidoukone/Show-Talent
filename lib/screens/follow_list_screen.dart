@@ -232,6 +232,7 @@ class _FollowListScreenState extends State<FollowListScreen> {
                   child: AdSurfaceCard(
                     padding: EdgeInsets.zero,
                     child: ListTile(
+                      tileColor: Colors.transparent,
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: AdSpacing.md,
                         vertical: AdSpacing.xs,

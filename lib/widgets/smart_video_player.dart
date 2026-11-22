@@ -13,6 +13,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:video_player/video_player.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'package:adfoot/controller/favorite_controller.dart';
 import 'package:adfoot/controller/follow_controller.dart';
 import 'package:adfoot/utils/football_vocabulary_labels.dart';
 import 'package:adfoot/screens/add_video.dart';
@@ -31,6 +32,7 @@ import 'package:adfoot/widgets/tiktok_video_player.dart';
 import 'package:adfoot/models/video.dart';
 import 'package:adfoot/controller/video_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
+import 'package:adfoot/widgets/favorite_player_sheet.dart';
 import 'package:adfoot/widgets/video_action_rail.dart';
 import 'package:adfoot/widgets/video_metadata_overlay.dart';
 import 'package:adfoot/widgets/video_share_sheet.dart';
@@ -1387,39 +1389,91 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
     if (currentUser == null) return const SizedBox();
 
     final media = MediaQuery.of(context);
-    return VideoActionRail(
-      video: _video,
-      currentUser: currentUser,
-      publisher: userController.usersCache[widget.video.uid],
-      bottomOffset: _videoOverlayBottomOffset(media),
-      safeRightInset: media.viewPadding.right,
-      actionSpacing: VideoOverlayMetrics.actionSpacing(media),
-      sectionSpacing: VideoOverlayMetrics.sectionSpacing(media),
-      showDeleteAction: widget.showDeleteAction,
-      showProfileAction: widget.showProfileAction,
-      // The like stays deliberately un-spinnered: it is optimistic, so the
-      // heart has already changed and a spinner over it would only contradict
-      // what the user can see.
-      isLikeLoading: false,
-      isShareLoading: _actions.isRunning(VideoAction.share),
-      isReportLoading: _actions.isRunning(VideoAction.report),
-      isDeleteLoading: _actions.isRunning(VideoAction.delete),
-      isAddVideoLoading: _actions.isRunning(VideoAction.addVideo),
-      isFollowLoading: _actions.isRunning(VideoAction.follow),
-      onDelete: () async => _confirmDelete(context),
-      onLike: () => _actions.toggleLike(
-        video: widget.video,
-        userId: currentUser.uid,
-      ),
-      onShare: () => _openShareOptions(context),
-      onReport: () async => _confirmReport(context, currentUser.uid),
-      onAddVideo: () => _openAddVideo(videoController),
-      onOpenProfile: () => _openPublisherProfile(currentUser.uid),
-      onFollowPublisher: () => _actions.followPublisher(
-        video: widget.video,
-        currentUserId: currentUser.uid,
-        isAlreadyFollowing:
-            currentUser.followingsList.contains(widget.video.uid),
+    final publisher = userController.usersCache[widget.video.uid];
+    final subjectPlayerUid = _video.playerUid?.trim().isNotEmpty == true
+        ? _video.playerUid!.trim()
+        : _video.uid.trim();
+    final subjectPlayer =
+        userController.usersCache[subjectPlayerUid] ??
+        (subjectPlayerUid == widget.video.uid ? publisher : null);
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    final canBookmarkSubject =
+        favoriteController != null &&
+        favoriteController.canUseFavorites &&
+        subjectPlayerUid.isNotEmpty &&
+        subjectPlayerUid != currentUser.uid &&
+        !favoriteController.isBlockedPlayer(subjectPlayerUid) &&
+        (subjectPlayer != null
+            ? favoriteController.canFavoriteTarget(subjectPlayer)
+            : (_video.playerUid?.trim().isNotEmpty == true ||
+                  publisher == null ||
+                  publisher.isPlayer));
+
+    Widget buildRail({required bool isFavorited}) {
+      return VideoActionRail(
+        video: _video,
+        currentUser: currentUser,
+        publisher: publisher,
+        bottomOffset: _videoOverlayBottomOffset(media),
+        safeRightInset: media.viewPadding.right,
+        actionSpacing: VideoOverlayMetrics.actionSpacing(media),
+        sectionSpacing: VideoOverlayMetrics.sectionSpacing(media),
+        showDeleteAction: widget.showDeleteAction,
+        showProfileAction: widget.showProfileAction,
+        // The like stays deliberately un-spinnered: it is optimistic, so the
+        // heart has already changed and a spinner over it would only contradict
+        // what the user can see.
+        isLikeLoading: false,
+        isShareLoading: _actions.isRunning(VideoAction.share),
+        isReportLoading: _actions.isRunning(VideoAction.report),
+        isDeleteLoading: _actions.isRunning(VideoAction.delete),
+        isAddVideoLoading: _actions.isRunning(VideoAction.addVideo),
+        isFollowLoading: _actions.isRunning(VideoAction.follow),
+        showFavoriteAction: canBookmarkSubject,
+        isFavorited: isFavorited,
+        onToggleFavorite: canBookmarkSubject
+            ? () async {
+                await _videoManager.pauseAll(widget.contextKey);
+                if (!mounted || _isDisposed) return;
+                await showFavoritePlayerSheet(
+                  context,
+                  playerUid: subjectPlayerUid,
+                  player: subjectPlayer,
+                  controller: favoriteController,
+                );
+                if (mounted && !_isDisposed) {
+                  _scheduleMaybePlay();
+                }
+              }
+            : null,
+        onDelete: () async => _confirmDelete(context),
+        onLike: () => _actions.toggleLike(
+          video: widget.video,
+          userId: currentUser.uid,
+        ),
+        onShare: () => _openShareOptions(context),
+        onReport: () async => _confirmReport(context, currentUser.uid),
+        onAddVideo: () => _openAddVideo(videoController),
+        onOpenProfile: () => _openPublisherProfile(currentUser.uid),
+        onFollowPublisher: () => _actions.followPublisher(
+          video: widget.video,
+          currentUserId: currentUser.uid,
+          isAlreadyFollowing: currentUser.followingsList.contains(
+            widget.video.uid,
+          ),
+        ),
+      );
+    }
+
+    if (!canBookmarkSubject) {
+      return buildRail(isFavorited: false);
+    }
+
+    return Obx(
+      () => buildRail(
+        isFavorited: favoriteController.isFavorite(subjectPlayerUid),
       ),
     );
   }

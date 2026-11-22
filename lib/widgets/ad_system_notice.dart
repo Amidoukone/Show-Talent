@@ -61,9 +61,13 @@ class AdSystemNotice extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.12),
+        color: Color.alphaBlend(
+          accent.withValues(alpha: 0.14),
+          AdColors.surfaceCardAlt,
+        ),
         borderRadius: BorderRadius.circular(AdRadius.md),
-        border: Border.all(color: accent.withValues(alpha: 0.32)),
+        border: Border.all(color: accent.withValues(alpha: 0.36)),
+        boxShadow: AdShadows.card(Colors.black),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,

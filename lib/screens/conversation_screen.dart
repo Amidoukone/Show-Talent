@@ -10,6 +10,8 @@ import '../l10n/generated/app_localizations.dart';
 import '../models/user.dart';
 import '../services/auth/auth_session_service.dart';
 import '../services/messaging_policy_service.dart';
+import '../theme/ad_colors.dart';
+import '../theme/ad_tokens.dart';
 import '../widgets/ad_app_bar.dart';
 import '../widgets/ad_button.dart';
 import '../widgets/ad_dialogs.dart';
@@ -387,24 +389,24 @@ class _ConversationCard extends StatelessWidget {
       duration: const Duration(milliseconds: 180),
       curve: Curves.easeInOut,
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(8),
+        color: AdColors.surfaceCard,
+        borderRadius: BorderRadius.circular(AdRadius.lg),
         border: Border.all(
           color: isUnread
-              ? theme.colorScheme.primary.withValues(alpha: 0.5)
-              : theme.dividerColor.withValues(alpha: 0.8),
-          width: 1.1,
+              ? theme.colorScheme.primary.withValues(alpha: 0.55)
+              : Colors.white.withValues(alpha: 0.065),
+          width: isUnread ? 1.2 : 1.0,
         ),
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.lg),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
           onTap: onTap,
           onLongPress: onLongPress,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(14),
             child: Row(
               children: [
                 _Avatar(
@@ -475,7 +477,7 @@ class _ConversationCard extends StatelessWidget {
         padding: const EdgeInsets.only(right: 18),
         decoration: BoxDecoration(
           color: theme.colorScheme.error.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
         ),
         child: const Icon(Icons.delete_outline, color: Colors.white),
       ),
@@ -544,15 +546,15 @@ class _UnreadBadge extends StatelessWidget {
     final shown = count > 99 ? "99+" : "$count";
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: theme.colorScheme.primary,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
       ),
       child: Text(
         shown,
         style: const TextStyle(
-          color: Colors.white,
+          color: AdColors.brandOn,
           fontSize: 11,
           fontWeight: FontWeight.w900,
         ),
@@ -602,13 +604,13 @@ class _InfoCard extends StatelessWidget {
     final theme = Theme.of(context);
 
     return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(8),
+      color: AdColors.surfaceCard,
+      borderRadius: BorderRadius.circular(AdRadius.lg),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: theme.dividerColor.withValues(alpha: 0.6)),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.065)),
         ),
         child: Row(
           children: [
@@ -666,13 +668,13 @@ class _SkeletonConversationTile extends StatelessWidget {
     );
 
     return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(8),
+      color: AdColors.surfaceCard,
+      borderRadius: BorderRadius.circular(AdRadius.lg),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: theme.dividerColor.withValues(alpha: 0.6)),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.065)),
         ),
         child: Row(
           children: [

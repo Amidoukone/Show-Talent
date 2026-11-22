@@ -222,7 +222,10 @@ class _ClubLinkConfirmationScreenState
     final clubName = _link.clubName ?? l10n.clubLinkUnknownClub;
 
     return Scaffold(
-      appBar: AdAppBar(title: l10n.clubLinkConfirmationTitle),
+      appBar: AdAppBar(
+        title: l10n.clubLinkConfirmationTitle,
+        showBottomDivider: true,
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
