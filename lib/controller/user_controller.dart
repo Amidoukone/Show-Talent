@@ -459,16 +459,10 @@ class UserController extends GetxController with WidgetsBindingObserver {
 
   Future<void> signOut() async {
     try {
-      await _syncCurrentUserAccessWatch(null);
-      await _stopAllUsersWatch();
+      await _stopSessionWatches();
       await NotificationService.clearCurrentUserToken();
       await _authSessionService.signOut();
-      EmailLinkHandler.resetForNewSession();
-      if (Get.isRegistered<AuthController>()) {
-        Get.find<AuthController>().resetSessionState();
-      }
-      _hasAttemptedHydration.value = false;
-      _user.value = null;
+      _resetLocalSessionState();
     } catch (error, st) {
       AppLogger.warning(
         'signOut error: $error',
@@ -482,8 +476,16 @@ class UserController extends GetxController with WidgetsBindingObserver {
 
   /// Clears local session watchers and caches after server-side self-deletion.
   Future<void> clearLocalSessionAfterDeletion() async {
+    await _stopSessionWatches();
+    _resetLocalSessionState();
+  }
+
+  Future<void> _stopSessionWatches() async {
     await _syncCurrentUserAccessWatch(null);
     await _stopAllUsersWatch();
+  }
+
+  void _resetLocalSessionState() {
     EmailLinkHandler.resetForNewSession();
     if (Get.isRegistered<AuthController>()) {
       Get.find<AuthController>().resetSessionState();

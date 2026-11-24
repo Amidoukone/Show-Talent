@@ -531,11 +531,13 @@ export async function purgeAccountData(uid: string): Promise<void> {
     await deleteDocsInChunks(ownedEvents.docs.map((doc) => doc.ref));
   }
   await deleteManagedConversations(uid);
-  await deleteOwnedDocs("contact_intakes", "requesterUid", uid);
-  await deleteOwnedDocs("contact_intakes", "targetUid", uid);
-  await deleteOwnedDocs("contact_leak_reports", "ownerUid", uid);
-  await deleteOwnedDocs("blocks", "blockerUid", uid);
-  await deleteOwnedDocs("blocks", "blockedUid", uid);
+  await Promise.all([
+    deleteOwnedDocs("contact_intakes", "requesterUid", uid),
+    deleteOwnedDocs("contact_intakes", "targetUid", uid),
+    deleteOwnedDocs("contact_leak_reports", "ownerUid", uid),
+    deleteOwnedDocs("blocks", "blockerUid", uid),
+    deleteOwnedDocs("blocks", "blockedUid", uid),
+  ]);
   await cleanupFollowReferences(uid);
   await deleteOwnedDocs("player_club_links", "playerUid", uid);
   // Closing a club also closes its links without erasing a different club.

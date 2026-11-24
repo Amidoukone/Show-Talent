@@ -137,16 +137,23 @@ class FavoriteRepository {
     }
 
     const maxWritesPerBatch = 400;
+    void applyListRemoval(
+      WriteBatch targetBatch,
+      DocumentReference<Map<String, dynamic>> ref,
+    ) {
+      targetBatch.update(ref, {
+        'listIds': FieldValue.arrayRemove(<String>[listId]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+
     Future<void> commitChunk(
       List<String> chunk, {
       required bool deleteListInBatch,
     }) async {
       final batch = _firestore.batch();
       for (final playerUid in chunk) {
-        batch.update(_favoritesCollection(ownerUid).doc(playerUid), {
-          'listIds': FieldValue.arrayRemove(<String>[listId]),
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
+        applyListRemoval(batch, _favoritesCollection(ownerUid).doc(playerUid));
       }
       if (deleteListInBatch) {
         batch.delete(listRef);
@@ -166,10 +173,7 @@ class FavoriteRepository {
         var hasOps = false;
         for (final doc in existingDocs) {
           if (doc.exists) {
-            retryBatch.update(doc.reference, {
-              'listIds': FieldValue.arrayRemove(<String>[listId]),
-              'updatedAt': FieldValue.serverTimestamp(),
-            });
+            applyListRemoval(retryBatch, doc.reference);
             hasOps = true;
           }
         }

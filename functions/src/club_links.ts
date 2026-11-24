@@ -34,6 +34,7 @@ import {auth, db, fieldValue} from "./firebase";
 import {
   LOW_CPU_CALLABLE_OPTIONS,
   getString,
+  isSafeDocumentId,
   isUserNotFound,
   normalizeRole,
 } from "./admin_account_support";
@@ -223,7 +224,7 @@ export const proposeClubLink = onCall(
   async (request) => {
     const caller = await assertEnrollerCaller(request);
     const playerUid = getString(request.data, "playerUid");
-    if (!playerUid || playerUid.length > 128 || playerUid.includes("/")) {
+    if (!isSafeDocumentId(playerUid)) {
       throw new HttpsError("invalid-argument", "playerUid est requis.");
     }
 
@@ -234,7 +235,7 @@ export const proposeClubLink = onCall(
     const clubUid = caller.isAdmin ?
       getString(request.data, "clubUid") :
       caller.clubUid;
-    if (!clubUid || clubUid.length > 128 || clubUid.includes("/")) {
+    if (!isSafeDocumentId(clubUid)) {
       throw new HttpsError(
         "invalid-argument",
         "clubUid est requis quand l'administration declare pour un club.",
@@ -319,7 +320,7 @@ export const confirmClubLink = onCall(
   async (request) => {
     const {uid} = await resolveCallableAuth(request);
     const linkId = getString(request.data, "linkId");
-    if (!linkId || linkId.length > 128 || linkId.includes("/")) {
+    if (!isSafeDocumentId(linkId)) {
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
@@ -475,7 +476,7 @@ export const contestClubLink = onCall(
   async (request) => {
     const {uid} = await resolveCallableAuth(request);
     const linkId = getString(request.data, "linkId");
-    if (!linkId || linkId.length > 128 || linkId.includes("/")) {
+    if (!isSafeDocumentId(linkId)) {
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
@@ -545,7 +546,7 @@ export const endClubLink = onCall(
   async (request) => {
     const {uid, token} = await resolveCallableAuth(request);
     const linkId = getString(request.data, "linkId");
-    if (!linkId || linkId.length > 128 || linkId.includes("/")) {
+    if (!isSafeDocumentId(linkId)) {
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
@@ -920,7 +921,7 @@ export const respondToClubVideo = onCall(
   async (request) => {
     const {uid} = await resolveCallableAuth(request);
     const videoId = getString(request.data, "videoId");
-    if (!videoId || videoId.length > 128 || videoId.includes("/")) {
+    if (!isSafeDocumentId(videoId)) {
       throw new HttpsError("invalid-argument", "videoId est requis.");
     }
 

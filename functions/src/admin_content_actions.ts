@@ -815,23 +815,30 @@ async function rejectVideoWithAdminRights(params: {
   const subjectUid = videoSubjectUid(videoData) ?? ownerUid;
   const rejectionBody = params.reason?.trim() ||
     "Votre vidéo n'a pas été retenue après examen. Vous pouvez en publier une autre.";
-  const notifyOutcome = await notifyVideoOwner({
-    ownerUid: subjectUid,
-    videoId: params.videoId,
-    decision: "rejected",
-    title: "Vidéo refusée",
-    body: rejectionBody,
-  });
+  // Les deux destinataires (sujet et club declarant) sont independants l'un
+  // de l'autre : rien n'exige que la notification du club attende celle du
+  // joueur. Seule la premiere alimente notifyOutcome, la seconde n'a jamais
+  // ete lue.
+  const notifications: Promise<Awaited<ReturnType<typeof notifyVideoOwner>>>[] = [
+    notifyVideoOwner({
+      ownerUid: subjectUid,
+      videoId: params.videoId,
+      decision: "rejected",
+      title: "Vidéo refusée",
+      body: rejectionBody,
+    }),
+  ];
   if (ownerUid && ownerUid !== subjectUid) {
-    await notifyVideoOwner({
+    notifications.push(notifyVideoOwner({
       ownerUid,
       videoId: params.videoId,
       decision: "rejected",
       title: "Vidéo refusée",
       body: params.reason?.trim() ||
         "La vidéo déposée pour votre joueur n'a pas été retenue après examen.",
-    });
+    }));
   }
+  const [notifyOutcome] = await Promise.all(notifications);
   const notified = notifyOutcome === "sent";
 
   logger.info("admin video rejected and deleted", {

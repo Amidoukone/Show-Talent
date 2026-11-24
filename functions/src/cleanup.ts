@@ -503,8 +503,8 @@ export const cleanupUnverifiedUsers = onSchedule(
             stats.authMissing += 1;
           }
 
-          await db.recursiveDelete(userRef);
           await Promise.all([
+            db.recursiveDelete(userRef),
             db.collection("user_push_tokens").doc(user.uid).delete(),
             db.collection("public_profiles").doc(user.uid).delete(),
           ]);
@@ -551,8 +551,8 @@ export const cleanupUnverifiedUsers = onSchedule(
 
           await auth.deleteUser(uid);
           stats.authDeleted += 1;
-          await db.recursiveDelete(doc.ref);
           await Promise.all([
+            db.recursiveDelete(doc.ref),
             db.collection("user_push_tokens").doc(uid).delete(),
             db.collection("public_profiles").doc(uid).delete(),
           ]);
@@ -560,8 +560,8 @@ export const cleanupUnverifiedUsers = onSchedule(
           processedUids.add(uid);
         } catch (error) {
           if (isAuthUserNotFound(error)) {
-            await db.recursiveDelete(doc.ref);
             await Promise.all([
+              db.recursiveDelete(doc.ref),
               db.collection("user_push_tokens").doc(uid).delete(),
               db.collection("public_profiles").doc(uid).delete(),
             ]);

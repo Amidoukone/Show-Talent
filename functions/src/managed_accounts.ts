@@ -262,11 +262,15 @@ export async function provisionAccountCore(
     const guardianApprovalRecorded = isMinor && (
       guardianConsent !== null || existingData.minorProfileApproved === true
     );
-    const effectiveDisabled = existingDoc.exists ?
-      (isMinor ?
-        !guardianApprovalRecorded :
-        (userRecord.disabled === true || existingData.authDisabled === true)) :
-      (isMinor && !guardianApprovalRecorded);
+    let effectiveDisabled: boolean;
+    if (!existingDoc.exists) {
+      effectiveDisabled = isMinor && !guardianApprovalRecorded;
+    } else if (isMinor) {
+      effectiveDisabled = !guardianApprovalRecorded;
+    } else {
+      effectiveDisabled =
+        userRecord.disabled === true || existingData.authDisabled === true;
+    }
     // A brand-new account has no uploaded media; marking minorMediaPurgePending
     // on creation triggers an unnecessary Storage/Firestore purge that races
     // against deriveUserSearchFields and syncPublicProfileOnContactWrite.

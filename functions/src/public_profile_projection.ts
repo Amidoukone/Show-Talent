@@ -238,7 +238,7 @@ function copyField(
  * @param {FirebaseFirestore.DocumentData} source Document utilisateur interne.
  * @return {boolean} Si le profil peut etre publie.
  */
-function hasSubmittedProfileForReview(
+export function hasSubmittedProfileForReview(
   source: FirebaseFirestore.DocumentData,
 ): boolean {
   if (source.profileSubmittedAt != null) return true;

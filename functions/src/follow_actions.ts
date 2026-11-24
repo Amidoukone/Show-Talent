@@ -9,6 +9,7 @@ import * as logger from "firebase-functions/logger";
 import {db} from "./firebase";
 import {MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
+import {isBlockedPair, isSafeDocumentId} from "./admin_account_support";
 
 type SuccessResponse<T> = {
   success: true;
@@ -212,9 +213,7 @@ export const listUserFollows = onCall(
     const listType = getString(request.data, "listType");
     const cursor = getString(request.data, "cursor");
     if (
-      !uid ||
-      uid.length > 128 ||
-      uid.includes("/") ||
+      !isSafeDocumentId(uid) ||
       cursor.length > 128 ||
       cursor.includes("/") ||
       (listType !== "followers" && listType !== "followings")
@@ -223,21 +222,15 @@ export const listUserFollows = onCall(
     }
 
     try {
-      const [requesterSnap, profileSnap, forwardBlock, reverseBlock] =
-        await Promise.all([
-          db.collection("users").doc(requesterUid).get(),
-          db.collection("public_profiles").doc(uid).get(),
-          uid !== requesterUid ?
-            db.collection("blocks").doc(`${requesterUid}_${uid}`).get() :
-            Promise.resolve(null),
-          uid !== requesterUid ?
-            db.collection("blocks").doc(`${uid}_${requesterUid}`).get() :
-            Promise.resolve(null),
-        ]);
+      const [requesterSnap, profileSnap, blocked] = await Promise.all([
+        db.collection("users").doc(requesterUid).get(),
+        db.collection("public_profiles").doc(uid).get(),
+        isBlockedPair(requesterUid, uid),
+      ]);
       if (!requesterSnap.exists || !isActiveUser(requesterSnap.data() ?? {})) {
         throw new HttpsError("permission-denied", "Compte appelant indisponible.");
       }
-      if (forwardBlock?.exists || reverseBlock?.exists) {
+      if (blocked) {
         throw new HttpsError(
           "permission-denied",
           "Liste d abonnements indisponible entre ces profils.",

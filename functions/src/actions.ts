@@ -18,6 +18,7 @@ import {
 } from "./push_delivery";
 import {enqueueFanoutCampaign} from "./fanout_campaigns";
 import {scanFreeText} from "./contact_redaction";
+import {isSafeDocumentId} from "./admin_account_support";
 
 type SuccessResponse<T> = {
   success: true;
@@ -377,10 +378,6 @@ const TELEMETRY_LOG_RETENTION_DAYS = 30;
  */
 function logExpiryDate(retentionDays: number): Date {
   return new Date(Date.now() + retentionDays * 24 * 60 * 60 * 1000);
-}
-
-function isSafeDocumentId(value: string): boolean {
-  return value.length > 0 && value.length <= 128 && !value.includes("/");
 }
 
 function shouldPersistClientLog(entry: {level: string; source: string}): boolean {
@@ -1081,6 +1078,23 @@ export const clearUserFcmToken = onCall(
   }
 );
 
+/**
+ * Titre ou corps d'un fanout, nettoye du texte de contact puis borne a
+ * nouveau : scanFreeText peut raccourcir le texte jusqu'a le vider, et
+ * c'est ce second recours au repli qui evite une notification sans objet.
+ * @param {unknown} data Charge utile brute du callable.
+ * @param {string} key Champ a lire (`title` ou `body`).
+ * @param {number} maxLen Longueur maximale avant nettoyage.
+ * @param {string} fallback Texte utilise si le champ est vide une fois nettoye.
+ * @return {string} Texte pret a etre envoye.
+ */
+function sanitizeFanoutText(
+  data: unknown, key: string, maxLen: number, fallback: string,
+): string {
+  const raw = getString(data, key).slice(0, maxLen) || fallback;
+  return scanFreeText(raw).cleaned.trim() || fallback;
+}
+
 export const sendOfferFanout = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<FanoutStats>> => {
@@ -1099,16 +1113,12 @@ export const sendOfferFanout = onCall(
       FANOUT_WINDOW_MS,
     );
 
-    const rawTitle =
-      getString(request.data, "title").slice(0, 120) ||
-      "Nouvelle offre disponible";
-    const rawBody =
-      getString(request.data, "body").slice(0, 300) ||
-      "Une nouvelle offre a ete publiee.";
-    const scannedTitle = scanFreeText(rawTitle);
-    const scannedBody = scanFreeText(rawBody);
-    const title = scannedTitle.cleaned.trim() || "Nouvelle offre disponible";
-    const body = scannedBody.cleaned.trim() || "Une nouvelle offre a ete publiee.";
+    const title = sanitizeFanoutText(
+      request.data, "title", 120, "Nouvelle offre disponible",
+    );
+    const body = sanitizeFanoutText(
+      request.data, "body", 300, "Une nouvelle offre a ete publiee.",
+    );
 
     try {
       const stats = await sendFanoutToPlayers({
@@ -1146,16 +1156,12 @@ export const sendEventFanout = onCall(
       FANOUT_WINDOW_MS,
     );
 
-    const rawTitle =
-      getString(request.data, "title").slice(0, 120) ||
-      "Nouvel evenement";
-    const rawBody =
-      getString(request.data, "body").slice(0, 300) ||
-      "Un nouvel evenement est disponible.";
-    const scannedTitle = scanFreeText(rawTitle);
-    const scannedBody = scanFreeText(rawBody);
-    const title = scannedTitle.cleaned.trim() || "Nouvel evenement";
-    const body = scannedBody.cleaned.trim() || "Un nouvel evenement est disponible.";
+    const title = sanitizeFanoutText(
+      request.data, "title", 120, "Nouvel evenement",
+    );
+    const body = sanitizeFanoutText(
+      request.data, "body", 300, "Un nouvel evenement est disponible.",
+    );
 
     try {
       const stats = await sendFanoutToPlayers({

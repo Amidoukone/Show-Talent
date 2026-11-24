@@ -11,6 +11,8 @@ import * as logger from "firebase-functions/logger";
 import {auth, db, fieldValue, storage} from "./firebase";
 import {resolveCallableAuth} from "./callable_auth";
 import {LOW_CPU_REGION_OPTIONS, MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
+import {hasSubmittedProfileForReview} from "./public_profile_projection";
+import {isBlockedPair} from "./admin_account_support";
 
 const CV_TICKET_LIFETIME_MS = 5 * 60_000;
 const MAX_CV_BYTES = 5 * 1024 * 1024;
@@ -64,33 +66,15 @@ function isAllowedCvContentType(raw: unknown): boolean {
     normalized === "application/octet-stream";
 }
 
-// Miroir de hasSubmittedProfileForReview() dans
-// functions/src/public_profile_projection.ts et firestore.rules. Un profil
-// jamais soumis n'a pas de projection publique et n'est decouvrable nulle
-// part dans l'app ; cette porte doit refuser ce compte au meme titre.
-function hasSubmittedProfileForReview(
-  data: Record<string, unknown>,
-): boolean {
-  return data.profileSubmittedAt != null ||
-    data.profileVerified === true ||
-    data.profileVerificationStatus === "pending" ||
-    data.profileVerificationStatus === "verified";
-}
-
 async function authorizedCvPath(
   ownerUid: string,
   viewerUid: string,
   claims: Record<string, unknown> | null | undefined,
 ): Promise<string | null> {
-  const [owner, viewer, forwardBlock, reverseBlock] = await Promise.all([
+  const [owner, viewer, blocked] = await Promise.all([
     db.collection("users").doc(ownerUid).get(),
     db.collection("users").doc(viewerUid).get(),
-    viewerUid !== ownerUid ?
-      db.collection("blocks").doc(`${ownerUid}_${viewerUid}`).get() :
-      Promise.resolve(null),
-    viewerUid !== ownerUid ?
-      db.collection("blocks").doc(`${viewerUid}_${ownerUid}`).get() :
-      Promise.resolve(null),
+    isBlockedPair(ownerUid, viewerUid),
   ]);
   const ownerData = owner.data();
   if (!ownerData) return null;
@@ -106,7 +90,7 @@ async function authorizedCvPath(
     return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
   }
 
-  if (forwardBlock?.exists || reverseBlock?.exists) {
+  if (blocked) {
     return null;
   }
 

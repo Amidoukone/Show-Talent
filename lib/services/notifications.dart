@@ -290,19 +290,17 @@ class NotificationService {
           .timeout(const Duration(seconds: 3));
     } catch (_) {}
 
-    if (clearServer) {
-      try {
-        await UserRepository().clearFcmToken(token: token);
-      } catch (_) {}
-    }
-
-    if (!kIsWeb) {
-      try {
-        await FirebaseMessaging.instance
+    // Telling the server which token to detach and deleting the local token
+    // are independent of each other -- only the lookup above feeds both.
+    await Future.wait<void>([
+      if (clearServer)
+        UserRepository().clearFcmToken(token: token).catchError((_) {}),
+      if (!kIsWeb)
+        FirebaseMessaging.instance
             .deleteToken()
-            .timeout(const Duration(seconds: 3));
-      } catch (_) {}
-    }
+            .timeout(const Duration(seconds: 3))
+            .catchError((_) {}),
+    ]);
   }
 
   static String? _encodePayload(Map<String, dynamic> data) {
