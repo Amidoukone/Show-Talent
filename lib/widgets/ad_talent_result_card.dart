@@ -46,7 +46,7 @@ class AdTalentResultCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AdRadius.lg),
-        side: BorderSide(color: Colors.white.withValues(alpha: 0.065)),
+        side: BorderSide(color: AdColors.cardHairline),
       ),
       child: InkWell(
         onTap: onTap,

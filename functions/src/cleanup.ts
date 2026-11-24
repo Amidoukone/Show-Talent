@@ -1,6 +1,7 @@
 /* eslint-disable linebreak-style */
 /* eslint-disable max-len */
 
+import {onDocumentDeleted} from "firebase-functions/v2/firestore";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
 import {FieldPath} from "firebase-admin/firestore";
@@ -502,7 +503,11 @@ export const cleanupUnverifiedUsers = onSchedule(
             stats.authMissing += 1;
           }
 
-          await userRef.delete();
+          await db.recursiveDelete(userRef);
+          await Promise.all([
+            db.collection("user_push_tokens").doc(user.uid).delete(),
+            db.collection("public_profiles").doc(user.uid).delete(),
+          ]);
           stats.firestoreDeleted += 1;
           processedUids.add(user.uid);
         }
@@ -546,12 +551,20 @@ export const cleanupUnverifiedUsers = onSchedule(
 
           await auth.deleteUser(uid);
           stats.authDeleted += 1;
-          await doc.ref.delete();
+          await db.recursiveDelete(doc.ref);
+          await Promise.all([
+            db.collection("user_push_tokens").doc(uid).delete(),
+            db.collection("public_profiles").doc(uid).delete(),
+          ]);
           stats.firestoreDeleted += 1;
           processedUids.add(uid);
         } catch (error) {
           if (isAuthUserNotFound(error)) {
-            await doc.ref.delete();
+            await db.recursiveDelete(doc.ref);
+            await Promise.all([
+              db.collection("user_push_tokens").doc(uid).delete(),
+              db.collection("public_profiles").doc(uid).delete(),
+            ]);
             stats.orphanFirestoreDeleted += 1;
             continue;
           }
@@ -846,5 +859,26 @@ export const backfillGrandfatheredProfileSubmissions = onSchedule(
       updatedAt: fieldValue.serverTimestamp(),
     }, {merge: true});
     logger.info("profile submission grandfather page done", {stamped});
+  },
+);
+
+/**
+ * Purges subcollection messages when a participant deletes a conversation.
+ *
+ * Security rules intentionally forbid a client from deleting messages authored
+ * by the other participant; cleaning the subcollection server-side keeps
+ * conversation deletion working without relaxing message immutability.
+ */
+export const cleanupDeletedConversationMessages = onDocumentDeleted(
+  {
+    ...LOW_CPU_REGION_OPTIONS,
+    document: "conversations/{conversationId}",
+  },
+  async (event) => {
+    const conversationId = event.params.conversationId;
+    if (!conversationId) return;
+    await db.recursiveDelete(
+      db.collection("conversations").doc(conversationId).collection("messages"),
+    );
   },
 );

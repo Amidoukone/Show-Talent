@@ -159,10 +159,12 @@ class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
           );
           if (mounted) {
             setState(() {
+              _isProcessing = false;
               _message =
                   AppLocalizations.of(context)!.verifyEmailInvalidLinkMessage;
             });
           }
+          return;
         }
       }
     }

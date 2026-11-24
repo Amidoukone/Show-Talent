@@ -317,13 +317,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final user = controller.user!;
         final currentUid = _authController.currentUid;
         final isOwnProfile = currentUid != null && currentUid == user.uid;
-        final canMessage = _canSendMessage(user);
+        return Obx(() {
         final isBlockedPair = _blockController.isBlocked(user.uid);
+        final canMessage = _canSendMessage(user);
         final canViewProfile =
             isOwnProfile || (user.profilePublic && !isBlockedPair);
-        final visibleVideos = user.isMinorProfile
-            ? const <Video>[]
-            : _getVisibleVideos(controller.videoList);
+        final canShowVideos =
+            !user.isMinorProfile ||
+            isOwnProfile ||
+            user.minorMediaConsentApproved;
+        final visibleVideos = canShowVideos
+            ? _getVisibleVideos(controller.videoList)
+            : const <Video>[];
 
         if (!canViewProfile) {
           return _buildPrivateProfile(
@@ -735,6 +740,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ),
         );
+        });
       },
     );
   }
@@ -823,6 +829,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // =======================
 
   bool _canSendMessage(AppUser user) {
+    if (_blockController.isBlocked(user.uid)) return false;
     final currentUser = Get.find<UserController>().user ?? _authController.user;
     if (currentUser == null) return false;
     // Messagerie mediatisee : la seule conversation qui existe est celle avec

@@ -427,7 +427,7 @@ class VideoController extends GetxController {
       }
 
       _lastCursor = page.cursor;
-      if (fetched.length < _limit) hasMoreVideos.value = false;
+      if (page.fetchedCount < _limit) hasMoreVideos.value = false;
 
       return true;
     } catch (e, st) {
@@ -501,7 +501,7 @@ class VideoController extends GetxController {
       await videoManager.disposeAllForContext(contextKey);
       _clearPendingLiveHead();
       _lastCursor = page.cursor;
-      hasMoreVideos.value = fetched.length >= _limit;
+      hasMoreVideos.value = page.fetchedCount >= _limit;
 
       if (fetched.isEmpty) {
         currentIndex.value = -1;
@@ -950,9 +950,12 @@ class VideoController extends GetxController {
   }
 
   void _applyShareState(Video video, int? shareCount) {
+    final hasPendingOptimistic = _localVideoState[video.id]?.pending == true;
     applyLocalVideoState(
       video,
-      (current) => current.withShare(shareCount: shareCount),
+      (current) => shareCount != null
+          ? current.withShare(shareCount: shareCount)
+          : (hasPendingOptimistic ? current : current.withShare()),
       pending: false,
     );
   }

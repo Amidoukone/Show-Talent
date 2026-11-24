@@ -26,6 +26,13 @@ void main() {
       );
       expect(rules, contains('targetUserIsMinor(targetPlayerUid)'));
       expect(rules, contains('isVerifiedRecruiter()'));
+      expect(
+        rules,
+        contains('hasSubmittedProfileForReview(targetPlayerUid)'),
+        reason:
+            'un profil majeur jamais soumis n\'a pas de projection publique '
+            'et ne doit pas etre favorisable non plus',
+      );
     });
 
     test('FavoriteController is permanently registered in AppBindings', () {

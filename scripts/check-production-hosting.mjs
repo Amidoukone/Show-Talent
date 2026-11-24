@@ -8,10 +8,11 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const environment = process.argv[2] ?? 'production';
 assert.ok(['staging', 'production'].includes(environment), 'Expected staging or production');
 const publicOrigins = environment === 'production'
-  ? ['https://adfoot-production.web.app', 'https://adfoot.org']
-  : ['https://adfoot-staging.web.app'];
+  ? ['https://adfoot-production.web.app', 'https://adfoot-production.firebaseapp.com', 'https://adfoot.org']
+  : ['https://adfoot-staging.web.app', 'https://adfoot-staging.firebaseapp.com'];
 const adminOrigin = environment === 'production' ? 'https://adfoot-admin.web.app' : 'https://adfoot-admin-staging.web.app';
-const adminBuild = resolve('../..', 'WEB/Show_talent_web/build/web');
+const adminRepo = process.env.ADFOOT_ADMIN_REPO || resolve('../..', 'WEB/Show_talent_web');
+const adminBuild = resolve(adminRepo, 'build/web');
 const checks = [];
 for (const origin of publicOrigins) {
   // The six legal pages and their stylesheet are all listed on purpose. The
@@ -45,7 +46,7 @@ for (const [url, path] of checks) {
   assert.equal(digest(remote), digest(local), `Deployed content differs: ${url}`);
   console.log(JSON.stringify({url, status: response.status, bytes: remote.length, sha256: digest(remote)}));
 }
-for (const path of ['/account/reset', '/account/verify', '/cv/view/invalid', '/legal/terms.draft.html']) {
+for (const path of ['/account/reset', '/account/verify', '/cv/view/invalid', '/passport/view/invalid', '/v/invalid', '/legal/terms.draft.html']) {
   const expected = path.includes('invalid') || path.includes('.draft.') ? 404 : 200;
   const url = `${publicOrigins.at(-1)}${path}`;
   const response = await fetch(url, {signal: AbortSignal.timeout(30000)});

@@ -15,6 +15,10 @@ AppUser _makeUser({
   bool minorApproved = false,
   bool profilePublic = true,
   bool authDisabled = false,
+  // Soumis par defaut : un profil non soumis n'est decouvrable nulle part
+  // dans l'app (voir hasSubmittedProfileForReview), donc un fixture "joueur
+  // normal" doit l'etre sauf a tester explicitement ce cas-la.
+  bool submitted = true,
 }) {
   return AppUser(
     uid: uid,
@@ -36,6 +40,7 @@ AppUser _makeUser({
     profilePublic: profilePublic,
     isMinorProfile: isMinor,
     minorProfileApproved: minorApproved,
+    profileSubmittedAt: submitted ? DateTime(2026, 1, 1) : null,
   );
 }
 
@@ -44,6 +49,38 @@ void main() {
   tearDown(() => Get.reset());
 
   group('FavoriteController', () {
+    test('uses the public projection for favorites without private review data', () async {
+      final db = FakeFirebaseFirestore();
+      final repo = FavoriteRepository(firestore: db);
+      for (final uid in ['adult', 'minor', 'private']) {
+        await db.collection('public_profiles').doc(uid).set({
+          'role': 'joueur',
+          'isMinorProfile': uid == 'minor',
+          'profilePublic': uid != 'private',
+          'profileVerificationStatus': 'unverified',
+        });
+      }
+      final players = await repo.fetchPublicPlayersByIds(
+        ['adult', 'minor', 'private'],
+        includeMinorProfiles: true,
+      );
+      var viewer = _makeUser(uid: 'agent', role: 'agent');
+      final ctrl = FavoriteController(
+        repository: repo,
+        currentUserResolver: () => viewer,
+        userChangesStream: const Stream<AppUser?>.empty(),
+        isBlockedResolver: (_) => false,
+      );
+      expect(ctrl.canFavoriteTarget(players['adult']!), isTrue);
+      expect(ctrl.canFavoriteTarget(players['private']!), isFalse);
+      expect(ctrl.canFavoriteTarget(players['minor']!), isFalse);
+      viewer = _makeUser(uid: 'club', role: 'club', verified: true);
+      expect(ctrl.canFavoriteTarget(players['minor']!), isTrue);
+      expect(players['minor']!.minorProfileApproved, isFalse);
+      expect(players['adult']!.profileSubmittedAt, isNull);
+      expect(ctrl.canFavoriteTarget(AppUser.fromMap(players['adult']!.toMap())), isFalse);
+    });
+
     test('allows only recruiter, agent and club roles', () {
       final firestore = FakeFirebaseFirestore();
       final repo = FavoriteRepository(firestore: firestore);
@@ -87,6 +124,11 @@ void main() {
         minorApproved: true,
       );
       final anotherAgent = _makeUser(uid: 'agent_2', role: 'agent');
+      final unsubmittedPlayer = _makeUser(
+        uid: 'p_unsubmitted',
+        role: 'joueur',
+        submitted: false,
+      );
 
       final agent = _makeUser(uid: 'agent_1', role: 'agent', verified: true);
       final agentCtrl = FavoriteController(
@@ -99,6 +141,10 @@ void main() {
       expect(agentCtrl.canFavoriteTarget(privatePlayer), isFalse);
       expect(agentCtrl.canFavoriteTarget(anotherAgent), isFalse);
       expect(agentCtrl.canFavoriteTarget(minorPlayer), isFalse);
+      // Jamais soumis a l'examen : aucune projection publique nulle part,
+      // donc pas plus favorisable qu'un profil prive. Miroir de
+      // hasSubmittedProfileForReview() dans firestore.rules.
+      expect(agentCtrl.canFavoriteTarget(unsubmittedPlayer), isFalse);
       expect(
         agentCtrl.canFavoriteTarget(_makeUser(uid: 'p_blocked', role: 'joueur')),
         isFalse,

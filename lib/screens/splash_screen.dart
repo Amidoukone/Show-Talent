@@ -118,7 +118,7 @@ class _SplashScreenState extends State<SplashScreen> {
       } catch (signOutError) {
         AppLogger.debug('Splash fallback sign-out error: $signOutError');
       }
-      return _safeOffAll(const LoginScreen());
+      return _safeOffAllDestination(AuthSessionDestination.login);
     }
   }
 

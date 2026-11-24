@@ -73,13 +73,29 @@ class AgentAdvancedFormState extends State<AgentAdvancedForm> {
   }
 
   Map<String, dynamic> buildPatch() {
-    return AgentFootballProfile(
+    final raw = AgentFootballProfile(
       licenceNumber: _licenceController.text.trim().isEmpty
           ? null
           : _licenceController.text.trim(),
       licenceCountry: _licenceCountry,
       countries: _countries,
     ).toPatch();
+    final initial = widget.user.agent.toPatch();
+    final patch = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final value = entry.value;
+      final isCleared = value == null || (value is List && value.isEmpty);
+      if (isCleared) {
+        final prev = initial[entry.key];
+        final hadValue = prev != null && (prev is! List || prev.isNotEmpty);
+        if (hadValue) {
+          patch[entry.key] = ProfileController.deleteField;
+        }
+      } else {
+        patch[entry.key] = value;
+      }
+    }
+    return patch;
   }
 
   bool validate() => _formKey.currentState?.validate() ?? false;

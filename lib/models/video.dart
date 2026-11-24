@@ -280,6 +280,16 @@ class Video {
   }) : likes = List<String>.unmodifiable(likes),
        reports = List<String>.unmodifiable(reports);
 
+  /// The account featured in this video: the tagged player when a club
+  /// uploaded on their behalf, otherwise the uploader.
+  String get subjectUid {
+    final tagged = playerUid?.trim();
+    if (tagged != null && tagged.isNotEmpty) {
+      return tagged;
+    }
+    return uid.trim();
+  }
+
   /// The only way to produce a changed video.
   ///
   /// Deliberately narrow: it exposes just the fields the social actions move.

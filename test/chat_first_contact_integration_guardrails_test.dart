@@ -100,9 +100,9 @@ void main() {
           repository, contains("patch['lastMessage'] = FieldValue.delete();"));
       expect(
         repository,
-        contains(
-            "patch['unreadCountByUser.\${deletedMessage.destinataireId}']"),
+        contains("patch['unreadCountByUser'] = <String, dynamic>{"),
       );
+      expect(repository, isNot(contains("'unreadCountByUser.")));
 
       expect(
           conversationScreen, contains('deleteConversation(conversationId)'));

@@ -1,6 +1,22 @@
 import 'package:adfoot/services/users/favorite_repository.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class _MockFirestore extends Mock implements FirebaseFirestore {}
+
+// ignore: subtype_of_sealed_class
+class _MockCollection extends Mock
+    implements CollectionReference<Map<String, dynamic>> {}
+
+// ignore: subtype_of_sealed_class
+class _MockDocumentReference extends Mock
+    implements DocumentReference<Map<String, dynamic>> {}
+
+// ignore: subtype_of_sealed_class
+class _MockDocumentSnapshot extends Mock
+    implements DocumentSnapshot<Map<String, dynamic>> {}
 
 void main() {
   group('FavoriteRepository', () {
@@ -157,6 +173,68 @@ void main() {
         );
         expect(verifiedScoutView.length, 13);
         expect(verifiedScoutView['minor_1']?.nom, 'Minor Talent');
+        expect(verifiedScoutView['minor_1']?.isPublishedProfile, isTrue);
+      },
+    );
+
+    test(
+      'fetchPublicPlayersByIds isolates per-document permission-denied and rethrows transient errors',
+      () async {
+        final mockFirestore = _MockFirestore();
+        final mockCollection = _MockCollection();
+        final adultRef = _MockDocumentReference();
+        final forbiddenRef = _MockDocumentReference();
+        final transientRef = _MockDocumentReference();
+        final adultSnap = _MockDocumentSnapshot();
+
+        when(
+          () => mockFirestore.collection('public_profiles'),
+        ).thenReturn(mockCollection);
+        when(() => mockCollection.doc('adult_ok')).thenReturn(adultRef);
+        when(() => mockCollection.doc('minor_denied')).thenReturn(forbiddenRef);
+        when(() => mockCollection.doc('offline_doc')).thenReturn(transientRef);
+
+        when(() => adultSnap.exists).thenReturn(true);
+        when(() => adultSnap.id).thenReturn('adult_ok');
+        when(() => adultSnap.data()).thenReturn(<String, dynamic>{
+          'uid': 'adult_ok',
+          'nom': 'Adult Ok',
+          'role': 'joueur',
+          'isMinorProfile': false,
+          'profilePublic': true,
+        });
+        when(() => adultRef.get()).thenAnswer((_) async => adultSnap);
+        when(() => forbiddenRef.get()).thenThrow(
+          FirebaseException(
+            plugin: 'cloud_firestore',
+            code: 'permission-denied',
+          ),
+        );
+        when(() => transientRef.get()).thenThrow(
+          FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+        );
+
+        final repo = FavoriteRepository(firestore: mockFirestore);
+        final fetched = await repo.fetchPublicPlayersByIds(
+          const ['adult_ok', 'minor_denied'],
+          includeMinorProfiles: false,
+        );
+        expect(fetched.keys, const ['adult_ok']);
+        expect(fetched['adult_ok']?.isPublishedProfile, isTrue);
+
+        await expectLater(
+          repo.fetchPublicPlayersByIds(
+            const ['adult_ok', 'offline_doc'],
+            includeMinorProfiles: false,
+          ),
+          throwsA(
+            isA<FirebaseException>().having(
+              (e) => e.code,
+              'code',
+              'unavailable',
+            ),
+          ),
+        );
       },
     );
   });

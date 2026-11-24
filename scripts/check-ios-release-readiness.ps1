@@ -170,8 +170,23 @@ if (Test-Path -LiteralPath $entitlementsPath) {
         }
     }
 
-    if ($entitlementsRaw -notmatch 'applinks:adfoot\.org') {
-        $message = "Runner.entitlements does not include 'applinks:adfoot.org'."
+    $expectedHost = if ($Environment -eq "production") { "adfoot.org" } else { "adfoot-staging.firebaseapp.com" }
+    $hostConfig = if ($Environment -eq "production") { $releaseXcconfigPath } else { Join-Path $repoRoot "ios/Flutter/Release-$Environment.xcconfig" }
+    $hostConfigRaw = Get-Content -LiteralPath $hostConfig -Raw
+    $productionOverrideOk = $true
+    if ($Environment -eq "production") {
+        $prodFlavorConfigPath = Join-Path $repoRoot "ios/Flutter/Release-production.xcconfig"
+        if (Test-Path -LiteralPath $prodFlavorConfigPath) {
+            $prodFlavorRaw = Get-Content -LiteralPath $prodFlavorConfigPath -Raw
+            if ($prodFlavorRaw -match 'ADFOOT_LINK_HOST\s*=\s*([^\r\n]+)') {
+                $productionOverrideOk = ($Matches[1].Trim() -eq $expectedHost)
+            }
+        }
+    }
+    if (-not $entitlementsRaw.Contains('applinks:$(ADFOOT_LINK_HOST)') -or
+        -not $hostConfigRaw.Contains("ADFOOT_LINK_HOST=$expectedHost") -or
+        -not $productionOverrideOk) {
+        $message = "Associated domain configuration does not select $expectedHost."
         if ($RequireAssociatedDomains) {
             $errors.Add($message)
         } else {
@@ -230,11 +245,20 @@ if ($Environment -ne "local") {
         $effectiveEntitlementsPath = Join-Path $repoRoot "ios/Runner/$effectiveEntitlementsName"
 
         if (Test-Path -LiteralPath $effectiveEntitlementsPath) {
+            $effectiveEntitlementsRaw = Get-Content -LiteralPath $effectiveEntitlementsPath -Raw
             $effectiveApsEnvironment = Get-PlistStringValue -Path $effectiveEntitlementsPath -Key "aps-environment"
             if ($effectiveApsEnvironment -ne "production") {
                 $message = "Release-$Environment.xcconfig resolves to '$effectiveEntitlementsName' with " +
                     "aps-environment '$effectiveApsEnvironment', but a TestFlight/App Store build needs 'production'."
                 if ($RequireEntitlements) {
+                    $errors.Add($message)
+                } else {
+                    $warnings.Add($message)
+                }
+            }
+            if (-not $effectiveEntitlementsRaw.Contains('applinks:$(ADFOOT_LINK_HOST)')) {
+                $message = "$effectiveEntitlementsName does not bind associated domains to applinks:`$(ADFOOT_LINK_HOST)."
+                if ($RequireAssociatedDomains) {
                     $errors.Add($message)
                 } else {
                     $warnings.Add($message)
@@ -269,8 +293,10 @@ if (Test-Path -LiteralPath $environmentFirebasePath) {
 
 if (Test-Path -LiteralPath $appleAssociationPath) {
     $appleAssociationRaw = Get-Content -LiteralPath $appleAssociationPath -Raw
-    if ($appleAssociationRaw -notmatch 'org\.adfoot\.app') {
-        $message = "apple-app-site-association does not reference org.adfoot.app."
+    $expectedAssociationAppId = if ($Environment -eq "local") { "org.adfoot.app" } else { $expectedBundleId }
+    $exactBundlePattern = '\.' + [regex]::Escape($expectedAssociationAppId) + '"'
+    if ($appleAssociationRaw -notmatch $exactBundlePattern) {
+        $message = "apple-app-site-association does not reference $expectedAssociationAppId."
         if ($RequireAssociatedDomains) {
             $errors.Add($message)
         } else {
@@ -293,6 +319,12 @@ if (Test-Path -LiteralPath $appleAssociationPath) {
     } else {
         $warnings.Add($message)
     }
+}
+
+$privacyManifestPath = Join-Path $repoRoot "ios/Runner/PrivacyInfo.xcprivacy"
+if (-not (Test-Path -LiteralPath $privacyManifestPath)) {
+    $message = "Missing iOS privacy manifest: $privacyManifestPath"
+    if ($ReleaseGate) { $errors.Add($message) } else { $warnings.Add($message) }
 }
 
 Write-Host "Environment                    : $Environment"

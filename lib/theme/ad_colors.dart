@@ -12,6 +12,10 @@ class AdColors {
   static const surfaceAlt = Color(0xFF12161C);
   static const surfaceCard = Color(0xFF1A1F26);
   static const surfaceCardAlt = Color(0xFF202632);
+  // Gradient end-stop for surfaceCard, used by AdSurfaceCard, AdSectionCard
+  // and the profile header card so the three agree on the same darkening
+  // instead of each carrying its own copy of the same literal.
+  static const surfaceCardDeep = Color(0xFF161B22);
   static const onSurface = Color(0xFFEDEDED);
   static const onSurfaceMuted = Color(0xFF9AA3AD);
   static const onSurfaceDisabled = Color(0xFF5F6A75);
@@ -35,6 +39,14 @@ class AdColors {
   static const divider = Color(0xFF202632);
   static const overlay = Color(0xC40E1114);
   static const borderMuted = Color(0xFFB5C7C7);
+  // Subtle hairline for card surfaces that sit on the gradient
+  // surfaceCard/surfaceCardDeep background instead of flat surfaceCard --
+  // `divider` reads too solid against the gradient. Not `static const`:
+  // `Color.withValues` is not a const constructor. Shared by AdSurfaceCard,
+  // AdSectionCard, AdTalentResultCard and every screen harmonized alongside
+  // them (club squad, conversation, event list, offer), which previously
+  // each repeated the same `Colors.white.withValues(alpha: 0.065)` literal.
+  static Color get cardHairline => Colors.white.withValues(alpha: 0.065);
 
   // Profile trust badge tiers (profile_screen.dart) — distinct from the
   // general semantic colors above, not duplicates of them.

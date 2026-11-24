@@ -72,15 +72,18 @@ android {
             dimension "environment"
             applicationIdSuffix ".local"
             resValue "string", "app_name", "Adfoot Local"
+            manifestPlaceholders.adfootLinkHost = "adfoot-staging.firebaseapp.com"
         }
         staging {
             dimension "environment"
             applicationIdSuffix ".staging"
             resValue "string", "app_name", "Adfoot Staging"
+            manifestPlaceholders.adfootLinkHost = "adfoot-staging.firebaseapp.com"
         }
         production {
             dimension "environment"
             resValue "string", "app_name", "Adfoot"
+            manifestPlaceholders.adfootLinkHost = "adfoot.org"
         }
     }
 

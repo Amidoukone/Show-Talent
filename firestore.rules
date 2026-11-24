@@ -42,11 +42,10 @@ service cloud.firestore {
     }
 
     function isVerifiedRecruiter() {
-      let requester = userDoc(request.auth.uid).data;
       return signedInAndActive() &&
         (userRole() == "recruteur" || userRole() == "club") &&
-        (requester.get("profileVerified", false) == true ||
-          requester.get("profileVerificationStatus", "") == "verified");
+        (userDoc(request.auth.uid).data.get("profileVerified", false) == true ||
+          userDoc(request.auth.uid).data.get("profileVerificationStatus", "") == "verified");
     }
 
     function isCurrentUserMinor() {
@@ -56,6 +55,19 @@ service cloud.firestore {
 
     function targetUserIsMinor(uid) {
       return hasUserDoc(uid) && userDoc(uid).data.isMinorProfile == true;
+    }
+
+    // Miroir de hasSubmittedProfileForReview() dans
+    // functions/src/public_profile_projection.ts. Un profil jamais soumis n'a
+    // pas de projection publique et n'est decouvrable nulle part dans l'app ;
+    // toute regle qui accorde une visibilite sur le document d'un autre
+    // utilisateur doit refuser ce compte au meme titre que l'annuaire.
+    function hasSubmittedProfileForReview(uid) {
+      let data = hasUserDoc(uid) ? userDoc(uid).data : {};
+      let reviewStatus = data.get("profileVerificationStatus", "");
+      return data.get("profileSubmittedAt", null) != null ||
+        data.get("profileVerified", false) == true ||
+        (reviewStatus is string && reviewStatus.trim().lower() in ["pending", "verified"]);
     }
 
     function isSignedInPlayer() {
@@ -365,9 +377,14 @@ service cloud.firestore {
     }
 
     function ownerSuppliedAdultBirthDate() {
-      return !('birthDate' in request.resource.data) ||
-        request.resource.data.birthDate == null ||
-        (request.resource.data.birthDate is timestamp &&
+      let hadBirthDate = resource != null &&
+        ('birthDate' in resource.data) &&
+        resource.data.birthDate != null;
+      return (!hadBirthDate &&
+          (!('birthDate' in request.resource.data) ||
+            request.resource.data.birthDate == null)) ||
+        (('birthDate' in request.resource.data) &&
+          request.resource.data.birthDate is timestamp &&
           birthDateIsAtLeastEighteen(request.resource.data.birthDate));
     }
 
@@ -581,18 +598,25 @@ service cloud.firestore {
     }
 
     function canApplyToOffer() {
+      let current = currentOfferCandidates();
+      let next = nextOfferCandidates();
+      let added = next.removeAll(current);
       return !isCurrentUserMinor() &&
-        nextOfferCandidates().size() == currentOfferCandidates().size() + 1 &&
-        nextOfferCandidates().hasAll(currentOfferCandidates()) &&
-        offerCandidatesAdded().size() == 1 &&
-        offerCandidatesAdded()[0].uid == request.auth.uid;
+        !isBlockedPair(request.auth.uid, resource.data.recruteur.uid) &&
+        next.size() == current.size() + 1 &&
+        next.hasAll(current) &&
+        added.size() == 1 &&
+        added[0].uid == request.auth.uid;
     }
 
     function canWithdrawFromOffer() {
-      return nextOfferCandidates().size() == currentOfferCandidates().size() - 1 &&
-        currentOfferCandidates().hasAll(nextOfferCandidates()) &&
-        offerCandidatesRemoved().size() == 1 &&
-        offerCandidatesRemoved()[0].uid == request.auth.uid;
+      let current = currentOfferCandidates();
+      let next = nextOfferCandidates();
+      let removed = current.removeAll(next);
+      return next.size() == current.size() - 1 &&
+        current.hasAll(next) &&
+        removed.size() == 1 &&
+        removed[0].uid == request.auth.uid;
     }
 
     function canMutateOfferCandidates() {
@@ -661,18 +685,25 @@ service cloud.firestore {
     }
 
     function canJoinEvent() {
+      let current = currentEventParticipants();
+      let next = nextEventParticipants();
+      let added = next.removeAll(current);
       return !isCurrentUserMinor() &&
-        nextEventParticipants().size() == currentEventParticipants().size() + 1 &&
-        nextEventParticipants().hasAll(currentEventParticipants()) &&
-        eventParticipantsAdded().size() == 1 &&
-        eventParticipantsAdded()[0].uid == request.auth.uid;
+        !isBlockedPair(request.auth.uid, resource.data.organisateur.uid) &&
+        next.size() == current.size() + 1 &&
+        next.hasAll(current) &&
+        added.size() == 1 &&
+        added[0].uid == request.auth.uid;
     }
 
     function canLeaveEvent() {
-      return nextEventParticipants().size() == currentEventParticipants().size() - 1 &&
-        currentEventParticipants().hasAll(nextEventParticipants()) &&
-        eventParticipantsRemoved().size() == 1 &&
-        eventParticipantsRemoved()[0].uid == request.auth.uid;
+      let current = currentEventParticipants();
+      let next = nextEventParticipants();
+      let removed = current.removeAll(next);
+      return next.size() == current.size() - 1 &&
+        current.hasAll(next) &&
+        removed.size() == 1 &&
+        removed[0].uid == request.auth.uid;
     }
 
     // Meme garde que currentOfferViewers, pour la meme raison : un evenement
@@ -856,11 +887,12 @@ service cloud.firestore {
     // on their own profile. A club author never grants this shortcut.
     function canReadAuthoredPlayerVideo() {
       let uid = resource.data.get("uid", "");
-      let author = uid != "" && hasUserDoc(uid) ? userDoc(uid).data : {};
       return resource.data.status == "ready" &&
         resource.data.get("playerUid", "") == "" &&
-        author.get("role", "") == "joueur" &&
-        author.get("authDisabled", false) != true &&
+        uid != "" &&
+        hasUserDoc(uid) &&
+        userDoc(uid).data.get("role", "") == "joueur" &&
+        userDoc(uid).data.get("authDisabled", false) != true &&
         canReadVideoSubject(uid);
     }
 
@@ -974,7 +1006,8 @@ service cloud.firestore {
               userDoc(targetPlayerUid).data.get("minorProfileApproved", false) == true &&
               userDoc(targetPlayerUid).data.get("profilePublic", false) == true) :
             (userDoc(targetPlayerUid).data.get("isMinorProfile", null) == false &&
-              userDoc(targetPlayerUid).data.get("profilePublic", true) != false));
+              userDoc(targetPlayerUid).data.get("profilePublic", true) != false &&
+              hasSubmittedProfileForReview(targetPlayerUid)));
       }
 
       function favoriteEntryPayloadValid(targetPlayerUid) {
@@ -1215,17 +1248,15 @@ service cloud.firestore {
     }
 
     function nonemptyTextHasNoContact(value, scanDigits) {
-      let text = value is string ? value.lower()
-        .replace('[\\x{200B}-\\x{200D}\\x{2060}\\x{FEFF}]', '') : '';
-      let ascii = text;
-      let withoutSeasons = ascii.replace(
-        '\\b(19|20)[0-9]{2}\\s*([-–—/]|\\s+a\\s+)\\s*(19|20)?[0-9]{2}\\b', '');
-      return (value == null || value is string) &&
-        !ascii.matches('(?s).*[a-z0-9.%+_-]+@[a-z0-9-]+[.][a-z]+.*') &&
-        !ascii.matches('(?s).*\\b(wa[.]me|t[.]me|whats?app|telegram|viber|imo)\\b.*') &&
-        !ascii.matches('(?s).*[a-z0-9._-]+\\s*[(\\[]?\\s*\\b(at|arobase|arrobase)\\b\\s*[)\\]]?\\s*[a-z0-9-]+(?:[.]|\\s+[.]\\s+|\\s*[(\\[]?\\s*\\b(point|dot)\\b\\s*[)\\]]?\\s*)[a-z]{2,6}\\b.*') &&
+      let text = value.lower()
+        .replace('[\\x{00AD}\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2060}\\x{2066}-\\x{2069}\\x{FEFF}]', '');
+      return !text.matches('(?s).*[a-z0-9.%+_-]+@[a-z0-9-]+[.][a-z]+.*') &&
+        !text.matches('(?s).*\\b(wa[.]me|t[.]me|whats?app|telegram|viber|imo)\\b.*') &&
+        !text.matches('(?s).*[a-z0-9._-]+\\s*[(\\[]?\\s*\\b(at|arobase|arrobase)\\b\\s*[)\\]]?\\s*[a-z0-9-]+(?:[.]|\\s+[.]\\s+|\\s*[(\\[]?\\s*\\b(point|dot)\\b\\s*[)\\]]?\\s*)[a-z]{2,6}\\b.*') &&
         (!scanDigits ||
-          !withoutSeasons.matches('(?s).*[0-9０-９]([\\s.()/+-]*[0-9０-９]){6,}.*'));
+          !text
+            .replace('\\b(19|20)[0-9]{2}\\s*([-–—/]|\\s+a\\s+)\\s*(19|20)?[0-9]{2}\\b', '')
+            .matches('(?s).*[0-9０-９]([\\s.()/+-]*[0-9０-９]){6,}.*'));
     }
 
     function embeddedOwnerTextIsAllowed(owner) {
@@ -1545,9 +1576,29 @@ service cloud.firestore {
           isAdminOperator()
         );
       allow create: if signedInAndActive() &&
+        request.resource.data.keys().hasOnly([
+          "id",
+          "requesterUid",
+          "targetUid",
+          "requesterRole",
+          "targetRole",
+          "contextType",
+          "contactReason",
+          "introMessage",
+          "status",
+          "agencyFollowUpStatus",
+          "conversationId",
+          "contextId",
+          "contextTitle",
+          "requesterSnapshot",
+          "targetSnapshot",
+          "createdAt",
+          "updatedAt"
+        ]) &&
         request.resource.data.requesterUid == request.auth.uid &&
         request.resource.data.targetUid is string &&
         request.resource.data.targetUid != request.auth.uid &&
+        !isBlockedPair(request.auth.uid, request.resource.data.targetUid) &&
         hasActiveAccount(request.resource.data.targetUid) &&
         request.resource.data.status == "new" &&
         request.resource.data.agencyFollowUpStatus == "new" &&

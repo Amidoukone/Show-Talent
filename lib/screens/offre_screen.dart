@@ -1,4 +1,5 @@
 import 'package:adfoot/l10n/generated/app_localizations.dart';
+import 'package:adfoot/controller/block_controller.dart';
 import 'package:adfoot/controller/chat_controller.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
 import 'package:adfoot/config/app_routes.dart';
@@ -21,6 +22,7 @@ import 'package:adfoot/widgets/ad_button.dart';
 import 'package:adfoot/widgets/ad_dialogs.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:adfoot/widgets/ad_owner_tag.dart';
+import 'package:adfoot/widgets/ad_opportunity_status_badge.dart';
 import 'package:adfoot/widgets/ad_state_panel.dart';
 import 'package:adfoot/widgets/ad_system_notice.dart';
 import 'package:adfoot/widgets/contact_intake_sheet.dart';
@@ -104,6 +106,10 @@ class _OffreScreenState extends State<OffreScreen> {
   @override
   void initState() {
     super.initState();
+    final activePositions = offreController.positionFilter;
+    if (activePositions.isNotEmpty) {
+      _selectedPosition = activePositions.first;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _captureRouteSystemNotice();
     });
@@ -205,6 +211,7 @@ class _OffreScreenState extends State<OffreScreen> {
                         final isOwner = currentUser?.uid == offre.recruteur.uid;
                         final isPostulable =
                             currentUser?.role == 'joueur' &&
+                            currentUser?.isMinorProfile != true &&
                             _normalizeStatus(offre.statut) == 'ouverte';
 
                         return Card(
@@ -213,9 +220,7 @@ class _OffreScreenState extends State<OffreScreen> {
                           margin: const EdgeInsets.only(bottom: 12),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(AdRadius.lg),
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.065),
-                            ),
+                            side: BorderSide(color: AdColors.cardHairline),
                           ),
                           elevation: 0,
                           child: InkWell(
@@ -245,7 +250,9 @@ class _OffreScreenState extends State<OffreScreen> {
                                               ),
                                       ),
                                       const SizedBox(width: 8),
-                                      _StatusBadge(status: offre.statut),
+                                      AdOpportunityStatusBadge.offer(
+                                        status: offre.statut,
+                                      ),
                                     ],
                                   ),
                                   const SizedBox(height: 10),
@@ -547,9 +554,9 @@ class _OffreScreenState extends State<OffreScreen> {
   }
 
   int _daysUntilEnd(Offre offre) {
-    return _dateOnly(
-      offre.dateFin,
-    ).difference(_dateOnly(DateTime.now())).inDays;
+    return _dateOnly(offre.dateFin)
+        .difference(_dateOnly(DateTime.now()))
+        .inDays;
   }
 
   bool _isExpired(Offre offre) {
@@ -580,8 +587,15 @@ class _OffreScreenState extends State<OffreScreen> {
   // =========================================================
   List<Offre> _filteredOffres(List<Offre> source, AppUser? currentUser) {
     final query = _searchController.text.toLowerCase().trim();
+    final blockController = Get.isRegistered<BlockController>()
+        ? Get.find<BlockController>()
+        : null;
+    final blockedUids = blockController?.blockedPairUids;
 
     List<Offre> filtered = source.where((o) {
+      if (blockedUids != null && blockedUids.contains(o.recruteur.uid)) {
+        return false;
+      }
       final matchesSearch =
           query.isEmpty ||
           o.titre.toLowerCase().contains(query) ||
@@ -1638,180 +1652,184 @@ class _OffreScreenState extends State<OffreScreen> {
               side: BorderSide(color: AdColors.divider),
             ),
             child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 42,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: AdColors.onSurfaceMuted.withValues(alpha: 0.45),
-                      borderRadius: BorderRadius.circular(AdRadius.pill),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: AdColors.onSurfaceMuted.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(AdRadius.pill),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                if (isOwner)
-                  Row(
-                    children: [
-                      AdOwnerTag(label: l10n.offreOwnerTag),
-                      const Spacer(),
-                      _StatusBadge(status: offre.statut),
-                    ],
-                  )
-                else
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      GestureDetector(
-                        onTap: () {
-                          Get.back();
-                          Get.to(
-                            () => ProfileScreen(
-                              uid: offre.recruteur.uid,
-                              isReadOnly: true,
+                  const SizedBox(height: 16),
+                  if (isOwner)
+                    Row(
+                      children: [
+                        AdOwnerTag(label: l10n.offreOwnerTag),
+                        const Spacer(),
+                        AdOpportunityStatusBadge.offer(status: offre.statut),
+                      ],
+                    )
+                  else
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        GestureDetector(
+                          onTap: () {
+                            Get.back();
+                            Get.to(
+                              () => ProfileScreen(
+                                uid: offre.recruteur.uid,
+                                isReadOnly: true,
+                              ),
+                            );
+                          },
+                          child: AdAvatar(
+                            radius: 24,
+                            backgroundColor: AdColors.surfaceCardAlt,
+                            photoUrl: validPhoto
+                                ? offre.recruteur.photoProfil
+                                : '',
+                            fallback: const Icon(
+                              Icons.person,
+                              color: Colors.white70,
                             ),
-                          );
-                        },
-                        child: AdAvatar(
-                          radius: 24,
-                          backgroundColor: AdColors.surfaceCardAlt,
-                          photoUrl: validPhoto
-                              ? offre.recruteur.photoProfil
-                              : '',
-                          fallback: const Icon(
-                            Icons.person,
-                            color: Colors.white70,
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              offre.recruteur.nom,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: AdColors.onSurface,
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                offre.recruteur.nom,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AdColors.onSurface,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              offre.recruteur.role,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: AdColors.onSurfaceMuted,
-                                fontWeight: FontWeight.w600,
+                              const SizedBox(height: 3),
+                              Text(
+                                offre.recruteur.role,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AdColors.onSurfaceMuted,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
+                        const SizedBox(width: 8),
+                        AdOpportunityStatusBadge.offer(status: offre.statut),
+                      ],
+                    ),
+                  const SizedBox(height: 18),
+                  Text(
+                    offre.titre,
+                    style: const TextStyle(
+                      color: AdColors.onSurface,
+                      fontSize: 21,
+                      fontWeight: FontWeight.w900,
+                      height: 1.15,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _buildValidityRow(offre),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (offre.positionCodes.isNotEmpty)
+                        _buildDetailTile(
+                          Icons.sports_soccer,
+                          offre.positionCodes.length > 1
+                              ? l10n.offrePositionsLabelPlural
+                              : l10n.offrePositionsLabelSingular,
+                          offre.positionCodes
+                              .map((p) => p.label(l10n))
+                              .join(' · '),
+                        ),
+                      if (offre.ageCategories.isNotEmpty)
+                        _buildDetailTile(
+                          Icons.groups_outlined,
+                          l10n.offreCategoriesLabel,
+                          offre.ageCategories
+                              .map((c) => c.label(l10n))
+                              .join(' · '),
+                        ),
+                      if (offre.clubLevel != null)
+                        _buildDetailTile(
+                          Icons.leaderboard_outlined,
+                          l10n.offreLevelLabel,
+                          offre.clubLevel!.label(l10n),
+                        ),
+                      if (offre.localisation?.isNotEmpty ?? false)
+                        _buildDetailTile(
+                          Icons.place_outlined,
+                          l10n.offreLocationLabel,
+                          offre.localisation!,
+                        ),
+                      if (offre.remuneration?.isNotEmpty ?? false)
+                        _buildDetailTile(
+                          Icons.payments_outlined,
+                          l10n.offreCompensationLabel,
+                          offre.remuneration!,
+                        ),
+                      _buildDetailTile(
+                        Icons.event_available_outlined,
+                        l10n.offreStartDateLabel,
+                        DateFormat('dd MMM yyyy').format(offre.dateDebut),
                       ),
-                      const SizedBox(width: 8),
-                      _StatusBadge(status: offre.statut),
+                      _buildDetailTile(
+                        Icons.group_outlined,
+                        l10n.offreApplicationsLabel,
+                        '${offre.candidats.length}',
+                      ),
+                      _buildDetailTile(
+                        Icons.remove_red_eye_outlined,
+                        l10n.offreViewsLabel,
+                        '${offre.vues ?? 0}',
+                      ),
                     ],
                   ),
-                const SizedBox(height: 18),
-                Text(
-                  offre.titre,
-                  style: const TextStyle(
-                    color: AdColors.onSurface,
-                    fontSize: 21,
-                    fontWeight: FontWeight.w900,
-                    height: 1.15,
+                  const SizedBox(height: 20),
+                  _buildDetailSectionTitle(l10n.offreDescriptionLabel),
+                  const SizedBox(height: 8),
+                  Text(
+                    offre.description,
+                    style: const TextStyle(
+                      color: AdColors.onSurfaceMuted,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      height: 1.45,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                _buildValidityRow(offre),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (offre.positionCodes.isNotEmpty)
-                      _buildDetailTile(
-                        Icons.sports_soccer,
-                        offre.positionCodes.length > 1
-                            ? l10n.offrePositionsLabelPlural
-                            : l10n.offrePositionsLabelSingular,
-                        offre.positionCodes.map((p) => p.label(l10n)).join(' · '),
-                      ),
-                    if (offre.ageCategories.isNotEmpty)
-                      _buildDetailTile(
-                        Icons.groups_outlined,
-                        l10n.offreCategoriesLabel,
-                        offre.ageCategories.map((c) => c.label(l10n)).join(' · '),
-                      ),
-                    if (offre.clubLevel != null)
-                      _buildDetailTile(
-                        Icons.leaderboard_outlined,
-                        l10n.offreLevelLabel,
-                        offre.clubLevel!.label(l10n),
-                      ),
-                    if (offre.localisation?.isNotEmpty ?? false)
-                      _buildDetailTile(
-                        Icons.place_outlined,
-                        l10n.offreLocationLabel,
-                        offre.localisation!,
-                      ),
-                    if (offre.remuneration?.isNotEmpty ?? false)
-                      _buildDetailTile(
-                        Icons.payments_outlined,
-                        l10n.offreCompensationLabel,
-                        offre.remuneration!,
-                      ),
-                    _buildDetailTile(
-                      Icons.event_available_outlined,
-                      l10n.offreStartDateLabel,
-                      DateFormat('dd MMM yyyy').format(offre.dateDebut),
-                    ),
-                    _buildDetailTile(
-                      Icons.group_outlined,
-                      l10n.offreApplicationsLabel,
-                      '${offre.candidats.length}',
-                    ),
-                    _buildDetailTile(
-                      Icons.remove_red_eye_outlined,
-                      l10n.offreViewsLabel,
-                      '${offre.vues ?? 0}',
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                _buildDetailSectionTitle(l10n.offreDescriptionLabel),
-                const SizedBox(height: 8),
-                Text(
-                  offre.description,
-                  style: const TextStyle(
-                    color: AdColors.onSurfaceMuted,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    height: 1.45,
+                  const SizedBox(height: 20),
+                  const Divider(color: AdColors.divider, height: 1),
+                  const SizedBox(height: 16),
+                  _buildDetailSectionTitle(l10n.offreActionsLabel),
+                  const SizedBox(height: 10),
+                  _buildActionButtons(
+                    context,
+                    offre,
+                    isOwner,
+                    isPostulable,
+                    currentUser,
                   ),
-                ),
-                const SizedBox(height: 20),
-                const Divider(color: AdColors.divider, height: 1),
-                const SizedBox(height: 16),
-                _buildDetailSectionTitle(l10n.offreActionsLabel),
-                const SizedBox(height: 10),
-                _buildActionButtons(
-                  context,
-                  offre,
-                  isOwner,
-                  isPostulable,
-                  currentUser,
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
           ),
         ),
       ),
@@ -1848,79 +1866,80 @@ class _OffreScreenState extends State<OffreScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      l10n.offreCandidatesListTitle,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        l10n.offreCandidatesListTitle,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
-                    DropdownButton<String>(
-                      value: sort,
-                      dropdownColor: AdColors.surfaceCard,
-                      items: [
-                        DropdownMenuItem(
-                          value: 'nom',
-                          child: Text(l10n.offreSortByNameLabel),
-                        ),
-                        DropdownMenuItem(
-                          value: 'role',
-                          child: Text(l10n.offreSortByRoleLabel),
-                        ),
-                      ],
-                      onChanged: (v) => setState(() => sort = v ?? 'nom'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (sorted.isEmpty)
-                  Text(l10n.offreNoCandidatesMessage)
-                else
-                  ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: sorted.length,
-                    separatorBuilder: (_, _) => const Divider(height: 12),
-                    itemBuilder: (_, i) {
-                      final candidat = sorted[i];
-                      final valid = _isValidPhotoUrl(candidat.photoProfil);
-
-                      return ListTile(
-                        tileColor: Colors.transparent,
-                        contentPadding: EdgeInsets.zero,
-                        leading: AdAvatar(
-                          backgroundColor: AdColors.surfaceCardAlt,
-                          photoUrl: valid ? candidat.photoProfil : '',
-                          fallback: const Icon(Icons.person),
-                        ),
-                        title: Text(
-                          candidat.nom,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
+                      DropdownButton<String>(
+                        value: sort,
+                        dropdownColor: AdColors.surfaceCard,
+                        items: [
+                          DropdownMenuItem(
+                            value: 'nom',
+                            child: Text(l10n.offreSortByNameLabel),
                           ),
-                        ),
-                        subtitle: Text(
-                          candidat.role,
-                          style: const TextStyle(
-                            color: AdColors.onSurfaceMuted,
+                          DropdownMenuItem(
+                            value: 'role',
+                            child: Text(l10n.offreSortByRoleLabel),
                           ),
-                        ),
-                        onTap: () => Get.to(
-                          () => ProfileScreen(uid: candidat.uid, isReadOnly: true),
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.chat_bubble_outline),
-                          onPressed: () => _openOfferChat(
-                            candidat,
-                            offre,
-                            sourceLabel: 'offreCandidatesSourceLabel'.tr,
-                          ),
-                        ),
-                      );
-                    },
+                        ],
+                        onChanged: (v) => setState(() => sort = v ?? 'nom'),
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: 12),
+                  if (sorted.isEmpty)
+                    Text(l10n.offreNoCandidatesMessage)
+                  else
+                    ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: sorted.length,
+                      separatorBuilder: (_, _) => const Divider(height: 12),
+                      itemBuilder: (_, i) {
+                        final candidat = sorted[i];
+                        final valid = _isValidPhotoUrl(candidat.photoProfil);
+
+                        return ListTile(
+                          tileColor: Colors.transparent,
+                          contentPadding: EdgeInsets.zero,
+                          leading: AdAvatar(
+                            backgroundColor: AdColors.surfaceCardAlt,
+                            photoUrl: valid ? candidat.photoProfil : '',
+                            fallback: const Icon(Icons.person),
+                          ),
+                          title: Text(
+                            candidat.nom,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          subtitle: Text(
+                            candidat.role,
+                            style: const TextStyle(
+                              color: AdColors.onSurfaceMuted,
+                            ),
+                          ),
+                          onTap: () => Get.to(
+                            () => ProfileScreen(
+                              uid: candidat.uid,
+                              isReadOnly: true,
+                            ),
+                          ),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.chat_bubble_outline),
+                            onPressed: () => _openOfferChat(
+                              candidat,
+                              offre,
+                              sourceLabel: 'offreCandidatesSourceLabel'.tr,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                 ],
               ),
             ),

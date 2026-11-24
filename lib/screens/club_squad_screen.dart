@@ -113,7 +113,7 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
       decoration: BoxDecoration(
         color: AdColors.surfaceCard,
         borderRadius: BorderRadius.circular(AdRadius.lg),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.065)),
+        border: Border.all(color: AdColors.cardHairline),
       ),
       child: Row(
         children: [

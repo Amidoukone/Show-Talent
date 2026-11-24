@@ -753,8 +753,12 @@ class AuthSessionService {
   }
 
   Future<void> applyEmailVerificationCode(String oobCode) async {
-    await _auth.checkActionCode(oobCode);
-    await _auth.applyActionCode(oobCode);
+    await _auth
+        .checkActionCode(oobCode)
+        .timeout(const Duration(seconds: 20));
+    await _auth
+        .applyActionCode(oobCode)
+        .timeout(const Duration(seconds: 20));
     await _refreshCurrentUserAfterVerification(
       attempts: 3,
       retryDelay: const Duration(milliseconds: 700),

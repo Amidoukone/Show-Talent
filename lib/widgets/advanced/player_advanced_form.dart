@@ -170,7 +170,30 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
     // toutes les surfaces lisent maintenant `currentClubName` en premier. Il
     // ne recopiait le club que pour une seule des deux sources concurrentes,
     // et l'en-tete, qui preferait `team`, continuait d'afficher l'ancien club.
-    return _currentProfile().toPatch();
+    //
+    // `currentSeason` et `seasonHistory` appartiennent a
+    // `PlayerStatsAvailabilityForm` : on ne les efface jamais ici, tout en
+    // convertissant en `deleteField` les champs effectivement vides par cet
+    // onglet.
+    final raw = _currentProfile().toPatch()
+      ..remove('currentSeason')
+      ..remove('seasonHistory');
+    final initial = widget.user.football.toPatch();
+    final patch = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final value = entry.value;
+      final isCleared = value == null || (value is List && value.isEmpty);
+      if (isCleared) {
+        final prev = initial[entry.key];
+        final hadValue = prev != null && (prev is! List || prev.isNotEmpty);
+        if (hadValue) {
+          patch[entry.key] = ProfileController.deleteField;
+        }
+      } else {
+        patch[entry.key] = value;
+      }
+    }
+    return patch;
   }
 
   bool validate() => _formKey.currentState?.validate() ?? false;

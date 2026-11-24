@@ -51,11 +51,28 @@ service firebase.storage {
           userProfileDoc(request.auth.uid).data.get("profileVerificationStatus", "") == "verified");
     }
 
+    // Miroir de hasSubmittedProfileForReview() dans
+    // functions/src/public_profile_projection.ts et firestore.rules. Un
+    // profil jamais soumis n'a pas de projection publique et n'est
+    // decouvrable nulle part dans l'app ; cette porte doit refuser ce
+    // compte au meme titre.
+    function hasSubmittedProfile(uid) {
+      return userProfileDoc(uid).data.get("profileSubmittedAt", null) != null ||
+        userProfileDoc(uid).data.get("profileVerified", false) == true ||
+        userProfileDoc(uid).data.get("profileVerificationStatus", "") in ["pending", "verified"];
+    }
+
+    function isBlockedPair(uidA, uidB) {
+      return firestore.exists(/databases/(default)/documents/blocks/$(uidA + "_" + uidB)) ||
+        firestore.exists(/databases/(default)/documents/blocks/$(uidB + "_" + uidA));
+    }
+
     function mayReadPublicMedia(uid) {
       return hasUserProfileDoc(uid) &&
         userProfileDoc(uid).data.get("authDisabled", false) != true &&
         userProfileDoc(uid).data.get("estActif", true) != false &&
-        userProfileDoc(uid).data.profilePublic == true &&
+        userProfileDoc(uid).data.get("profilePublic", false) == true &&
+        hasSubmittedProfile(uid) &&
         (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
           (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
             userProfileDoc(uid).data.get("minorProfileApproved", false) == true &&
@@ -104,7 +121,7 @@ service firebase.storage {
 
     function hasActiveUserProfile(uid) {
       return hasUserProfileDoc(uid) &&
-        userProfileDoc(uid).data.authDisabled != true;
+        userProfileDoc(uid).data.get("authDisabled", false) != true;
     }
 
     function isActiveProfileOwner(uid) {
@@ -237,9 +254,12 @@ service firebase.storage {
           isAdminOperator() ||
           (
             hasUserProfileDoc(uid) &&
-            userProfileDoc(uid).data.profilePublic == true &&
-            userProfileDoc(uid).data.authDisabled != true &&
-            userProfileDoc(uid).data.estActif != false &&
+            userProfileDoc(uid).data.get("role", "") == "joueur" &&
+            userProfileDoc(uid).data.get("profilePublic", false) == true &&
+            userProfileDoc(uid).data.get("authDisabled", false) != true &&
+            userProfileDoc(uid).data.get("estActif", true) != false &&
+            hasSubmittedProfile(uid) &&
+            !isBlockedPair(request.auth.uid, uid) &&
             isVerifiedRecruiter() &&
             (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
               (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
@@ -278,9 +298,12 @@ service firebase.storage {
           isAdminOperator() ||
           (
             hasUserProfileDoc(uid) &&
-            userProfileDoc(uid).data.profilePublic == true &&
-            userProfileDoc(uid).data.authDisabled != true &&
-            userProfileDoc(uid).data.estActif != false &&
+            userProfileDoc(uid).data.get("role", "") == "joueur" &&
+            userProfileDoc(uid).data.get("profilePublic", false) == true &&
+            userProfileDoc(uid).data.get("authDisabled", false) != true &&
+            userProfileDoc(uid).data.get("estActif", true) != false &&
+            hasSubmittedProfile(uid) &&
+            !isBlockedPair(request.auth.uid, uid) &&
             isVerifiedRecruiter() &&
             (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
               (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
@@ -302,10 +325,15 @@ service firebase.storage {
       return fileName.matches('^contract_[0-9]+\\.(pdf|jpg|jpeg|png)$');
     }
 
+    function isSafeRasterImageContentType() {
+      return request.resource.contentType != null &&
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|heic|heif)(;.*)?');
+    }
+
     function isAllowedContractProofContentType() {
       return request.resource.contentType == null ||
         request.resource.contentType == "" ||
-        request.resource.contentType.matches('image/.*') ||
+        isSafeRasterImageContentType() ||
         request.resource.contentType.matches('application/pdf(;.*)?') ||
         request.resource.contentType == 'application/octet-stream';
     }
@@ -340,7 +368,7 @@ service firebase.storage {
 
     function isAllowedPassportContentType() {
       return request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        request.resource.contentType.matches('image/(jpeg|jpg|png)(;.*)?');
     }
 
     function isValidPassportUpload(fileName) {
@@ -374,8 +402,7 @@ service firebase.storage {
     function isValidProfilePhotoUpload() {
       return request.resource.size > 0 &&
         request.resource.size <= 8 * 1024 * 1024 &&
-        request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        isSafeRasterImageContentType();
     }
 
     // Meme plafond que l'avatar, et pour la meme raison : le point n'est pas
@@ -384,8 +411,7 @@ service firebase.storage {
     function isValidEventFlyerUpload() {
       return request.resource.size > 0 &&
         request.resource.size <= 8 * 1024 * 1024 &&
-        request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        isSafeRasterImageContentType();
     }
 
     match /profilePhotos/{uid} {
@@ -444,11 +470,15 @@ service firebase.storage {
     // firestore.rules ; servir son affiche au monde entier serait plus large
     // que la donnee qu'elle illustre, et un evenement peut etre prive.
     match /eventFlyers/{eventId} {
-      allow read: if signedIn();
+      allow read: if signedIn() &&
+        (isAdminOperator() || hasActiveUserProfile(request.auth.uid));
       allow create, update: if signedIn() &&
+        hasActiveUserProfile(request.auth.uid) &&
         isOwnedEventDoc(eventId) &&
         isValidEventFlyerUpload();
-      allow delete: if signedIn() && isOwnedEventDoc(eventId);
+      allow delete: if signedIn() &&
+        hasActiveUserProfile(request.auth.uid) &&
+        isOwnedEventDoc(eventId);
     }
 
     match /videos/{videoFileName} {

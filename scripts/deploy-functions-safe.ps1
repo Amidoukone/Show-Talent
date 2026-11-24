@@ -98,7 +98,29 @@ $baseEnvPath = Join-Path $functionsDir ".env"
 $envSpecificPath = Join-Path $functionsDir ".env.$Environment"
 $firebasercPath = Join-Path $repoRoot ".firebaserc"
 $effectiveEnv = Merge-Maps -Base (Read-DotEnvFile -Path $baseEnvPath) -Override (Read-DotEnvFile -Path $envSpecificPath)
+$resolvedEnvProjectId = Resolve-FirebaseProjectId -AliasOrProjectId $Environment -FirebasercPath $firebasercPath
 $resolvedProjectId = Resolve-FirebaseProjectId -AliasOrProjectId $targetProject -FirebasercPath $firebasercPath
+
+if (
+  -not [string]::IsNullOrWhiteSpace($resolvedEnvProjectId) -and
+  -not [string]::IsNullOrWhiteSpace($resolvedProjectId) -and
+  $resolvedEnvProjectId -ne $resolvedProjectId
+) {
+  throw "Project '$targetProject' ($resolvedProjectId) does not match -Environment '$Environment' ($resolvedEnvProjectId)."
+}
+
+$targetAliasEnvPath = Join-Path $functionsDir ".env.$targetProject"
+$targetProjectIdEnvPath = if (-not [string]::IsNullOrWhiteSpace($resolvedProjectId)) {
+  Join-Path $functionsDir ".env.$resolvedProjectId"
+} else {
+  ""
+}
+if (
+  -not (Test-Path -LiteralPath $targetAliasEnvPath) -and
+  ([string]::IsNullOrWhiteSpace($targetProjectIdEnvPath) -or -not (Test-Path -LiteralPath $targetProjectIdEnvPath))
+) {
+  throw "Firebase CLI loads functions/.env.$targetProject or functions/.env.$resolvedProjectId during deploy, but neither file exists. Pass the matching alias (e.g. -Project $Environment) or create the project-ID env file."
+}
 
 if (-not $SkipValidation) {
   & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check-functions-env.ps1") -Environment $Environment

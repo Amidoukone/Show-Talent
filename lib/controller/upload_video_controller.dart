@@ -138,7 +138,10 @@ class UploadVideoController extends GetxController {
     }
 
     try {
-      final published = await _uploadRepository.countPublishedVideos(targetUid);
+      final published = await _uploadRepository.countPublishedVideos(
+        targetUid,
+        requesterUid: _authSessionService.currentUid,
+      );
       return published >= VideoPublicationQuota.maxPublishedVideos
           ? VideoPublicationQuotaState.exhausted
           : VideoPublicationQuotaState.allowed;
@@ -671,16 +674,26 @@ class UploadVideoController extends GetxController {
         );
         showInfoToast(VideoUiStrings.uploadCancelled);
       } else {
+        final failedSession = _activeSession;
+        final failedThumbPath =
+            _lastUploadedThumbPath ?? failedSession?.thumbnailPath;
         unawaited(
           _observability.logUploadFailure(
             stage: uploadStage.value.isNotEmpty ? uploadStage.value : 'upload',
-            sessionId: _activeSession?.sessionId,
+            sessionId: failedSession?.sessionId,
             code: _uploadFailureCode(e),
             error: e,
             stackTrace: stackTrace,
             metadata: _uploadDiagnostics(operation: operation),
           ),
         );
+        if (failedSession != null) {
+          await _uploadClient.clearPersistedSession();
+          await _deletePartialUpload(
+            failedSession.videoPath,
+            failedThumbPath ?? failedSession.thumbnailPath,
+          );
+        }
         showErrorToast(_toUserMessage(e));
       }
       isUploading(false);
@@ -883,17 +896,25 @@ class UploadVideoController extends GetxController {
       return;
     }
 
-    _cancelToken?.cancel('user-cancelled');
+    // Snapshot active paths and bump the operation serial BEFORE cancelling
+    // the HTTP token so uploadDirectly's catch/finally cannot race ahead,
+    // double-toast, or wipe _activeSession before partial cleanup runs.
+    final activeSession = _activeSession;
+    final activeThumbPath =
+        _lastUploadedThumbPath ?? activeSession?.thumbnailPath;
+    final activeToken = _cancelToken;
+    resetUploadState();
+
+    activeToken?.cancel('user-cancelled');
     await _uploadClient.clearPersistedSession();
 
-    if (_activeSession != null) {
+    if (activeSession != null) {
       await _deletePartialUpload(
-        _activeSession!.videoPath,
-        _lastUploadedThumbPath ?? _activeSession!.thumbnailPath,
+        activeSession.videoPath,
+        activeThumbPath ?? activeSession.thumbnailPath,
       );
     }
 
-    resetUploadState();
     showInfoToast(VideoUiStrings.uploadCancelled);
   }
 
@@ -916,6 +937,7 @@ class UploadVideoController extends GetxController {
     _cancelToken = null;
     _activeSession = null;
     _lastUploadedThumbPath = null;
+    declaredPlayerUid = null;
   }
 
   Map<String, dynamic> _uploadDiagnostics({required int operation}) {

@@ -40,6 +40,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   bool _isOpeningConversation = false;
   final Set<String> _deletingConversationIds = <String>{};
   final Set<String> _requestedUserIds = <String>{};
+  final Set<String> _resolvedUserIds = <String>{};
 
   @override
   void initState() {
@@ -51,6 +52,10 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   }
 
   Future<void> _handleRefresh() async {
+    setState(() {
+      _requestedUserIds.clear();
+      _resolvedUserIds.clear();
+    });
     chatController.refreshConversations();
     await Future<void>.delayed(const Duration(milliseconds: 180));
   }
@@ -71,22 +76,28 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           // ✅ Refresh manuel (optionnel, non destructif)
           IconButton(
             tooltip: l10n.conversationsRefreshTooltip,
-            onPressed: () => chatController.refreshConversations(),
+            onPressed: _handleRefresh,
             icon: const Icon(Icons.refresh),
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Get.to(() => const SelectUserScreen()),
-        backgroundColor: cs.primary,
-        foregroundColor: cs.onPrimary,
-        icon: const Icon(Icons.chat_bubble_outline),
-        label: Text(
-          l10n.conversationsNewButton,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-        elevation: 0,
-      ),
+      floatingActionButton: Obx(() {
+        final currentUser = userController.user ?? authController.user;
+        if (currentUser == null || currentUser.isMinorProfile) {
+          return const SizedBox.shrink();
+        }
+        return FloatingActionButton.extended(
+          onPressed: () => Get.to(() => const SelectUserScreen()),
+          backgroundColor: cs.primary,
+          foregroundColor: cs.onPrimary,
+          icon: const Icon(Icons.chat_bubble_outline),
+          label: Text(
+            l10n.conversationsNewButton,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          elevation: 0,
+        );
+      }),
       body: DecoratedBox(
         decoration: BoxDecoration(color: cs.surface),
         child: SafeArea(
@@ -157,8 +168,18 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                 .where(_requestedUserIds.add)
                 .toSet();
             if (missingUserIds.isNotEmpty) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                userController.ensurePublicUsers(missingUserIds);
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
+                final ok = await userController.ensurePublicUsers(
+                  missingUserIds,
+                );
+                if (!mounted) return;
+                setState(() {
+                  if (ok) {
+                    _resolvedUserIds.addAll(missingUserIds);
+                  } else {
+                    _requestedUserIds.removeAll(missingUserIds);
+                  }
+                });
               });
             }
 
@@ -205,9 +226,21 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
 
                       final otherUser = usersById[otherUserId];
 
-                      // ✅ Placeholder stable si la liste users n’est pas encore prête
+                      // ✅ Placeholder stable tant que l'hydratation est en cours ;
+                      // une fois résolu sans profil public (compte supprimé ou
+                      // restreint), afficher la carte inactive avec suppression.
                       if (otherUser == null) {
-                        return const _SkeletonConversationTile();
+                        if (!_resolvedUserIds.contains(otherUserId)) {
+                          return const _SkeletonConversationTile();
+                        }
+                        return GestureDetector(
+                          onLongPress: () => _confirmDelete(conversation.id),
+                          child: _InfoCard(
+                            title: l10n.conversationsInactiveUserTitle,
+                            subtitle: l10n.conversationsInactiveUserMessage,
+                            icon: Icons.lock_outline,
+                          ),
+                        );
                       }
 
                       // ✅ On conserve la logique de filtrage, tout en laissant
@@ -216,10 +249,13 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                           !MessagingPolicyService().cached.isSupport(
                             otherUser.uid,
                           )) {
-                        return _InfoCard(
-                          title: l10n.conversationsInactiveUserTitle,
-                          subtitle: l10n.conversationsInactiveUserMessage,
-                          icon: Icons.lock_outline,
+                        return GestureDetector(
+                          onLongPress: () => _confirmDelete(conversation.id),
+                          child: _InfoCard(
+                            title: l10n.conversationsInactiveUserTitle,
+                            subtitle: l10n.conversationsInactiveUserMessage,
+                            icon: Icons.lock_outline,
+                          ),
                         );
                       }
 
@@ -294,7 +330,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       cancelLabel: l10n.commonCancel,
       danger: true,
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _deletingConversationIds.add(conversationId));
     try {
@@ -394,7 +430,7 @@ class _ConversationCard extends StatelessWidget {
         border: Border.all(
           color: isUnread
               ? theme.colorScheme.primary.withValues(alpha: 0.55)
-              : Colors.white.withValues(alpha: 0.065),
+              : AdColors.cardHairline,
           width: isUnread ? 1.2 : 1.0,
         ),
       ),
@@ -610,7 +646,7 @@ class _InfoCard extends StatelessWidget {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(AdRadius.lg),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.065)),
+          border: Border.all(color: AdColors.cardHairline),
         ),
         child: Row(
           children: [
@@ -674,7 +710,7 @@ class _SkeletonConversationTile extends StatelessWidget {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(AdRadius.lg),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.065)),
+          border: Border.all(color: AdColors.cardHairline),
         ),
         child: Row(
           children: [

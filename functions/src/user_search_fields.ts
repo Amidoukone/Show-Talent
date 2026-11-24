@@ -281,7 +281,7 @@ export const refreshPlayersReachingMajority = onSchedule(
     let hasMore = true;
     while (hasMore) {
       let query = db.collection("users")
-        .where("birthYear", "==", candidateBirthYear)
+        .where("birthYear", "in", [candidateBirthYear, candidateBirthYear - 1])
         .orderBy(FieldPath.documentId())
         .limit(200);
       if (cursor) query = query.startAfter(cursor);

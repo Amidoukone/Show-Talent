@@ -27,6 +27,8 @@ export async function checkClubEnrollment(check) {
     enrollClubPlayer,
     confirmClubLink,
     endClubLink,
+    contestClubLink,
+    respondToClubVideo,
   } = require('../../functions/lib/club_links.js');
   const {
     setClubEnrollmentRight,
@@ -319,6 +321,139 @@ export async function checkClubEnrollment(check) {
       assert.equal(again.data.flaggedForReview, 1);
       assert.equal(again.data.leftContested, 1);
     });
+
+    /* ---------------- Renouvellement sans revocation ---------------- */
+
+    // Un club reste habilite sans interruption, et l'administration lui
+    // attribue une nouvelle reference d'accord (renouvellement) alors qu'une
+    // declaration attend deja la confirmation du joueur. Rien d'indesirable
+    // ne s'est produit : aucune revocation n'a jamais eu lieu. Comparer
+    // l'ancienne et la nouvelle reference bloquerait cette confirmation pour
+    // toujours, ce que ce test empeche de reintroduire.
+    const RENEWAL_CLUB = 'integration_club_renouvelle';
+    const RENEWAL_PLAYER = 'integration_player_renouvelle';
+    await check(
+      'un renouvellement sans revocation ne bloque pas une confirmation en attente',
+      'allow',
+      async () => {
+        await db.collection('users').doc(RENEWAL_CLUB).set({
+          uid: RENEWAL_CLUB,
+          nom: 'AS Renouvellement',
+          role: 'club',
+          authDisabled: false,
+          clubEnrollment: {
+            grantedAt: new Date(),
+            grantedBy: 'admin_operator_1',
+            agreementRef: 'ACCORD-RENOUVELLEMENT-OLD',
+            validUntil: future,
+          },
+        });
+        await db.collection('users').doc(RENEWAL_PLAYER).set({
+          uid: RENEWAL_PLAYER, role: 'joueur', authDisabled: false,
+        });
+        const linkId = 'renewal_declared_link';
+        await db.collection('player_club_links').doc(linkId).set({
+          clubUid: RENEWAL_CLUB, clubName: 'AS Renouvellement',
+          playerUid: RENEWAL_PLAYER, status: 'declared',
+          declaredAt: new Date(), declaredBy: RENEWAL_CLUB,
+          declaredUnderAgreementRef: 'ACCORD-RENOUVELLEMENT-OLD',
+          declaredFacts: {positionCodes: ['ST']},
+        });
+
+        // Renouvellement : le droit reste actif sans interruption, mais sa
+        // reference change. setClubEnrollmentRight l'autorise sans passer
+        // par revokeClubEnrollment puisque le club n'a jamais ete retire.
+        await setClubEnrollmentRight.run(adminRequest({
+          uid: RENEWAL_CLUB, granted: true,
+          agreementRef: 'ACCORD-RENOUVELLEMENT-NEW',
+          validUntil: future.toISOString(),
+        }));
+
+        await confirmClubLink.run({
+          auth: {uid: RENEWAL_PLAYER, token: {}},
+          data: {linkId},
+        });
+
+        const link = (
+          await db.collection('player_club_links').doc(linkId).get()
+        ).data();
+        assert.equal(link.status, 'confirmed');
+      },
+    );
+
+    /* ---------------- Proprietaire du geste, pas seulement du droit ---------------- */
+
+    // Les deux callables ci-dessous n'agissent que pour le joueur concerne.
+    // Sans ce test, une regression de la verification d'uid ne serait
+    // detectee par aucune suite existante.
+    const THIRD_PARTY = 'integration_third_party';
+    await db.collection('users').doc(THIRD_PARTY).set({
+      uid: THIRD_PARTY, role: 'joueur', authDisabled: false,
+    });
+
+    await check(
+      'un tiers ne conteste pas le rattachement d\'un autre joueur',
+      'allow',
+      async () => {
+        const otherPlayerUid = 'integration_player_contest_owner';
+        await db.collection('users').doc(otherPlayerUid).set({
+          uid: otherPlayerUid, role: 'joueur', authDisabled: false,
+        });
+        const linkId = 'contest_ownership_link';
+        await db.collection('player_club_links').doc(linkId).set({
+          clubUid: CLUB, clubName: 'AS Integration',
+          playerUid: otherPlayerUid, status: 'declared',
+          declaredAt: new Date(), declaredBy: CLUB,
+          declaredFacts: {},
+        });
+
+        await assert.rejects(
+          contestClubLink.run({
+            auth: {uid: THIRD_PARTY, token: {}},
+            data: {linkId, reason: 'Pas mon rattachement'},
+          }),
+          (error) => {
+            assert.equal(error.code, 'permission-denied');
+            return true;
+          },
+        );
+
+        const link = (
+          await db.collection('player_club_links').doc(linkId).get()
+        ).data();
+        assert.equal(link.status, 'declared');
+      },
+    );
+
+    await check(
+      'un tiers ne repond pas au consentement video d\'un autre joueur',
+      'allow',
+      async () => {
+        const otherPlayerUid = 'integration_player_video_owner';
+        await db.collection('users').doc(otherPlayerUid).set({
+          uid: otherPlayerUid, role: 'joueur', authDisabled: false,
+        });
+        const videoId = 'contest_ownership_video';
+        await db.collection('videos').doc(videoId).set({
+          uid: otherPlayerUid, playerUid: otherPlayerUid,
+          playerConsentRequired: true, status: 'under_review',
+        });
+
+        await assert.rejects(
+          respondToClubVideo.run({
+            auth: {uid: THIRD_PARTY, token: {}},
+            data: {videoId, accepted: true},
+          }),
+          (error) => {
+            assert.equal(error.code, 'permission-denied');
+            return true;
+          },
+        );
+
+        const video = (await db.collection('videos').doc(videoId).get()).data();
+        assert.equal(video.playerConsentDecision ?? null, null);
+      },
+    );
   } finally {
     for (const stub of stubs) stub.mock.restore();
   }

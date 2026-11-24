@@ -1,10 +1,13 @@
 import 'dart:async';
 
 import 'package:adfoot/config/app_routes.dart';
+import 'package:adfoot/controller/auth_controller.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/auth/auth_diagnostics.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/auth/password_reset_flow.dart';
+import 'package:adfoot/services/email_link_handler.dart';
+import 'package:adfoot/services/notifications.dart';
 import 'package:adfoot/services/users/user_repository.dart';
 import 'package:adfoot/utils/auth_error_mapper.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
@@ -45,6 +48,8 @@ class UserController extends GetxController with WidgetsBindingObserver {
   bool _navigating = false;
   bool _navScheduled = false;
   bool _accessRevocationInProgress = false;
+  String? _scheduledRoute;
+  dynamic _scheduledArguments;
   String? _queuedRoute;
   dynamic _queuedArguments;
 
@@ -139,9 +144,11 @@ class UserController extends GetxController with WidgetsBindingObserver {
             onTimeout: () {
               final fallbackUser =
                   firebaseUser ?? _authSessionService.currentUser;
-              if (fallbackUser != null && fallbackUser.emailVerified) {
+              if (fallbackUser != null) {
                 return AuthSessionSnapshot(
-                  destination: AuthSessionDestination.main,
+                  destination: fallbackUser.emailVerified
+                      ? AuthSessionDestination.main
+                      : AuthSessionDestination.verifyEmail,
                   firebaseUser: fallbackUser,
                 );
               }
@@ -284,15 +291,26 @@ class UserController extends GetxController with WidgetsBindingObserver {
     }
   }
 
-  Future<void> ensurePublicUsers(Iterable<String> ids) async {
+  Future<bool> ensurePublicUsers(Iterable<String> ids) async {
     final sessionUid = _authSessionService.currentUser?.uid;
-    if (sessionUid == null) return;
+    if (sessionUid == null) return false;
     final missing = ids.where((id) => !usersCache.containsKey(id)).toSet();
-    if (missing.isEmpty) return;
-    final users = await _userRepository.fetchPublicUsersByIds(missing);
-    if (_authSessionService.currentUser?.uid != sessionUid) return;
-    for (final user in users) {
-      usersCache[user.uid] = user;
+    if (missing.isEmpty) return true;
+    try {
+      final users = await _userRepository.fetchPublicUsersByIds(missing);
+      if (_authSessionService.currentUser?.uid != sessionUid) return false;
+      for (final user in users) {
+        usersCache[user.uid] = user;
+      }
+      return true;
+    } catch (error, st) {
+      AppLogger.warning(
+        'UserController ensurePublicUsers failed: $error',
+        source: 'UserController.ensurePublicUsers',
+        error: error,
+        stackTrace: st,
+      );
+      return false;
     }
   }
 
@@ -443,7 +461,13 @@ class UserController extends GetxController with WidgetsBindingObserver {
     try {
       await _syncCurrentUserAccessWatch(null);
       await _stopAllUsersWatch();
+      await NotificationService.clearCurrentUserToken();
       await _authSessionService.signOut();
+      EmailLinkHandler.resetForNewSession();
+      if (Get.isRegistered<AuthController>()) {
+        Get.find<AuthController>().resetSessionState();
+      }
+      _hasAttemptedHydration.value = false;
       _user.value = null;
     } catch (error, st) {
       AppLogger.warning(
@@ -454,6 +478,18 @@ class UserController extends GetxController with WidgetsBindingObserver {
       );
       AdFeedback.error('signOutFailedTitle'.tr, 'signOutFailedMessage'.tr);
     }
+  }
+
+  /// Clears local session watchers and caches after server-side self-deletion.
+  Future<void> clearLocalSessionAfterDeletion() async {
+    await _syncCurrentUserAccessWatch(null);
+    await _stopAllUsersWatch();
+    EmailLinkHandler.resetForNewSession();
+    if (Get.isRegistered<AuthController>()) {
+      Get.find<AuthController>().resetSessionState();
+    }
+    _hasAttemptedHydration.value = false;
+    _user.value = null;
   }
 
   Future<void> _syncCurrentUserAccessWatch(String? uid) async {
@@ -574,10 +610,12 @@ class UserController extends GetxController with WidgetsBindingObserver {
 
     try {
       _user.value = null;
+      _hasAttemptedHydration.value = false;
       _pendingSessionNotice = notice;
       await _syncCurrentUserAccessWatch(null);
       await _stopAllUsersWatch();
       await _authSessionService.signOut();
+      EmailLinkHandler.resetForNewSession();
       await _safeOffAllNamed(AppRoutes.login, arguments: notice);
     } catch (error) {
       // Access was revoked and the eviction itself failed, so the user may
@@ -814,7 +852,9 @@ class UserController extends GetxController with WidgetsBindingObserver {
 
     return currentRoute == AppRoutes.splash ||
         currentRoute == AppRoutes.login ||
+        currentRoute == '/LoginScreen' ||
         currentRoute == AppRoutes.verifyEmail ||
+        currentRoute == '/VerifyEmailScreen' ||
         currentRoute == AppRoutes.resetPassword;
   }
 
@@ -924,6 +964,14 @@ class UserController extends GetxController with WidgetsBindingObserver {
     }
 
     if (Get.key.currentState == null) {
+      final preserveScheduledArguments =
+          _scheduledRoute == route &&
+          arguments == null &&
+          _scheduledArguments != null;
+      _scheduledRoute = route;
+      if (!preserveScheduledArguments) {
+        _scheduledArguments = arguments;
+      }
       if (_navScheduled) {
         return;
       }
@@ -931,14 +979,29 @@ class UserController extends GetxController with WidgetsBindingObserver {
       _navScheduled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         _navScheduled = false;
-        await _safeOffAllNamed(route, arguments: arguments);
+        final scheduledRoute = _scheduledRoute;
+        final scheduledArguments = _scheduledArguments;
+        _scheduledRoute = null;
+        _scheduledArguments = null;
+        if (scheduledRoute != null) {
+          await _safeOffAllNamed(
+            scheduledRoute,
+            arguments: scheduledArguments,
+          );
+        }
       });
       return;
     }
 
     if (_navigating) {
+      final preserveQueuedArguments =
+          _queuedRoute == route &&
+          arguments == null &&
+          _queuedArguments != null;
       _queuedRoute = route;
-      _queuedArguments = arguments;
+      if (!preserveQueuedArguments) {
+        _queuedArguments = arguments;
+      }
       return;
     }
 

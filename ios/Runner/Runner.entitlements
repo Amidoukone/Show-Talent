@@ -6,7 +6,7 @@
 	<string>development</string>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
-		<string>applinks:adfoot.org</string>
+		<string>applinks:$(ADFOOT_LINK_HOST)</string>
 	</array>
 </dict>
 </plist>

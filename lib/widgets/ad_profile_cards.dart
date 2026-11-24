@@ -31,10 +31,10 @@ class AdSectionCard extends StatelessWidget {
         gradient: const LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: <Color>[AdColors.surfaceCard, Color(0xFF161B22)],
+          colors: <Color>[AdColors.surfaceCard, AdColors.surfaceCardDeep],
         ),
         borderRadius: borderRadius,
-        border: Border.all(color: Colors.white.withValues(alpha: 0.065)),
+        border: Border.all(color: AdColors.cardHairline),
       ),
       child: Material(
         type: MaterialType.transparency,

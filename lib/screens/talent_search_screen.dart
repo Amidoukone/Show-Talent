@@ -59,6 +59,7 @@ class _TalentSearchScreenState extends State<TalentSearchScreen> {
   bool _hasMore = false;
   TalentSearchCursor? _cursor;
   TalentSearchQuery? _activeQuery;
+  bool _includeMinorProfiles = false;
   Set<String> _excludedUids = const <String>{};
   int _searchGeneration = 0;
   String? _error;
@@ -93,10 +94,11 @@ class _TalentSearchScreenState extends State<TalentSearchScreen> {
       final currentUser = Get.isRegistered<UserController>()
           ? Get.find<UserController>().user
           : null;
+      final includeMinorProfiles = currentUser?.isVerifiedRecruiter == true;
       final page = await _repository.searchPage(
         query,
         excludedUids: excludedUids,
-        includeMinorProfiles: currentUser?.isVerifiedRecruiter == true,
+        includeMinorProfiles: includeMinorProfiles,
       );
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
@@ -104,6 +106,7 @@ class _TalentSearchScreenState extends State<TalentSearchScreen> {
         _cursor = page.cursor;
         _hasMore = page.hasMore;
         _activeQuery = query;
+        _includeMinorProfiles = includeMinorProfiles;
         _excludedUids = excludedUids;
         _loading = false;
       });
@@ -130,6 +133,7 @@ class _TalentSearchScreenState extends State<TalentSearchScreen> {
         _activeQuery!,
         excludedUids: _excludedUids,
         cursor: _cursor,
+        includeMinorProfiles: _includeMinorProfiles,
       );
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
@@ -162,12 +166,13 @@ class _TalentSearchScreenState extends State<TalentSearchScreen> {
       _hasMore = false;
       _cursor = null;
       _activeQuery = null;
+      _includeMinorProfiles = false;
     });
   }
 
   Future<void> _pickNationality() async {
     final picked = await showCountryPicker(context);
-    if (picked == null) return;
+    if (!mounted || picked == null) return;
     setState(() => _nationality = picked);
   }
 
@@ -546,6 +551,19 @@ class _YearFieldState extends State<_YearField> {
   void initState() {
     super.initState();
     _controller = TextEditingController(text: widget.value?.toString() ?? '');
+  }
+
+  @override
+  void didUpdateWidget(covariant _YearField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) {
+      final expected = widget.value?.toString() ?? '';
+      if (_controller.text != expected &&
+          (widget.value == null ||
+              int.tryParse(_controller.text.trim()) != widget.value)) {
+        _controller.text = expected;
+      }
+    }
   }
 
   @override

@@ -197,14 +197,51 @@ $rawJson = Get-Content -LiteralPath $resolvedAssetLinksPath -Raw
 $assetLinks = $rawJson | ConvertFrom-Json
 $updated = $false
 
+function Merge-Sha256Fingerprints {
+    param(
+        [Parameter(Mandatory = $false)]
+        $Existing,
+        [Parameter(Mandatory = $true)]
+        [string]$Added
+    )
+
+    $merged = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($item in @($Existing)) {
+        $text = [string]$item
+        if ([string]::IsNullOrWhiteSpace($text) -or $text -match 'REPLACE_WITH_') {
+            continue
+        }
+        $normalized = $text.Trim().ToUpperInvariant()
+        if ($seen.Add($normalized)) {
+            $merged.Add($normalized)
+        }
+    }
+
+    $normalizedAdded = $Added.Trim().ToUpperInvariant()
+    if (-not [string]::IsNullOrWhiteSpace($normalizedAdded) -and $seen.Add($normalizedAdded)) {
+        $merged.Add($normalizedAdded)
+    }
+
+    return @($merged)
+}
+
 foreach ($entry in $assetLinks) {
     $pkg = [string]$entry.target.package_name
     if ($pkg -eq $ReleasePackageName -and -not [string]::IsNullOrWhiteSpace($ReleaseFingerprint)) {
-        $entry.target.sha256_cert_fingerprints = @($ReleaseFingerprint)
+        # Preserve existing non-placeholder fingerprints (e.g. Google Play App
+        # Signing key) alongside the upload keystore fingerprint so App Links
+        # keep verifying for Play Store installs.
+        $entry.target.sha256_cert_fingerprints = Merge-Sha256Fingerprints `
+            -Existing $entry.target.sha256_cert_fingerprints `
+            -Added $ReleaseFingerprint
         $updated = $true
     }
     if ($pkg -eq $StagingPackageName -and -not [string]::IsNullOrWhiteSpace($StagingFingerprint)) {
-        $entry.target.sha256_cert_fingerprints = @($StagingFingerprint)
+        $entry.target.sha256_cert_fingerprints = Merge-Sha256Fingerprints `
+            -Existing $entry.target.sha256_cert_fingerprints `
+            -Added $StagingFingerprint
         $updated = $true
     }
 }

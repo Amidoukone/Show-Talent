@@ -3,6 +3,18 @@
   "forVersionCode": 60,
   "mustContain": [
     {
+      "text": "You have reached the limit of 30 favorite lists.",
+      "why": "Build 60 (1.1.1+60) adds recruiter favorites/shortlists (favoritesListLimitReached in app_en.arb). ASCII, unconditional, distinguishes the full 1.1.1+60 release from pre-favorites snapshots."
+    },
+    {
+      "text": "Private scouting note",
+      "why": "Build 60 (1.1.1+60) adds private recruiter scouting notes on favorited players (favoritesSheetNoteLabel in app_en.arb)."
+    },
+    {
+      "text": "My shortlists",
+      "why": "Build 60 (1.1.1+60) adds the recruiter shortlists destination (favoritesTitle in app_en.arb)."
+    },
+    {
       "text": "Votre rattachement au club est terminé.",
       "why": "Build 60 adds the player's explicit action to end a club affiliation."
     },

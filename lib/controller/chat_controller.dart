@@ -206,6 +206,18 @@ class ChatController extends GetxController {
   }
 
   void _bindConversationsFor(String userId) {
+    final currentProfile = Get.isRegistered<UserController>()
+        ? Get.find<UserController>().user
+        : null;
+    if (currentProfile != null &&
+        currentProfile.uid == userId &&
+        currentProfile.isMinorProfile) {
+      _resetLocalState();
+      _unbindConversations();
+      _boundUid = null;
+      return;
+    }
+
     if (_boundUid == userId && _convSub != null) {
       return;
     }
@@ -265,6 +277,14 @@ class ChatController extends GetxController {
             // Only a manual pull-to-refresh could clear it, because
             // `refreshConversations` unbinds first.
             _convSub = null;
+
+            final isMinorAccount =
+                Get.isRegistered<UserController>() &&
+                Get.find<UserController>().user?.isMinorProfile == true;
+            if (_isPermissionDenied(error) && isMinorAccount) {
+              _resetLocalState();
+              return;
+            }
 
             // And it was invisible. The conversation list and the unread
             // badge in the navigation bar simply froze on their last value:
@@ -415,13 +435,48 @@ class ChatController extends GetxController {
         throw ChatFlowException('chatBlockedMessage'.tr);
       }
 
-      return await _chatRepository.startGuidedConversation(
+      final result = await _chatRepository.startGuidedConversation(
         currentUser: currentUser,
         otherUser: otherUser,
         context: context,
         contactReason: contactReason,
         introMessage: introMessage,
       );
+
+      if (result.conversationCreated && result.conversationId.isNotEmpty) {
+        final notificationBody =
+            (result.firstMessageBody?.trim().isNotEmpty ?? false)
+            ? result.firstMessageBody!.trim()
+            : introMessage.trim();
+        final notificationMessageId =
+            (result.firstMessageId?.trim().isNotEmpty ?? false)
+            ? result.firstMessageId!.trim()
+            : (result.contactIntake?.id ?? '');
+        if (notificationBody.isNotEmpty && notificationMessageId.isNotEmpty) {
+          try {
+            await _notificationSender(
+              title: 'chatNewMessageNotificationTitle'.tr,
+              body: notificationBody,
+              recipientUid: otherUser.uid,
+              contextType: 'message',
+              contextData: result.conversationId,
+              messageId: notificationMessageId,
+            );
+          } catch (notificationError, notificationStackTrace) {
+            AppLogger.warning(
+              'Notification message non bloquante: '
+              '$notificationError\n$notificationStackTrace',
+              source: 'ChatController.startGuidedConversation',
+              error: notificationError,
+              stackTrace: notificationStackTrace,
+            );
+          }
+        }
+      }
+
+      return result;
+    } on ContactIntakeCooldownException {
+      throw ChatFlowException('chatGuidedContactCooldownMessage'.tr);
     } on ChatFlowException {
       rethrow;
     } on FirebaseException catch (error, st) {
@@ -501,15 +556,15 @@ class ChatController extends GetxController {
     }
 
     try {
-      if (!skipPermissionCheck) {
-        final blocked = await _chatRepository.isBlockedPair(
-          uidA: normalizedSenderId,
-          uidB: normalizedRecipientId,
-        );
-        if (blocked) {
-          throw ChatFlowException('chatBlockedMessage'.tr);
-        }
+      final blocked = await _chatRepository.isBlockedPair(
+        uidA: normalizedSenderId,
+        uidB: normalizedRecipientId,
+      );
+      if (blocked) {
+        throw ChatFlowException('chatBlockedMessage'.tr);
+      }
 
+      if (!skipPermissionCheck) {
         final canSend = await canSendMessage(
           senderId: normalizedSenderId,
           recipientId: normalizedRecipientId,

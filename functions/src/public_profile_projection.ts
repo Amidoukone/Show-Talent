@@ -349,16 +349,19 @@ export function buildPublicProfileProjection(
   if (source.authDisabled === true || source.estActif === false) return null;
   if (isMinor) {
     if (
-      source.minorProfileApproved !== true || source.profilePublic === false
+      source.minorProfileApproved !== true || source.profilePublic !== true
     ) {
       return null;
     }
+    const minorMediaAllowed = source.minorMediaConsentApproved === true &&
+      source.minorMediaPurgePending !== true;
     const minorProjection: FirebaseFirestore.DocumentData = {
       uid,
       nom: source.nom,
       role: "joueur",
       profilePublic: true,
       isMinorProfile: true,
+      minorMediaConsentApproved: minorMediaAllowed,
       allowMessages: false,
       profileVerified: false,
       profileVerificationStatus: "unverified",
@@ -371,11 +374,9 @@ export function buildPublicProfileProjection(
       "nationalities",
       "birthYear",
       "clubLevel",
+      "currentClubLevel",
     ]) copyField(source, minorProjection, field);
-    if (
-      source.minorMediaConsentApproved === true &&
-      source.minorMediaPurgePending !== true
-    ) {
+    if (minorMediaAllowed) {
       copyField(source, minorProjection, "photoProfil");
       copyField(source, minorProjection, "cvUrl");
       copyField(source, minorProjection, "passportPhotoUrl");
@@ -400,6 +401,7 @@ export function buildPublicProfileProjection(
 
   const projection: FirebaseFirestore.DocumentData = {uid};
   for (const field of DIRECTORY_FIELDS) copyField(source, projection, field);
+  projection.emailVerified = source.emailVerified === true;
   projection.isMinorProfile = false;
 
   const isPublic = source.profilePublic !== false;
@@ -448,9 +450,11 @@ export function publicProfileChanged(
   after: FirebaseFirestore.DocumentData | null,
 ): boolean {
   const oldProjection = before ?
-    buildPublicProfileProjection(uid, before) : null;
+    buildPublicProfileProjection(uid, before, before.isMinorProfile === true) :
+    null;
   const newProjection = after ?
-    buildPublicProfileProjection(uid, after) : null;
+    buildPublicProfileProjection(uid, after, after.isMinorProfile === true) :
+    null;
   const oldProtectionState = before ? [
     before.authDisabled === true,
     before.estActif === false,

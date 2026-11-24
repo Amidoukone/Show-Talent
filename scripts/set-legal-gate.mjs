@@ -40,11 +40,20 @@ import {assertLegalPublication} from './legal-publication.mjs';
 const DEFAULTS = {
   requiredVersion: '1.3',
   effectiveOn: '21 novembre 2026',
-  termsUrl: 'https://adfoot.org/legal/terms.html',
-  privacyUrl: 'https://adfoot.org/legal/privacy-policy.html',
-  termsUrlEn: 'https://adfoot.org/legal/terms.en.html',
-  privacyUrlEn: 'https://adfoot.org/legal/privacy-policy.en.html',
+  effectiveOnEn: '21 November 2026',
 };
+
+function defaultLegalUrls(environment) {
+  const origin = environment === 'staging'
+    ? 'https://adfoot-staging.firebaseapp.com'
+    : 'https://adfoot.org';
+  return {
+    termsUrl: `${origin}/legal/terms.html`,
+    privacyUrl: `${origin}/legal/privacy-policy.html`,
+    termsUrlEn: `${origin}/legal/terms.en.html`,
+    privacyUrlEn: `${origin}/legal/privacy-policy.en.html`,
+  };
+}
 
 const args = process.argv.slice(2);
 let environment;
@@ -53,6 +62,7 @@ let apply = false;
 let disarm = false;
 let requiredVersion = DEFAULTS.requiredVersion;
 let effectiveOn = DEFAULTS.effectiveOn;
+let effectiveOnEn = DEFAULTS.effectiveOnEn;
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--apply') apply = true;
@@ -61,6 +71,7 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === '--credentials' && args[i + 1]) credentials = resolve(args[++i]);
   else if (args[i] === '--version' && args[i + 1]) requiredVersion = args[++i];
   else if (args[i] === '--effective-on' && args[i + 1]) effectiveOn = args[++i];
+  else if (args[i] === '--effective-on-en' && args[i + 1]) effectiveOnEn = args[++i];
   else throw new Error(`Unknown or incomplete argument: ${args[i]}`);
 }
 
@@ -91,9 +102,10 @@ console.log(`credentials        : ${credentialsPath}`);
 console.log(`config/legal       : ${before.exists ? 'exists' : 'does not exist'}`);
 if (before.exists) console.log(JSON.stringify(before.data(), null, 2));
 
+const legalUrls = defaultLegalUrls(environment);
 const target = disarm
-  ? {...DEFAULTS, requiredVersion: '', effectiveOn: ''}
-  : {...DEFAULTS, requiredVersion, effectiveOn};
+  ? {...legalUrls, requiredVersion: '', effectiveOn: '', effectiveOnEn: ''}
+  : {...legalUrls, requiredVersion, effectiveOn, effectiveOnEn};
 
 console.log(`\naction             : ${disarm ? 'DISARM' : 'ARM'}`);
 console.log('document to write  :');

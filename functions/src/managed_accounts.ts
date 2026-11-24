@@ -263,8 +263,9 @@ export async function provisionAccountCore(
       guardianConsent !== null || existingData.minorProfileApproved === true
     );
     const effectiveDisabled = existingDoc.exists ?
-      (isMinor && !guardianApprovalRecorded) ||
-        (userRecord.disabled === true && isMinor && !guardianApprovalRecorded) :
+      (isMinor ?
+        !guardianApprovalRecorded :
+        (userRecord.disabled === true || existingData.authDisabled === true)) :
       (isMinor && !guardianApprovalRecorded);
     // A brand-new account has no uploaded media; marking minorMediaPurgePending
     // on creation triggers an unnecessary Storage/Firestore purge that races
@@ -319,6 +320,7 @@ export async function provisionAccountCore(
       } : {}),
       ...(purgeMinorMedia ? {
         cvUrl: fieldValue.delete(),
+        passportPhotoUrl: fieldValue.delete(),
         videosPubliees: [],
         minorMediaPurgePending: true,
       } : {}),

@@ -29,7 +29,7 @@ class _HeaderCard extends StatelessWidget {
               colors: <Color>[
                 AdColors.brand.withValues(alpha: 0.08),
                 AdColors.surfaceCard,
-                const Color(0xFF161B22),
+                AdColors.surfaceCardDeep,
               ],
             ),
             borderRadius: BorderRadius.circular(AdRadius.lg),
@@ -516,9 +516,13 @@ class _SectionHeader extends StatelessWidget {
           child: Icon(icon, color: AdColors.brand, size: 17),
         ),
         const SizedBox(width: 10),
-        Text(
-          title,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        Expanded(
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
       ],
     );

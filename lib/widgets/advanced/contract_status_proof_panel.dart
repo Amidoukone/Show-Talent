@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
 import '../../controller/profile_controller.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -70,15 +71,31 @@ class _ContractStatusProofPanelState extends State<ContractStatusProofPanel> {
     }
   }
 
-  String _formatDate(DateTime date) =>
-      '${date.day.toString().padLeft(2, '0')}/'
-      '${date.month.toString().padLeft(2, '0')}/'
-      '${date.year}';
+  // Meme normalisation UTC que ContractStatusProof._sameUtcCalendarDate :
+  // sans elle, cette date affichee peut diverger de celle que le serveur et
+  // le reste de l'ecran comparent pour decider ce qui est publie.
+  String _formatDate(DateTime date) {
+    final utc = date.toUtc();
+    return '${utc.day.toString().padLeft(2, '0')}/'
+        '${utc.month.toString().padLeft(2, '0')}/'
+        '${utc.year}';
+  }
 
   @override
   Widget build(BuildContext context) {
+    return GetBuilder<ProfileController>(
+      init: widget.profileController,
+      global: false,
+      builder: (controller) => _buildContent(context, controller),
+    );
+  }
+
+  Widget _buildContent(
+    BuildContext context,
+    ProfileController profileController,
+  ) {
     final l10n = AppLocalizations.of(context)!;
-    final liveUser = widget.profileController.user;
+    final liveUser = profileController.user;
     final proof = (liveUser != null && liveUser.uid == widget.user.uid)
         ? liveUser.contractStatusProof
         : widget.user.contractStatusProof;

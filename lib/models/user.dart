@@ -377,6 +377,24 @@ class AppUser {
     return AppUser._fromMap(merged, parseNestedCollections: true);
   }
 
+  /// Set only by readers of server-authored public_profiles documents.
+  /// The projection omits submission dates and minor approval details.
+  bool _fromPublishedProfile = false;
+  bool get isPublishedProfile => _fromPublishedProfile;
+
+  factory AppUser.fromPublicProfile(Map<String, dynamic> map) {
+    // Public projections are only emitted for active accounts; older
+    // projections written before `emailVerified` was mirrored omit the field.
+    // Treating an omitted key as false would misclassify every verified player
+    // as `StatsProvenance.suspended` / `ProfileTrustStatus.suspended`.
+    final normalized = map.containsKey('emailVerified')
+        ? map
+        : <String, dynamic>{...map, 'emailVerified': true};
+    return AppUser.fromMap(normalized)
+      .._fromPublishedProfile =
+          map['isMinorProfile'] is bool && map['profilePublic'] == true;
+  }
+
   factory AppUser.fromEmbeddedMap(Map<String, dynamic> map) {
     return AppUser._fromMap(map, parseNestedCollections: false);
   }
@@ -731,6 +749,18 @@ class AppUser {
   bool get profileVerificationNeedsReview =>
       !profileVerified && profileVerificationStatus == 'pending';
 
+  /// Miroir de hasSubmittedProfileForReview() dans
+  /// functions/src/public_profile_projection.ts et firestore.rules. Un profil
+  /// qui n'a jamais ete soumis n'a pas de projection publique et n'est
+  /// decouvrable nulle part dans l'app ; tout ecran qui recoit un AppUser
+  /// d'une autre source (favoris, cache) doit refuser ce compte au meme
+  /// titre que l'annuaire.
+  bool get hasSubmittedProfileForReview =>
+      profileSubmittedAt != null ||
+      profileVerified ||
+      profileVerificationStatus == 'pending' ||
+      profileVerificationStatus == 'verified';
+
   /// Vrai quand le compte doit porter le badge « joueur agence ».
   ///
   /// Le callable admin accepte un dossier `adfoot` sur n'importe quel compte
@@ -827,7 +857,8 @@ class AppUser {
       case 'joueur':
         return nom.isNotEmpty &&
             ((team?.trim().isNotEmpty ?? false) ||
-                (clubActuel?.trim().isNotEmpty ?? false));
+                (clubActuel?.trim().isNotEmpty ?? false) ||
+                (football.currentClubName?.trim().isNotEmpty ?? false));
 
       case 'club':
         return nom.isNotEmpty && (ligue?.isNotEmpty ?? false);

@@ -21,6 +21,7 @@ import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:adfoot/widgets/ad_owner_tag.dart';
+import 'package:adfoot/widgets/ad_opportunity_status_badge.dart';
 import 'package:adfoot/widgets/contact_intake_sheet.dart';
 import 'package:adfoot/utils/football_vocabulary_labels.dart';
 
@@ -138,7 +139,7 @@ class EventDetailsScreen extends StatelessWidget {
         children: [
           AdOwnerTag(label: l10n.eventOwnerTag),
           const Spacer(),
-          _StatusBadge(status: currentEvent.statut),
+          AdOpportunityStatusBadge.event(status: currentEvent.statut),
         ],
       );
     }
@@ -190,7 +191,7 @@ class EventDetailsScreen extends StatelessWidget {
             ],
           ),
         ),
-        _StatusBadge(status: currentEvent.statut),
+        AdOpportunityStatusBadge.event(status: currentEvent.statut),
       ],
     );
   }
@@ -610,86 +611,6 @@ class EventDetailsScreen extends StatelessWidget {
 // 🎨 BADGE STATUT
 // =========================================================
 
-class _StatusBadge extends StatelessWidget {
-  const _StatusBadge({required this.status});
-  final String status;
-
-  String _labelFor(AppLocalizations l10n, String normalized) {
-    switch (normalized) {
-      case 'ouvert':
-        return l10n.eventStatusOpenLabel;
-      case 'ferme':
-        return l10n.eventStatusClosedLabel;
-      case 'archive':
-        return l10n.eventStatusArchivedLabel;
-      case 'brouillon':
-        return l10n.eventStatusDraftLabel;
-      default:
-        return normalized;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final cs = Theme.of(context).colorScheme;
-    final normalized = Event.normalizeStatus(status);
-
-    Color bg;
-    Color fg;
-
-    switch (normalized) {
-      case 'ouvert':
-        bg = cs.primary.withValues(alpha: 0.15);
-        fg = cs.primary;
-        break;
-      case 'ferme':
-        bg = AdColors.error.withValues(alpha: 0.15);
-        fg = AdColors.error;
-        break;
-      case 'archive':
-        bg = AdColors.onSurfaceMuted.withValues(alpha: 0.15);
-        fg = AdColors.onSurfaceMuted;
-        break;
-      case 'brouillon':
-        bg = AdColors.warning.withValues(alpha: 0.18);
-        fg = AdColors.warning;
-        break;
-      default:
-        bg = cs.secondary.withValues(alpha: 0.15);
-        fg = cs.secondary;
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(AdRadius.pill),
-        border: Border.all(color: fg.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            _labelFor(l10n, normalized),
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 12,
-              color: fg,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 // =========================================================
 // 👥 MODAL PARTICIPANTS AVEC TRI
 // =========================================================
@@ -836,6 +757,21 @@ class _ParticipantsModalState extends State<_ParticipantsModal> {
                                 conversationId: existingConversationId,
                                 otherUser: p,
                               ),
+                            );
+                            return;
+                          }
+
+                          final policy = await MessagingPolicyService().fetch();
+                          if (!policy.canRequestProfileContact(
+                            p.uid,
+                            senderUid: current.uid,
+                            targetIsMinor: p.isMinorProfile,
+                            senderIsVerifiedRecruiter:
+                                current.isVerifiedRecruiter,
+                          )) {
+                            AdFeedback.info(
+                              l10n.messagingMediatedTitle,
+                              l10n.messagingMediatedMessage,
                             );
                             return;
                           }

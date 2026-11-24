@@ -29,12 +29,12 @@ class AdSurfaceCard extends StatelessWidget {
       gradient: const LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: <Color>[AdColors.surfaceCard, Color(0xFF161B22)],
+        colors: <Color>[AdColors.surfaceCard, AdColors.surfaceCardDeep],
       ),
       borderRadius: borderRadiusValue,
       border: showBorder
           ? Border.all(
-              color: Colors.white.withValues(alpha: 0.065),
+              color: AdColors.cardHairline,
             )
           : null,
       boxShadow: AdShadows.card(Colors.black),

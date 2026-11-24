@@ -11,7 +11,7 @@ import 'package:adfoot/services/app_logger.dart';
 ///   when the network is down or `config/legal` has never been written. A
 ///   first launch on a dead connection must still be able to state *which*
 ///   text the user is accepting.
-/// - `config/legal` in Firestore can raise it without a release. Article 18 of
+/// - `config/legal` in Firestore can raise it without a release. Section 13 of
 ///   the terms promises users are told in the app before a substantial change
 ///   takes effect; that promise is unkeepable if honouring it requires
 ///   shipping a build and waiting for the fleet to update.
@@ -24,6 +24,7 @@ class TermsConfig {
     required this.termsUrl,
     required this.privacyUrl,
     required this.effectiveOn,
+    this.effectiveOnEn = '',
     this.termsUrlEn = bundledTermsUrlEn,
     this.privacyUrlEn = bundledPrivacyUrlEn,
   });
@@ -44,6 +45,7 @@ class TermsConfig {
 
   /// Human-readable date shown next to the version, or an empty string.
   final String effectiveOn;
+  final String effectiveOnEn;
 
   /// The version this build requires on its own, before any config is read.
   ///
@@ -104,8 +106,17 @@ class TermsConfig {
       termsUrlEn: pick('termsUrlEn', bundledTermsUrlEn),
       privacyUrlEn: pick('privacyUrlEn', bundledPrivacyUrlEn),
       effectiveOn: pick('effectiveOn', ''),
+      effectiveOnEn: pick('effectiveOnEn', ''),
     );
   }
+
+  /// Human-readable effective date for [languageCode], falling back to
+  /// [effectiveOn] when no English date is configured.
+  String effectiveOnForLanguage(String languageCode) =>
+      languageCode.toLowerCase().startsWith('en') &&
+          effectiveOnEn.trim().isNotEmpty
+      ? effectiveOnEn
+      : effectiveOn;
 
   /// The terms URL to open for [languageCode].
   ///

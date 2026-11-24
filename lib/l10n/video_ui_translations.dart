@@ -158,6 +158,14 @@ class VideoUiTranslations extends Translations {
     'likeVideo': 'Aimer la vidéo',
     'unlikeVideo': 'Retirer la mention J’aime',
     'shareVideo': 'Partager la vidéo',
+    'favoritesVideoRailLabel': 'Favori',
+    'favoritesVideoRailSavedLabel': 'Suivi',
+    'favoritesVideoRailAddSemantic': 'Ajouter ce joueur aux favoris',
+    'favoritesVideoRailManageSemantic': 'Gérer ce joueur dans mes favoris',
+    'favoritesPlayerListLimitReached':
+        'Ce joueur appartient déjà au maximum de 20 listes.',
+    'chatGuidedContactCooldownMessage':
+        'Veuillez patienter une minute avant d’envoyer une nouvelle demande de contact.',
     'reportVideoTitle': 'Signaler la vidéo',
     'reportVideoSemantic': 'Signaler la vidéo',
     'reportedVideoSemantic': 'Vidéo déjà signalée',
@@ -626,6 +634,8 @@ class VideoUiTranslations extends Translations {
     'eventNotRegisteredMessage': 'Vous n’êtes pas inscrit à cet événement.',
     'offreNotFoundMessage': 'Offre introuvable.',
     'offreClosedApplyMessage': 'Vous ne pouvez pas postuler à cette offre.',
+    'offreClosedWithdrawMessage':
+        'Cette offre est fermée, vous ne pouvez plus vous désinscrire.',
     'offreAlreadyAppliedMessage': 'Vous avez déjà postulé à cette offre.',
     'offreNotAppliedMessage': 'Vous n’êtes pas inscrit à cette offre.',
     'userRepositoryMissingProfileMessage':
@@ -714,6 +724,15 @@ class VideoUiTranslations extends Translations {
     'emailLinkResetOpenFailedMessage':
         'Impossible d’ouvrir ce lien de réinitialisation. Demandez-en un '
         'nouveau depuis la page de connexion.',
+    'verifyEmailVerifiedNoticeTitle': 'E-mail vérifié',
+    'verifyEmailVerifiedNoticeMessage':
+        'Votre adresse e-mail est vérifiée. Vous pouvez maintenant vous '
+        'connecter.',
+    'verifyEmailLinkRefusedTitle': 'Lien de vérification refusé',
+    'offreCandidatesSourceLabel': 'Candidats',
+    'settingsAccountDeletionPendingMessage':
+        'Vos données ont été supprimées. La fermeture technique du compte '
+        'est en cours.',
     'requirementBirthDateLabel': 'Date de naissance',
     'requirementNationalityLabel': 'Nationalité',
     'requirementPositionLabel': 'Poste',
@@ -856,6 +875,14 @@ class VideoUiTranslations extends Translations {
     'likeVideo': 'Like the video',
     'unlikeVideo': 'Remove the like',
     'shareVideo': 'Share the video',
+    'favoritesVideoRailLabel': 'Save',
+    'favoritesVideoRailSavedLabel': 'Saved',
+    'favoritesVideoRailAddSemantic': 'Add this player to favorites',
+    'favoritesVideoRailManageSemantic': 'Manage this player in favorites',
+    'favoritesPlayerListLimitReached':
+        'This player is already in the maximum of 20 lists.',
+    'chatGuidedContactCooldownMessage':
+        'Please wait one minute before sending another contact request.',
     'reportVideoTitle': 'Report the video',
     'reportVideoSemantic': 'Report the video',
     'reportedVideoSemantic': 'Video already reported',
@@ -1291,6 +1318,8 @@ class VideoUiTranslations extends Translations {
     'eventNotRegisteredMessage': 'You are not registered for this event.',
     'offreNotFoundMessage': 'Offer not found.',
     'offreClosedApplyMessage': 'You cannot apply to this offer.',
+    'offreClosedWithdrawMessage':
+        'This offer is closed, you can no longer withdraw.',
     'offreAlreadyAppliedMessage': 'You have already applied to this offer.',
     'offreNotAppliedMessage': 'You are not applied to this offer.',
     'userRepositoryMissingProfileMessage':
@@ -1373,6 +1402,14 @@ class VideoUiTranslations extends Translations {
     'emailLinkResetOpenFailedMessage':
         'Unable to open this reset link. Request a new one from the sign '
         'in page.',
+    'verifyEmailVerifiedNoticeTitle': 'Email verified',
+    'verifyEmailVerifiedNoticeMessage':
+        'Your email address is verified. You can now sign in.',
+    'verifyEmailLinkRefusedTitle': 'Verification link refused',
+    'offreCandidatesSourceLabel': 'Candidates',
+    'settingsAccountDeletionPendingMessage':
+        'Your data has been deleted. Technical account closure is still in '
+        'progress.',
     'requirementBirthDateLabel': 'Date of birth',
     'requirementNationalityLabel': 'Nationality',
     'requirementPositionLabel': 'Position',

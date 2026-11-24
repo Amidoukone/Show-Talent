@@ -676,6 +676,29 @@ function normalizeThumbnailStoragePath(
   return normalized;
 }
 
+const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
+
+function hasValidThumbnailMagicBytes(
+  buffer: Buffer,
+  contentType: string,
+): boolean {
+  if (contentType === "image/png") {
+    return buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a;
+  }
+  return buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff;
+}
+
 async function validateThumbnail(
   path: string | undefined,
   guard: ThumbnailGuard | undefined,
@@ -694,8 +717,12 @@ async function validateThumbnail(
   const actualSize = Number(meta.size ?? 0);
   const actualContentType =
     typeof meta.contentType === "string" ?
-      meta.contentType.toLowerCase() :
+      meta.contentType.toLowerCase().split(";")[0].trim() :
       "";
+
+  if (!Number.isFinite(actualSize) || actualSize < 1 || actualSize > MAX_THUMBNAIL_BYTES) {
+    throw new HttpsError("failed-precondition", "Taille miniature invalide.");
+  }
 
   if (guard.size && actualSize !== guard.size) {
     throw new HttpsError("failed-precondition", "Taille miniature invalide.");
@@ -706,6 +733,11 @@ async function validateThumbnail(
   }
 
   const [buffer] = await file.download();
+  const expectedType = guard.contentType || actualContentType;
+  if (!hasValidThumbnailMagicBytes(buffer, expectedType)) {
+    throw new HttpsError("failed-precondition", "Contenu miniature invalide.");
+  }
+
   const computedHash = createHash("md5").update(buffer).digest("hex");
 
   if (guard.hash && computedHash !== guard.hash) {
@@ -978,7 +1010,7 @@ export const requestThumbnailUploadUrl = onCall(
     const size = typeof data.size === "number" ? Math.round(data.size) : 0;
     const contentType = parseImageContentType(data.contentType);
 
-    if (!sessionId || !hash || size <= 0) {
+    if (!sessionId || !hash || size <= 0 || size > MAX_THUMBNAIL_BYTES) {
       throw new HttpsError("invalid-argument", "Métadonnées miniature invalides.");
     }
     assertValidSessionId(sessionId);
@@ -1117,6 +1149,9 @@ export const finalizeUpload = onCall(
     // already enforced above, so the caller is the owner in every case that
     // reaches this point.
     if (isFinalizedUploadSession(doc)) {
+      return {ok: true, alreadyFinalized: true};
+    }
+    if (isLiveVideoDoc(doc)) {
       return {ok: true, alreadyFinalized: true};
     }
 
@@ -1265,7 +1300,7 @@ export const finalizeUpload = onCall(
 
       // Re-checked here for the same reason: a retry whose first attempt
       // committed while this one was validating must still write nothing.
-      if (isFinalizedUploadSession(currentDoc)) {
+      if (isFinalizedUploadSession(currentDoc) || isLiveVideoDoc(currentDoc)) {
         alreadyFinalized = true;
         return;
       }

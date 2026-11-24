@@ -28,6 +28,7 @@ import {
   resolveThumbnailDownloadUrl,
 } from "./storage_download_url";
 import {REGION} from "./function_runtime";
+import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
 import {
   createUploadSession,
   finalizeUpload,
@@ -802,6 +803,7 @@ async function robustDownload(
 export const trackUploadedContractProof = onObjectFinalized(
   {region: OPTIMIZE_TRIGGER_REGION, bucket: STORAGE_BUCKET, retry: true},
   async ({data, time}) => {
+    if (!data?.name || !data?.bucket) return;
     await trackContractProofDraft(data.bucket, data.name, new Date(data.timeCreated ?? time));
   },
 );
@@ -896,9 +898,17 @@ export const optimizeMp4Video = onObjectFinalized(
     const earlyFile = earlyStorage.bucket(bucketName).file(filePath,
       {generation: sourceGeneration},
     );
-    const [magicBytesHeader] = await earlyFile.download({start: 0, end: 11});
-    const looksLikeMp4 = magicBytesHeader.length >= 8 &&
-      magicBytesHeader.subarray(4, 8).toString("ascii") === "ftyp";
+    let looksLikeMp4 = false;
+    if (Number.isFinite(objectSize) && objectSize >= 12) {
+      try {
+        const [magicBytesHeader] = await earlyFile.download({start: 0, end: 11});
+        looksLikeMp4 = magicBytesHeader.length >= 8 &&
+          magicBytesHeader.subarray(4, 8).toString("ascii") === "ftyp";
+      } catch (headerErr) {
+        console.warn("⚠️ Header byte read failed:", (headerErr as Error).message);
+        looksLikeMp4 = false;
+      }
+    }
 
     if (!looksLikeMp4) {
       console.warn(`⛔ Rejected upload that isn't a real MP4: ${filePath}`);
@@ -993,13 +1003,21 @@ export const optimizeMp4Video = onObjectFinalized(
       }
 
       console.log("⬆️ Upload optimisé…");
-      if (!optimizationCanProceed((await videoRef.get()).data(), optimizationContext)) return null;
+      const currentVideoData = (await videoRef.get()).data();
+      if (!optimizationCanProceed(currentVideoData, optimizationContext)) return null;
+      const subjectUid = videoSubjectUid(currentVideoData);
+      const subjectSnap = subjectUid ?
+        await db.collection("users").doc(subjectUid).get() : null;
+      const videoCacheControl = subjectSnap?.exists &&
+        publicVideoAudience(subjectSnap.data(), currentVideoData ?? {}) ?
+        "public,max-age=86400" :
+        "private, no-store";
       const [uploaded] = await bucket.upload(optimizedFile, {
         destination: filePath,
         preconditionOpts: {ifGenerationMatch: sourceGeneration},
         metadata: {
           contentType: "video/mp4",
-          cacheControl: "public,max-age=86400",
+          cacheControl: videoCacheControl,
           metadata: {optimized: "true"},
         },
       });
@@ -1072,7 +1090,7 @@ export const optimizeMp4Video = onObjectFinalized(
               destination: companionPath,
               metadata: {
                 contentType: "video/mp4",
-                cacheControl: "public,max-age=86400",
+                cacheControl: videoCacheControl,
                 // Belt and braces: `mp4/` is outside the trigger prefix, but a
                 // future trigger widening must not turn this into a loop.
                 metadata: {optimized: "true"},
@@ -1225,6 +1243,7 @@ export {
   // existe. Sans lui, le deploiement de L2 depublie d'un coup tout compte qui
   // n'est ni verifie ni « pending », sur une application deja en production.
   backfillGrandfatheredProfileSubmissions,
+  cleanupDeletedConversationMessages,
 } from "./cleanup";
 
 /* -------------------------------------------------------------------------- */
@@ -1236,6 +1255,7 @@ export {
   reportVideo,
   deleteVideo,
   saveUserFcmToken,
+  clearUserFcmToken,
   sendUserPush,
   sendOfferFanout,
   sendEventFanout,

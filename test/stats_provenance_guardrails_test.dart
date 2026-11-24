@@ -82,6 +82,37 @@ void main() {
 
       expect(asVisitor.statsProvenance, asOwner.statsProvenance);
     });
+
+    test('AppUser.fromPublicProfile garde l attestation meme si emailVerified est absent de la projection', () {
+      final legacyProjected = AppUser.fromPublicProfile(<String, dynamic>{
+        'uid': 'p1',
+        'nom': 'Awa Traore',
+        'role': 'joueur',
+        'profilePublic': true,
+        'isMinorProfile': false,
+        'profileVerified': true,
+        'profileVerificationStatus': 'verified',
+      });
+      expect(legacyProjected.isProfileTrusted, isTrue);
+      expect(legacyProjected.statsProvenance, StatsProvenance.attested);
+      expect(legacyProjected.profileTrustStatus, ProfileTrustStatus.verified);
+
+      final unverifiedEmailProjected = AppUser.fromPublicProfile(<String, dynamic>{
+        'uid': 'p1',
+        'nom': 'Awa Traore',
+        'role': 'joueur',
+        'profilePublic': true,
+        'isMinorProfile': false,
+        'profileVerified': true,
+        'profileVerificationStatus': 'verified',
+        'emailVerified': false,
+      });
+      expect(unverifiedEmailProjected.isProfileTrusted, isFalse);
+      expect(
+        unverifiedEmailProjected.statsProvenance,
+        StatsProvenance.suspended,
+      );
+    });
   });
 
   group('la provenance est derivee, jamais declaree', () {

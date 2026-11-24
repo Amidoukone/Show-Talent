@@ -12,11 +12,9 @@ export async function assertLegalPublication(target, fetchPage = fetch) {
     const url = target[key];
     const path = new URL('../site_pub/legal/' + name, import.meta.url);
     const expected = (await readFile(path, 'utf8')).replaceAll('\r\n', '\n');
-    if (key.startsWith('termsUrl')) {
-      const version = expected.match(/<p class="meta">Version ([^,\s<]+),/)?.[1];
-      if (version !== target.requiredVersion) {
-        throw new Error(`Gate version ${target.requiredVersion} differs from ${name} (${version}).`);
-      }
+    const version = expected.match(/<p class="meta">Version ([^,\s<]+),/)?.[1];
+    if (version !== target.requiredVersion) {
+      throw new Error(`Gate version ${target.requiredVersion} differs from ${name} (${version}).`);
     }
     const response = await fetchPage(url, {
       redirect: 'follow',

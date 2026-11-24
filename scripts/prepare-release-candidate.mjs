@@ -30,6 +30,7 @@ process.env.ENABLE_LEGACY_FOLLOW_FIELD_CLEANUP = 'false';
 const require = createRequire(import.meta.url);
 const {db} = require('../functions/lib/firebase.js');
 const {buildPublicProfileProjection} = require('../functions/lib/public_profile_projection.js');
+const {publicVideoAudience, videoSubjectUid} = require('../functions/lib/profile_access_sync.js');
 const {deriveBirthYearAndMinorStatus} = require('../functions/lib/user_search_fields.js');
 const migrationId = 'public_profiles_and_follows_v5';
 
@@ -69,7 +70,8 @@ for (const [uid, data] of users) {
 }
 for (const uid of profiles.keys()) if (!users.has(uid)) note('orphanProjection');
 for (const data of videos.values()) {
-  if (data.publicFeedVisible !== (users.get(data.uid)?.isMinorProfile === false)) note('videoAudience');
+  const subjectUid = videoSubjectUid(data);
+  if (data.publicFeedVisible !== publicVideoAudience(subjectUid ? users.get(subjectUid) : undefined, data)) note('videoAudience');
 }
 for (const data of conversations.values()) {
   const ids = data.utilisateurIds;

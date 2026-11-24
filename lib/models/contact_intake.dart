@@ -460,11 +460,15 @@ class GuidedConversationStartResult {
     required this.conversationId,
     required this.conversationCreated,
     this.contactIntake,
+    this.firstMessageId,
+    this.firstMessageBody,
   });
 
   final String conversationId;
   final bool conversationCreated;
   final ContactIntake? contactIntake;
+  final String? firstMessageId;
+  final String? firstMessageBody;
 
   bool get createdIntake => contactIntake != null;
 }

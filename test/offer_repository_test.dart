@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth_mocks/firebase_auth_mocks.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
 
 AppUser _user(String uid, String role) {
   return AppUser(
@@ -257,6 +258,36 @@ void main() {
           (await firestore.collection('offres').doc('offer-1').get()).data()!;
       expect(data['candidats'], isEmpty);
     });
+
+    test(
+      'withdrawFromOffer on a closed offer uses withdraw-specific copy, '
+      'not the apply-flow message',
+      () async {
+        final firestore = FakeFirebaseFirestore();
+        final repository = OfferRepository(firestore: firestore);
+        final player = _user('player-1', 'joueur');
+
+        await repository.publishOffer(
+          _offer(status: 'fermee', candidates: [player]),
+        );
+
+        await expectLater(
+          repository.withdrawFromOffer(
+            player: player,
+            offer: _offer(status: 'fermee'),
+          ),
+          throwsA(
+            isA<OfferRepositoryException>()
+                .having((error) => error.code, 'code', 'offer_closed')
+                .having(
+                  (error) => error.message,
+                  'message',
+                  'offreClosedWithdrawMessage'.tr,
+                ),
+          ),
+        );
+      },
+    );
 
     test('incrementViews skips recruiter and deduplicates viewers', () async {
       final firestore = FakeFirebaseFirestore();

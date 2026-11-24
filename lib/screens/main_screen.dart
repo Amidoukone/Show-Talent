@@ -43,6 +43,7 @@ class _MainScreenState extends State<MainScreen> {
 
   StreamSubscription<bool>? _connectivitySub;
   StreamSubscription<NotificationRoute>? _notificationRouteSub;
+  StreamSubscription<AppUser?>? _userChangesSub;
 
   final TermsAcceptanceService _termsService = TermsAcceptanceService();
 
@@ -54,6 +55,8 @@ class _MainScreenState extends State<MainScreen> {
   /// The remote value only ever tightens the requirement, and it arrives a
   /// moment later.
   TermsConfig _termsConfig = TermsConfig.bundled;
+  bool _termsConfigLoaded = false;
+  NotificationRoute? _deferredNotificationRoute;
 
   final UserController userController = Get.find<UserController>();
   final ChatController chatController = Get.find<ChatController>();
@@ -86,6 +89,7 @@ class _MainScreenState extends State<MainScreen> {
     switch (index) {
       case _opportunitiesDestination:
         return OpportunitiesScreen(
+          key: ValueKey<bool>(isOpportunityPublisherRole(user.role)),
           initialTab: _opportunitiesTab,
           tabRequestSerial: _opportunitiesTabSerial,
           showTalentSearch: isOpportunityPublisherRole(user.role),
@@ -138,6 +142,9 @@ class _MainScreenState extends State<MainScreen> {
     super.initState();
     _listenConnectivity();
     _listenNotificationRoutes();
+    _userChangesSub = userController.userChanges.listen((_) {
+      _flushDeferredNotificationRoute();
+    });
     unawaited(userController.ensureCurrentUserHydrated());
     unawaited(_refreshTermsConfig());
     // La politique de messagerie, lue au meme moment et avec la meme
@@ -155,21 +162,46 @@ class _MainScreenState extends State<MainScreen> {
   /// build defined it rather than closing it on everyone.
   Future<void> _refreshTermsConfig() async {
     final config = await _termsService.fetchConfig();
-    if (!mounted || config.requiredVersion == _termsConfig.requiredVersion) {
+    if (!mounted) {
       return;
     }
-    setState(() => _termsConfig = config);
+    final changed = config.requiredVersion != _termsConfig.requiredVersion;
+    _termsConfigLoaded = true;
+    if (changed) {
+      setState(() => _termsConfig = config);
+    }
+    _flushDeferredNotificationRoute();
   }
 
   Future<void> _acceptTerms() async {
     await userController.acceptTerms(_termsConfig.requiredVersion);
+    _flushDeferredNotificationRoute();
   }
 
   @override
   void dispose() {
     _connectivitySub?.cancel();
     _notificationRouteSub?.cancel();
+    _userChangesSub?.cancel();
     super.dispose();
+  }
+
+  void _flushDeferredNotificationRoute() {
+    final deferred = _deferredNotificationRoute;
+    if (!mounted || deferred == null) {
+      return;
+    }
+    final currentAppUser = userController.user;
+    if (currentAppUser == null ||
+        !_termsConfigLoaded ||
+        !_termsConfig.isSatisfiedBy(currentAppUser.acceptedTermsVersion)) {
+      return;
+    }
+    _deferredNotificationRoute = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _openNotificationRoute(deferred);
+    });
   }
 
   /// Turns a tapped notification into a destination.
@@ -196,7 +228,14 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   void _openNotificationRoute(NotificationRoute route) {
-    if (!mounted) return;
+    if (!mounted || !route.isActionable) return;
+    final currentAppUser = userController.user;
+    if (currentAppUser == null ||
+        !_termsConfigLoaded ||
+        !_termsConfig.isSatisfiedBy(currentAppUser.acceptedTermsVersion)) {
+      _deferredNotificationRoute = route;
+      return;
+    }
 
     switch (route.destination) {
       case NotificationDestination.none:
@@ -217,10 +256,13 @@ class _MainScreenState extends State<MainScreen> {
         }
         unawaited(Get.to(() => ProfileScreen(uid: uid, isReadOnly: false)));
       case NotificationDestination.offers:
+        Navigator.of(context).popUntil((navRoute) => navRoute.isFirst);
         _openOpportunities(tab: 0);
       case NotificationDestination.events:
+        Navigator.of(context).popUntil((navRoute) => navRoute.isFirst);
         _openOpportunities(tab: 1);
       case NotificationDestination.conversations:
+        Navigator.of(context).popUntil((navRoute) => navRoute.isFirst);
         _selectTab(_chatTab);
     }
   }

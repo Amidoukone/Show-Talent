@@ -157,3 +157,22 @@ test('la liste blanche porte les cles du mobile et pas les coordonnees', () => {
     assert.equal(EMBEDDED_OWNER_KEYS.includes(key), false, key);
   }
 });
+
+test('les tags d evenement sont aussi expurges des coordonnees', () => {
+  const dirty = redactOpportunity({
+    titre: 'Detection U19',
+    description: 'Essai technique au stade.',
+    tags: ['U19', 'contact@club.ml', '76 12 34 56', 'Bamako'],
+  }, 'event');
+
+  assert.deepEqual(dirty.flaggedFields, ['tags']);
+  assert.deepEqual(dirty.patch.tags, ['U19', 'Bamako']);
+
+  const clean = redactOpportunity({
+    titre: 'Detection U19',
+    description: 'Essai technique au stade.',
+    tags: ['U19', 'Bamako'],
+  }, 'event');
+  assert.deepEqual(clean.flaggedFields, []);
+  assert.equal('tags' in clean.patch, false);
+});

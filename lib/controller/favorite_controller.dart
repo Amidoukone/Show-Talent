@@ -46,6 +46,8 @@ class FavoriteController extends GetxController {
   bool _boundVerifiedRecruiter = false;
   bool _hasLoadedLists = false;
   bool _hasLoadedFavorites = false;
+  String? _listsLoadError;
+  String? _favoritesLoadError;
   int _activeHydrations = 0;
   final Set<String> _unavailablePlayerUids = <String>{};
 
@@ -87,8 +89,10 @@ class FavoriteController extends GetxController {
   /// Vrai si le compte connecte peut ajouter [target] a ses favoris.
   ///
   /// Miroir cote client de `canFavoritePlayer()` dans `firestore.rules` :
-  /// uniquement les joueurs actifs, non bloques, non soi-meme, et pour un
-  /// joueur mineur uniquement si le visiteur est un recruteur ou club verifie.
+  /// uniquement les joueurs actifs, non bloques, non soi-meme, dont le
+  /// dossier a ete soumis a l'examen (sinon le compte n'existe nulle part
+  /// publiquement), et pour un joueur mineur uniquement si le visiteur est
+  /// un recruteur ou club verifie.
   bool canFavoriteTarget(AppUser target) {
     final viewer = _currentUser;
     if (!canUseFavorites || viewer == null) return false;
@@ -98,10 +102,11 @@ class FavoriteController extends GetxController {
     if (_isBlocked(target.uid)) return false;
     if (target.isMinorProfile) {
       return viewer.isVerifiedRecruiter &&
-          target.minorProfileApproved &&
+          (target.isPublishedProfile || target.minorProfileApproved) &&
           target.profilePublic;
     }
-    return target.profilePublic;
+    return target.profilePublic &&
+        (target.isPublishedProfile || target.hasSubmittedProfileForReview);
   }
 
   bool isFavorite(String playerUid) {
@@ -234,7 +239,8 @@ class FavoriteController extends GetxController {
             if (myEpoch != _bindEpoch) return;
             lists.assignAll(nextLists);
             _hasLoadedLists = true;
-            loadError.value = null;
+            _listsLoadError = null;
+            _syncLoadError();
             _updateLoadingState();
           },
           onError: (Object error, StackTrace stackTrace) {
@@ -245,7 +251,10 @@ class FavoriteController extends GetxController {
               error: error,
               stackTrace: stackTrace,
             );
-            loadError.value = error.toString();
+            _listsLoadError = error.toString();
+            _syncLoadError();
+            unawaited(_listsSub?.cancel());
+            _listsSub = null;
             _hasLoadedLists = true;
             _updateLoadingState();
             if (FavoriteRepository.isPermissionDenied(error)) {
@@ -275,7 +284,8 @@ class FavoriteController extends GetxController {
             }
             favoritesByPlayerUid.assignAll(nextMap);
             _hasLoadedFavorites = true;
-            loadError.value = null;
+            _favoritesLoadError = null;
+            _syncLoadError();
             _updateLoadingState();
             unawaited(hydratePlayers());
           },
@@ -287,7 +297,10 @@ class FavoriteController extends GetxController {
               error: error,
               stackTrace: stackTrace,
             );
-            loadError.value = error.toString();
+            _favoritesLoadError = error.toString();
+            _syncLoadError();
+            unawaited(_favoritesSub?.cancel());
+            _favoritesSub = null;
             _hasLoadedFavorites = true;
             _updateLoadingState();
             if (FavoriteRepository.isPermissionDenied(error)) {
@@ -295,6 +308,10 @@ class FavoriteController extends GetxController {
             }
           },
         );
+  }
+
+  void _syncLoadError() {
+    loadError.value = _favoritesLoadError ?? _listsLoadError;
   }
 
   void _updateLoadingState() {
@@ -315,6 +332,8 @@ class FavoriteController extends GetxController {
     favoritesByPlayerUid.clear();
     playerCache.clear();
     _unavailablePlayerUids.clear();
+    _listsLoadError = null;
+    _favoritesLoadError = null;
     _activeHydrations = 0;
     isLoading.value = false;
     isHydratingPlayers.value = false;
@@ -365,10 +384,13 @@ class FavoriteController extends GetxController {
       );
       if (myEpoch != _bindEpoch) return;
       if (force) {
-        playerCache.assignAll(fetched);
-      } else {
-        playerCache.addAll(fetched);
+        for (final uid in missingIds) {
+          if (!fetched.containsKey(uid)) {
+            playerCache.remove(uid);
+          }
+        }
       }
+      playerCache.addAll(fetched);
       for (final uid in missingIds) {
         if (!fetched.containsKey(uid)) {
           _unavailablePlayerUids.add(uid);
@@ -417,7 +439,8 @@ class FavoriteController extends GetxController {
     if (!canUseFavorites ||
         viewer == null ||
         cleanPlayerUid.isEmpty ||
-        cleanPlayerUid == viewer.uid) {
+        cleanPlayerUid == viewer.uid ||
+        _isBlocked(cleanPlayerUid)) {
       return false;
     }
 
@@ -594,11 +617,11 @@ class FavoriteController extends GetxController {
         error: error,
         stackTrace: stackTrace,
       );
-      if (myEpoch == _bindEpoch &&
-          previous != null &&
-          index >= 0 &&
-          index < lists.length) {
-        lists[index] = previous;
+      if (myEpoch == _bindEpoch && previous != null) {
+        final currentIndex = lists.indexWhere((item) => item.id == listId);
+        if (currentIndex >= 0) {
+          lists[currentIndex] = previous;
+        }
       }
       return false;
     }

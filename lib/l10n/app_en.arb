@@ -1134,6 +1134,8 @@
   "favoritesListUpdatedMessage": "Your changes have been saved.",
   "favoritesListDeletedTitle": "List deleted",
   "favoritesListDeletedMessage": "The list was deleted. Players remain in All favorites.",
+  "favoritesSelectedListRemovedTitle": "List not found",
+  "favoritesSelectedListRemovedMessage": "The list you were viewing was deleted. Showing \"All favorites\" instead.",
   "favoritesDeleteListConfirmTitle": "Delete \"{name}\"?",
   "favoritesDeleteListConfirmMessage": "This list will be permanently deleted. Players in it will remain available in \"All\" along with their private notes.",
   "favoritesAddAction": "Add to favorites",

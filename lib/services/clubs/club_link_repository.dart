@@ -205,8 +205,21 @@ class ClubLinkRepository {
         .where('playerConsentRequired', isEqualTo: true)
         .snapshots()
         .map((snapshot) {
+          const excludedStatuses = <String>{'hidden', 'removed', 'rejected'};
           final videos = snapshot.docs
-              .where((doc) => doc.data()['playerConsentDecision'] == null)
+              .where((doc) {
+                final data = doc.data();
+                if (data['playerConsentDecision'] != null) return false;
+                final status = (data['status']?.toString() ?? '')
+                    .trim()
+                    .toLowerCase();
+                final moderationStatus =
+                    (data['moderationStatus']?.toString() ?? '')
+                        .trim()
+                        .toLowerCase();
+                return !excludedStatuses.contains(status) &&
+                    moderationStatus != 'rejected';
+              })
               .map((doc) => <String, dynamic>{...doc.data(), 'id': doc.id})
               .toList(growable: false);
           bool ready(Map<String, dynamic> video) =>

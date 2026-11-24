@@ -133,9 +133,15 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     String? currentValue,
   ) {
     final normalized = _trimOrNull(value);
+    final previous = currentValue?.trim();
+    final previousNormalized =
+        (previous == null || previous.isEmpty) ? null : previous;
+    if (normalized == previousNormalized) {
+      return;
+    }
     if (normalized != null) {
       patch[key] = normalized;
-    } else if ((currentValue?.trim().isNotEmpty ?? false)) {
+    } else {
       patch[key] = ProfileController.deleteField;
     }
   }
@@ -264,6 +270,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       initialValue: _selectedBirthDate,
       validator: (_) {
         if (!user.isPlayer) return null;
+        if (_birthDateManagedByAdmin) return null;
         if (_selectedBirthDate != null) return null;
         return l10n.editProfileBirthDateRequiredValidator;
       },
@@ -324,7 +331,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
               ? l10n.editProfileBirthDateRequiredLabel
               : l10n.editProfileBirthDateLabel,
           prefixIcon: const Icon(Icons.cake_outlined, color: kPrimary),
-          suffixIcon: _selectedBirthDate != null && !_birthDateManagedByAdmin
+          suffixIcon: _selectedBirthDate != null &&
+                  !_birthDateManagedByAdmin &&
+                  user.birthDate == null
               ? IconButton(
                   icon: const Icon(Icons.close_rounded),
                   onPressed: () {
@@ -443,32 +452,37 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     try {
       final patch = <String, dynamic>{};
 
-      patch['nom'] = _trimOrEmpty(_nomController.text);
-
-      final phone = _trimOrNull(_phoneController.text);
-      if (phone != null) {
-        patch['phone'] = phone;
-      } else if ((user.phone?.isNotEmpty ?? false)) {
-        patch['phone'] = ProfileController.deleteField;
+      final nom = _trimOrEmpty(_nomController.text);
+      if (nom != user.nom.trim()) {
+        patch['nom'] = nom;
       }
+
+      _putNullableStringPatch(patch, 'phone', _phoneController.text, user.phone);
 
       final languages = _languagesController.text
           .split(',')
           .map((e) => e.trim())
           .where((e) => e.isNotEmpty)
           .toList();
-      if (languages.isNotEmpty) {
-        patch['languages'] = languages;
-      } else if (user.languages?.isNotEmpty == true) {
-        patch['languages'] = ProfileController.deleteField;
+      final previousLanguages = (user.languages ?? const <String>[])
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final languagesChanged =
+          languages.length != previousLanguages.length ||
+          List<int>.generate(
+            languages.length,
+            (i) => i,
+          ).any((i) => languages[i] != previousLanguages[i]);
+      if (languagesChanged) {
+        if (languages.isNotEmpty) {
+          patch['languages'] = languages;
+        } else if (previousLanguages.isNotEmpty) {
+          patch['languages'] = ProfileController.deleteField;
+        }
       }
 
-      final bio = _trimOrNull(_bioController.text);
-      if (bio != null) {
-        patch['bio'] = bio;
-      } else if ((user.bio?.isNotEmpty ?? false)) {
-        patch['bio'] = ProfileController.deleteField;
-      }
+      _putNullableStringPatch(patch, 'bio', _bioController.text, user.bio);
 
       _putNullableStringPatch(patch, 'city', _cityController.text, user.city);
       _putNullableStringPatch(
@@ -485,10 +499,17 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       );
 
       if (_isPlayer) {
-        if (!_birthDateManagedByAdmin && _selectedBirthDate != null) {
+        // Once a birth date is recorded, never emit deleteField: clearing a
+        // previously saved birth date triggers permanent minor-protection lock.
+        final previousBirthDate = user.birthDate;
+        final birthDateChanged =
+            _selectedBirthDate != null &&
+            (previousBirthDate == null ||
+                _selectedBirthDate!.year != previousBirthDate.year ||
+                _selectedBirthDate!.month != previousBirthDate.month ||
+                _selectedBirthDate!.day != previousBirthDate.day);
+        if (!_birthDateManagedByAdmin && birthDateChanged) {
           patch['birthDate'] = _selectedBirthDate;
-        } else if (!_birthDateManagedByAdmin && user.birthDate != null) {
-          patch['birthDate'] = ProfileController.deleteField;
         }
 
         // Le poste en texte libre ne survit que pour le coach.
@@ -505,10 +526,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         // la liste fermee, et lui retirer le champ le laisserait sans rien.
         if (_isCoach) {
           final position = _trimOrNull(_positionController.text);
-          if (position != null) {
-            patch['position'] = position;
-          } else if ((user.position?.isNotEmpty ?? false)) {
-            patch['position'] = ProfileController.deleteField;
+          final prevPosition = _trimOrNull(user.position ?? '');
+          if (position != prevPosition) {
+            patch['position'] = position ?? ProfileController.deleteField;
           }
         }
 
@@ -516,42 +536,54 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         // corrige. `team` et `clubActuel` portaient le meme fait sans jamais
         // etre ecrits ensemble par les trois surfaces qui y touchaient.
         final club = _trimOrNull(_teamController.text);
-        if (club != null) {
-          patch['currentClubName'] = club;
-        } else if ((user.football.currentClubName?.isNotEmpty ?? false)) {
-          patch['currentClubName'] = ProfileController.deleteField;
+        final prevClub = _trimOrNull(user.football.currentClubName ?? '');
+        if (club != prevClub) {
+          patch['currentClubName'] = club ?? ProfileController.deleteField;
         }
       }
 
       if (_isClub) {
-        patch['nomClub'] = _trimOrEmpty(_nomController.text);
-
-        final ligue = _trimOrNull(_ligueController.text);
-        if (ligue != null) {
-          patch['ligue'] = ligue;
-        } else if ((user.ligue?.isNotEmpty ?? false)) {
-          patch['ligue'] = ProfileController.deleteField;
+        final previousClubName = (user.nomClub ?? '').trim();
+        if (nom != previousClubName) {
+          patch['nomClub'] = nom;
         }
+
+        _putNullableStringPatch(
+          patch,
+          'ligue',
+          _ligueController.text,
+          user.ligue,
+        );
       }
 
       if (_isRecruiter) {
-        final entreprise = _trimOrNull(_entrepriseController.text);
-        if (entreprise != null) {
-          patch['entreprise'] = entreprise;
-        } else if ((user.entreprise?.isNotEmpty ?? false)) {
-          patch['entreprise'] = ProfileController.deleteField;
-        }
+        _putNullableStringPatch(
+          patch,
+          'entreprise',
+          _entrepriseController.text,
+          user.entreprise,
+        );
 
         final recruitments = _intOrNullClamped(
           _nombreRecrutementsController.text,
           min: 0,
           max: 9999,
         );
-        if (recruitments != null) {
-          patch['nombreDeRecrutements'] = recruitments;
-        } else if (user.nombreDeRecrutements != null) {
-          patch['nombreDeRecrutements'] = ProfileController.deleteField;
+        if (recruitments != user.nombreDeRecrutements) {
+          if (recruitments != null) {
+            patch['nombreDeRecrutements'] = recruitments;
+          } else {
+            patch['nombreDeRecrutements'] = ProfileController.deleteField;
+          }
         }
+      }
+
+      if (patch.isEmpty) {
+        _isDirty = false;
+        if (mounted) {
+          Navigator.of(context).pop(false);
+        }
+        return;
       }
 
       await profileController.updateProfilePatch(user.uid, patch);

@@ -257,6 +257,12 @@ export function scanFreeText(
   return {cleaned, redacted: cleaned !== tidy(source)};
 }
 
+/** Champs portant un identifiant metier (chiffres admis, e-mail/canal non). */
+const NON_DIGIT_CONTACT_SCANNED_FIELDS = [
+  "clubFederationId",
+  "agentLicenceNumber",
+] as const;
+
 /**
  * Champs du document interne qui portaient des coordonnees.
  *
@@ -276,6 +282,11 @@ export function findContactLeakFields(
   const found: string[] = [];
   for (const field of CONTACT_SCANNED_FIELDS) {
     if (scanFreeText(source[field]).redacted) found.push(field);
+  }
+  for (const field of NON_DIGIT_CONTACT_SCANNED_FIELDS) {
+    if (scanFreeText(source[field], {scanDigitRuns: false}).redacted) {
+      found.push(field);
+    }
   }
   for (const field of NESTED_CONTACT_FIELDS) {
     redactNestedText(source[field], field, found);
@@ -310,6 +321,17 @@ export function redactProjectionFreeText(
       delete projection[field];
     }
   }
+  for (const field of NON_DIGIT_CONTACT_SCANNED_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(projection, field)) continue;
+    const result = scanFreeText(projection[field], {scanDigitRuns: false});
+    if (!result.redacted) continue;
+    redactedFields.push(field);
+    if (result.cleaned.length > 0) {
+      projection[field] = result.cleaned;
+    } else {
+      delete projection[field];
+    }
+  }
   for (const field of NESTED_CONTACT_FIELDS) {
     if (projection[field] != null) {
       projection[field] = redactNestedText(
@@ -321,9 +343,30 @@ export function redactProjectionFreeText(
 }
 
 const NESTED_CONTACT_FIELDS = [
+  "languages",
   "clubAffiliation", "currentSeason", "seasonHistory", "playerProfile",
   "clubProfile", "agentProfile", "eventOrganizerProfile",
 ];
+
+// Only known technical identifier/enum keys are exempted from free-text
+// scanning inside nested objects so arbitrary client-invented *Url/*Id keys
+// inside legacy profile maps cannot smuggle direct contact details.
+const NESTED_TECHNICAL_KEYS = new Set([
+  "linkId",
+  "clubUid",
+  "playerUid",
+  "status",
+  "createdAt",
+  "updatedAt",
+  "declaredAt",
+  "confirmedAt",
+  "endedAt",
+  "positionCodes",
+  "clubLevel",
+  "ageCategory",
+  "countryCode",
+  "provenanceRevoked",
+]);
 
 /**
  * Copy published nested text without modifying the private source.
@@ -347,7 +390,7 @@ function redactNestedText(
       value instanceof Date) return value;
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => [
       key,
-      /(?:Uid|Id|Url|Path|At|Code|Codes|Status)$/i.test(key) ? entry :
+      NESTED_TECHNICAL_KEYS.has(key) ? entry :
         redactNestedText(entry, path + "." + key, found),
     ]));
   }

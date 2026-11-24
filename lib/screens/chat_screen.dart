@@ -285,18 +285,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final otherUser = _otherUser;
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final isBlockedPair = _blockController.isBlocked(otherUser.uid);
-    final canMessage =
-        currentUser.allowMessages && otherUser.allowMessages && !isBlockedPair;
-    final disabledHint = isBlockedPair
-        ? l10n.chatComposerBlockedHint
-        : (!currentUser.allowMessages && !otherUser.allowMessages)
-        ? l10n.profileMessagingDisabledBothMessage
-        : currentUser.allowMessages
-        ? l10n.profileMessagingDisabledRecipientMessage
-        : l10n.profileMessagingDisabledSenderMessage;
 
-    return PopScope(
+    return Obx(() {
+      final isBlockedPair = _blockController.isBlocked(otherUser.uid);
+      final canMessage =
+          currentUser.allowMessages && otherUser.allowMessages && !isBlockedPair;
+      final disabledHint = isBlockedPair
+          ? l10n.chatComposerBlockedHint
+          : (!currentUser.allowMessages && !otherUser.allowMessages)
+          ? l10n.profileMessagingDisabledBothMessage
+          : currentUser.allowMessages
+          ? l10n.profileMessagingDisabledRecipientMessage
+          : l10n.profileMessagingDisabledSenderMessage;
+
+      return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
@@ -539,6 +541,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+    });
   }
 
   void _startOtherUserListener() {
@@ -714,6 +717,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     setState(() => _isSendingMessage = true);
 
     try {
+      if (_blockController.isBlocked(recipientId)) {
+        AdFeedback.warning(
+          l10n.profileMessagingDisabledTitle,
+          l10n.chatComposerBlockedHint,
+        );
+        return;
+      }
+
       final canSend = await chatController.canSendMessage(
         senderId: senderId,
         recipientId: recipientId,

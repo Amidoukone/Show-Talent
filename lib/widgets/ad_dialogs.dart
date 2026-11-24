@@ -185,7 +185,8 @@ class _ReasonPromptDialog extends StatefulWidget {
 }
 
 class _ReasonPromptDialogState extends State<_ReasonPromptDialog> {
-  late final TextEditingController _controller = TextEditingController();
+  late final TextEditingController _controller = TextEditingController()
+    ..addListener(() => setState(() {}));
 
   @override
   void dispose() {
@@ -229,7 +230,9 @@ class _ReasonPromptDialogState extends State<_ReasonPromptDialog> {
           label: widget.confirmLabel,
           expanded: false,
           kind: widget.danger ? AdButtonKind.danger : AdButtonKind.primary,
-          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          onPressed: _controller.text.trim().isEmpty
+              ? null
+              : () => Navigator.of(context).pop(_controller.text.trim()),
         ),
       ],
     );

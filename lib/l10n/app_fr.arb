@@ -1386,6 +1386,8 @@
   "favoritesListUpdatedMessage": "Les modifications ont été enregistrées.",
   "favoritesListDeletedTitle": "Liste supprimée",
   "favoritesListDeletedMessage": "La liste a été supprimée. Les joueurs restent dans Tous vos favoris.",
+  "favoritesSelectedListRemovedTitle": "Liste introuvable",
+  "favoritesSelectedListRemovedMessage": "La liste que vous consultiez a été supprimée. Affichage de « Tous vos favoris ».",
   "favoritesDeleteListConfirmTitle": "Supprimer « {name} » ?",
   "@favoritesDeleteListConfirmTitle": {
     "placeholders": {

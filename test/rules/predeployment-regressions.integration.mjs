@@ -28,6 +28,9 @@ const moderation = require('../../functions/lib/opportunity_moderation.js');
 const {redactOpportunity} = require('../../functions/lib/opportunity_redaction.js');
 const proofs = require('../../functions/lib/contract_proof_actions.js');
 const actions = require('../../functions/lib/actions.js');
+const follows = require('../../functions/lib/follow_actions.js');
+const deletion = require('../../functions/lib/account_deletion_actions.js');
+const contactIntakes = require('../../functions/lib/admin_contact_intake_actions.js');
 const cleanup = require('../../functions/lib/cleanup.js');
 const {videoSharePage} = require('../../functions/lib/video_share_page.js');
 const env = await initializeTestEnvironment({
@@ -1544,6 +1547,243 @@ try {
     await storage.bucket().file(passportPath).save('jpg');
     await originalPurgeMinorMedia(minorUid, (await users.doc(minorUid).get()).data());
     assert.equal((await storage.bucket().file(passportPath).exists())[0], false);
+  });
+
+  await check('R84', 'listUserFollows queries following collection and unfollow works even when blocked while follow blocks private profiles', async () => {
+    const alice = 'r84-alice';
+    const bob = 'r84-bob';
+    const priv = 'r84-private';
+    await users.doc(alice).set(base(alice, 'joueur'));
+    await users.doc(bob).set(base(bob, 'joueur'));
+    await users.doc(priv).set(base(priv, 'joueur', {profilePublic: false}));
+    await projection.syncPublicProfile(alice);
+    await projection.syncPublicProfile(bob);
+
+    await follows.followUser.run(request(alice, {targetUserId: bob}));
+    const listRes = await follows.listUserFollows.run(request(alice, {uid: alice, listType: 'followings'}));
+    assert.equal(listRes.success, true);
+    assert.equal(listRes.data.items.some((i) => i.uid === bob), true);
+
+    await assert.rejects(
+      follows.followUser.run(request(alice, {targetUserId: priv})),
+      (err) => err.code === 'permission-denied',
+    );
+
+    // Blocking bob must still allow alice to unfollow bob.
+    await db.collection('blocks').doc(`${alice}_${bob}`).set({blockerUid: alice, blockedUid: bob});
+    const unfollowRes = await follows.unfollowUser.run(request(alice, {targetUserId: bob}));
+    assert.equal(unfollowRes.success, true);
+    assert.equal(unfollowRes.data.following, false);
+  });
+
+  await check('R85', 'adminDeleteEvent and adminDeleteOffer refuse to delete foreign or streamingUrl Storage objects', async () => {
+    const victimPath = 'profilePhotos/r85-victim-keep';
+    await storage.bucket().file(victimPath).save('keep-me');
+    const bucket = storage.bucket().name;
+    const victimUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(victimPath)}?alt=media`;
+
+    await db.collection('events').doc('r85-event').set({
+      titre: 'Test Event',
+      organisateur: {uid: 'audit-club'},
+      streamingUrl: victimUrl,
+      flyerUrl: victimUrl,
+    });
+    await content.adminDeleteEvent.run(request('audit-admin', {eventId: 'r85-event'}, true));
+    assert.equal((await storage.bucket().file(victimPath).exists())[0], true);
+
+    await db.collection('offres').doc('r85-offer').set({
+      titre: 'Test Offer',
+      recruteur: {uid: 'audit-club'},
+      pieceJointeUrl: victimUrl,
+    });
+    await content.adminDeleteOffer.run(request('audit-admin', {offerId: 'r85-offer'}, true));
+    assert.equal((await storage.bucket().file(victimPath).exists())[0], true);
+  });
+
+  await check('R86', 'provisionManagedAccount preserves disabled adult state and deleteOwnAccount blocks disabled accounts', async () => {
+    const emailAddr = 'r86-disabled@example.invalid';
+    const created = await auth.createUser({email: emailAddr, disabled: true});
+    await users.doc(created.uid).set(base(created.uid, 'joueur', {email: emailAddr, authDisabled: true, estActif: false}));
+    await managed.provisionManagedAccount.run(request('audit-admin', {
+      email: emailAddr, nom: 'R86 Adult', role: 'joueur', birthDate: '1998-05-05',
+    }, true));
+    assert.equal((await auth.getUser(created.uid)).disabled, true);
+    assert.equal((await users.doc(created.uid).get()).get('authDisabled'), true);
+
+    await assert.rejects(
+      deletion.deleteOwnAccount.run({
+        auth: {uid: created.uid, token: {email_verified: true, auth_time: Math.floor(Date.now() / 1000)}},
+        data: {},
+      }),
+      (err) => err.code === 'permission-denied',
+    );
+  });
+
+  await check('R87', 'saveUserFcmToken detaches shared device token, clearUserFcmToken deletes it, and sendUserPush blocks minors', async () => {
+    const u1 = 'r87-user-1';
+    const u2 = 'r87-user-2';
+    const minor = 'r87-minor';
+    const noMsg = 'r87-nomsg';
+    await users.doc(u1).set(base(u1, 'joueur'));
+    await users.doc(u2).set(base(u2, 'joueur'));
+    await users.doc(minor).set(base(minor, 'joueur', {isMinorProfile: true}));
+    await users.doc(noMsg).set(base(noMsg, 'joueur', {allowMessages: false}));
+
+    const sharedToken = 'fcm-shared-device-token-r87-1234567890';
+    await actions.saveUserFcmToken.run(request(u1, {token: sharedToken}));
+    assert.equal((await db.collection('user_push_tokens').doc(u1).get()).get('token'), sharedToken);
+
+    await actions.saveUserFcmToken.run(request(u2, {token: sharedToken}));
+    assert.equal((await db.collection('user_push_tokens').doc(u1).get()).exists, false);
+    assert.equal((await db.collection('user_push_tokens').doc(u2).get()).get('token'), sharedToken);
+
+    await actions.clearUserFcmToken.run(request(u2, {token: sharedToken}));
+    assert.equal((await db.collection('user_push_tokens').doc(u2).get()).exists, false);
+
+    await db.collection('conversations').doc('r87-conv-minor').set({utilisateurIds: [u1, minor]});
+    await db.collection('conversations').doc('r87-conv-minor').collection('messages').doc('m1').set({
+      expediteurId: u1, destinataireId: minor, contenu: 'Bonjour', dateEnvoi: new Date(),
+    });
+    await db.collection('conversations').doc('r87-conv-nomsg').set({utilisateurIds: [u1, noMsg]});
+    await db.collection('conversations').doc('r87-conv-nomsg').collection('messages').doc('m2').set({
+      expediteurId: u1, destinataireId: noMsg, contenu: 'Bonjour', dateEnvoi: new Date(),
+    });
+
+    await assert.rejects(
+      actions.sendUserPush.run(request(u1, {
+        recipientUid: minor,
+        title: 'Hi',
+        body: 'Hello',
+        contextType: 'message',
+        contextData: 'r87-conv-minor',
+        messageId: 'm1',
+      })),
+      (err) => err.code === 'permission-denied',
+    );
+    const disabledRes = await actions.sendUserPush.run(request(u1, {
+      recipientUid: noMsg,
+      title: 'Hi',
+      body: 'Hello',
+      contextType: 'message',
+      contextData: 'r87-conv-nomsg',
+      messageId: 'm2',
+    }));
+    assert.equal(disabledRes.code, 'messages_disabled');
+  });
+
+  await check('R88', 'updateManagedAccountProfile verifies players with currentClubName only and clears passportPhotoUrl on minor purge', async () => {
+    const uid = 'r88-modern-player';
+    await users.doc(uid).set(base(uid, 'joueur', {
+      nom: 'Amadou Moderne',
+      createdByAdmin: true,
+      currentClubName: 'Stade Malien',
+      profileVerified: false,
+      profileVerificationStatus: 'pending',
+    }));
+    const res = await accounts.updateManagedAccountProfile.run(request('audit-admin', {
+      uid,
+      patch: {profileVerificationStatus: 'verified'},
+    }, true));
+    assert.equal(res.success, true);
+    assert.equal((await users.doc(uid).get()).get('profileVerified'), true);
+
+    const minorUid = 'r88-minor-update';
+    await users.doc(minorUid).set(base(minorUid, 'joueur', {
+      nom: 'Jeune Joueur',
+      createdByAdmin: true,
+      isMinorProfile: true,
+      minorProfileApproved: true,
+      minorMediaConsentApproved: true,
+      passportPhotoUrl: `gs://${storage.bucket().name}/identityDocuments/${minorUid}/passport_1.jpg`,
+    }));
+    await accounts.updateManagedAccountProfile.run(request('audit-admin', {
+      uid: minorUid,
+      patch: {
+        guardianConsent: {
+          guardianName: 'Parent R88',
+          relationship: 'parent',
+          method: 'written_confirmation',
+          evidenceReference: 'DOC-R88',
+          confirmed: true,
+          mediaAllowed: false,
+        },
+      },
+    }, true));
+    assert.equal((await users.doc(minorUid).get()).get('passportPhotoUrl'), undefined);
+  });
+
+  await check('R89', 'submitContactIntakeFeedback rejects unknown statuses, minors, and arbitrary client-invented intake ids', async () => {
+    const adult = 'r89-adult';
+    const other = 'r89-other';
+    const minor = 'r89-minor';
+    await users.doc(adult).set(base(adult, 'joueur'));
+    await users.doc(other).set(base(other, 'recruteur'));
+    await users.doc(minor).set(base(minor, 'joueur', {isMinorProfile: true}));
+    await db.collection('conversations').doc('r89-conv').set({
+      utilisateurIds: [adult, other],
+      createdVia: 'guided_first_contact',
+    });
+
+    await assert.rejects(
+      contactIntakes.submitContactIntakeFeedback.run(request(adult, {
+        contactIntakeId: 'r89-intake',
+        conversationId: 'r89-conv',
+        status: 'not_a_real_status',
+      })),
+      (err) => err.code === 'invalid-argument',
+    );
+    await assert.rejects(
+      contactIntakes.submitContactIntakeFeedback.run(request(minor, {
+        contactIntakeId: 'r89-intake',
+        conversationId: 'r89-conv',
+        status: 'discussion_started',
+      })),
+      (err) => err.code === 'permission-denied',
+    );
+    await assert.rejects(
+      contactIntakes.submitContactIntakeFeedback.run(request(adult, {
+        contactIntakeId: 'invented-client-id',
+        conversationId: 'r89-conv',
+        status: 'discussion_started',
+      })),
+      (err) => err.code === 'not-found',
+    );
+  });
+
+  await check('R90', 'sendOfferFanout and sendEventFanout reject closed status and firebase.json sets no-store on slashless auth routes', async () => {
+    const clubUid = 'r90-club';
+    await users.doc(clubUid).set(base(clubUid, 'club'));
+    await db.collection('offres').doc('r90-closed-offer').set({
+      titre: 'Closed Offer',
+      statut: 'fermee',
+      recruteur: {uid: clubUid},
+    });
+    await db.collection('events').doc('r90-closed-event').set({
+      titre: 'Closed Event',
+      statut: 'ferme',
+      organisateur: {uid: clubUid},
+    });
+
+    await assert.rejects(
+      actions.sendOfferFanout.run(request(clubUid, {
+        offerId: 'r90-closed-offer', title: 'Offre', body: 'Contact 76123456',
+      })),
+      (err) => err.code === 'failed-precondition',
+    );
+    await assert.rejects(
+      actions.sendEventFanout.run(request(clubUid, {
+        eventId: 'r90-closed-event', title: 'Event', body: 'Contact mail@example.com',
+      })),
+      (err) => err.code === 'failed-precondition',
+    );
+
+    const firebaseConfig = JSON.parse(readFileSync('firebase.json', 'utf8'));
+    const headers = firebaseConfig.hosting?.headers ?? [];
+    for (const source of ['/reset', '/verify']) {
+      const entry = headers.find((h) => h.source === source);
+      assert.ok(entry, `Missing security header entry for ${source}`);
+      assert.ok(entry.headers.some((h) => h.key === 'Cache-Control' && h.value.includes('no-store')));
+    }
   });
 } finally {
   for (const stub of stubs) stub.mock.restore();

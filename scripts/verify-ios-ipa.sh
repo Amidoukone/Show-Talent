@@ -39,8 +39,16 @@ if [[ "$actual_aps_environment" != "$expected_aps_environment" ]]; then
   echo "Signed APNs entitlement mismatch: ${actual_aps_environment:-missing} (expected $expected_aps_environment)." >&2
   exit 1
 fi
-if [[ "$associated_domain" != "applinks:adfoot.org" ]]; then
-  echo "Signed associated domain mismatch: ${associated_domain:-missing}." >&2
+expected_domain="applinks:adfoot.org"
+if [[ "$expected_bundle_id" == "org.adfoot.app.staging" ]]; then
+  expected_domain="applinks:adfoot-staging.firebaseapp.com"
+fi
+if [[ "$associated_domain" != "$expected_domain" ]]; then
+  echo "Signed associated domain mismatch: ${associated_domain:-missing} (expected $expected_domain)." >&2
+  exit 1
+fi
+if [[ ! -f "$app_path/PrivacyInfo.xcprivacy" ]]; then
+  echo "Missing PrivacyInfo.xcprivacy inside app bundle: $app_path" >&2
   exit 1
 fi
 

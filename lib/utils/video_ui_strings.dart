@@ -77,6 +77,13 @@ class VideoUiStrings {
   static String get likeVideo => 'likeVideo'.tr;
   static String get unlikeVideo => 'unlikeVideo'.tr;
   static String get shareVideo => 'shareVideo'.tr;
+  static String get favoritesVideoRailLabel => 'favoritesVideoRailLabel'.tr;
+  static String get favoritesVideoRailSavedLabel =>
+      'favoritesVideoRailSavedLabel'.tr;
+  static String get favoritesVideoRailAddSemantic =>
+      'favoritesVideoRailAddSemantic'.tr;
+  static String get favoritesVideoRailManageSemantic =>
+      'favoritesVideoRailManageSemantic'.tr;
   static const String report = 'Signaler';
   static const String reported = 'Signalé';
   static String get reportVideoTitle => 'reportVideoTitle'.tr;

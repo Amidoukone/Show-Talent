@@ -251,3 +251,40 @@ test('la provenance du club declarant est publiee, et son retrait aussi', () => 
   }, true);
   assert.equal('clubAffiliation' in mineur, false);
 });
+
+test('emailVerified est projete sur le profil public adulte', () => {
+  const verified = buildPublicProfileProjection('adult-v', {
+    nom: 'Awa Traore', role: 'joueur', profilePublic: true,
+    profileSubmittedAt: new Date(), emailVerified: true, profileVerified: true,
+  }, false);
+  assert.equal(verified.emailVerified, true);
+
+  const unverified = buildPublicProfileProjection('adult-u', {
+    nom: 'Awa Traore', role: 'joueur', profilePublic: true,
+    profileSubmittedAt: new Date(), emailVerified: false, profileVerified: true,
+  }, false);
+  assert.equal(unverified.emailVerified, false);
+});
+
+test('publicProfileChanged detecte les modifications d un mineur approuve non soumis', () => {
+  const before = {
+    nom: 'Jeune Attaquant',
+    role: 'joueur',
+    isMinorProfile: true,
+    minorProfileApproved: true,
+    minorMediaConsentApproved: false,
+    profilePublic: true,
+    profileSubmissionRequired: true,
+    positionCodes: ['ST'],
+    currentClubLevel: 'academy',
+  };
+  const after = {
+    ...before,
+    positionCodes: ['ST', 'RW'],
+    currentClubLevel: 'regional',
+  };
+  assert.equal(publicProfileChanged('minor-approved', before, after), true);
+  const projected = buildPublicProfileProjection('minor-approved', after, true);
+  assert.equal(projected.currentClubLevel, 'regional');
+  assert.equal(projected.minorMediaConsentApproved, false);
+});

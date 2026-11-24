@@ -617,8 +617,11 @@ if ($errors.Count -eq 0) {
         $warnings.Add("No android:autoVerify=true app link intent filter found in Android manifest.")
     }
 
-    if ($manifestRaw -notmatch 'android:host\s*=\s*"adfoot\.org"') {
-        $warnings.Add("No app link host 'adfoot.org' found in Android manifest.")
+    $expectedLinkHost = if ($effectiveNativeEnvironment -eq "production") { "adfoot.org" } else { "adfoot-staging.firebaseapp.com" }
+    $flavorLinkPattern = '(?s)\b' + [regex]::Escape($effectiveNativeEnvironment) +
+        '\s*\{[^}]*manifestPlaceholders\.adfootLinkHost\s*=\s*"' + [regex]::Escape($expectedLinkHost) + '"'
+    if (-not $manifestRaw.Contains('android:host="${adfootLinkHost}"') -or $gradleRaw -notmatch $flavorLinkPattern) {
+        $errors.Add("Android app links for $effectiveNativeEnvironment must use $expectedLinkHost.")
     }
 
     $versionMatch = [regex]::Match(
@@ -795,13 +798,22 @@ foreach ($legalPath in @($privacyPagePath, $accountDeletionPagePath, $termsPageP
 # A legal page that still announces itself as a draft, or still says a value is
 # "a confirmer", is a compliance defect rather than a cosmetic one: the stores
 # read these URLs, and the app asks users to accept the text they point at.
-foreach ($legalPagePath in @($privacyPagePath, $accountDeletionPagePath, $termsPagePath)) {
+$legalDir = Join-Path $repoRoot "site_pub/legal"
+$legalDraftCheckPaths = @(
+    $privacyPagePath,
+    (Join-Path $legalDir "privacy-policy.en.html"),
+    $accountDeletionPagePath,
+    (Join-Path $legalDir "account-deletion.en.html"),
+    $termsPagePath,
+    (Join-Path $legalDir "terms.en.html")
+)
+foreach ($legalPagePath in $legalDraftCheckPaths) {
     if (-not (Test-Path -LiteralPath $legalPagePath)) { continue }
 
     $legalPageRaw = Get-Content -LiteralPath $legalPagePath -Raw
     $pageName = Split-Path -Leaf $legalPagePath
 
-    foreach ($marker in @('class="draft"', 'class="pending"', 'à confirmer')) {
+    foreach ($marker in @('class="draft"', 'class="pending"', 'à confirmer', 'to be confirmed')) {
         if ($legalPageRaw -like "*$marker*") {
             $message = "site_pub/legal/$pageName still carries a draft marker: $marker"
             if ($RequireLegalUrls) {

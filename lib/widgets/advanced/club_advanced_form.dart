@@ -71,13 +71,29 @@ class ClubAdvancedFormState extends State<ClubAdvancedForm> {
   }
 
   Map<String, dynamic> buildPatch() {
-    return ClubFootballProfile(
+    final raw = ClubFootballProfile(
       level: _level,
       ageCategories: _ageCategories,
       federationId: _federationIdController.text.trim().isEmpty
           ? null
           : _federationIdController.text.trim(),
     ).toPatch();
+    final initial = widget.user.club.toPatch();
+    final patch = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final value = entry.value;
+      final isCleared = value == null || (value is List && value.isEmpty);
+      if (isCleared) {
+        final prev = initial[entry.key];
+        final hadValue = prev != null && (prev is! List || prev.isNotEmpty);
+        if (hadValue) {
+          patch[entry.key] = ProfileController.deleteField;
+        }
+      } else {
+        patch[entry.key] = value;
+      }
+    }
+    return patch;
   }
 
   bool validate() => _formKey.currentState?.validate() ?? false;

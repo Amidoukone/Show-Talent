@@ -771,16 +771,14 @@ class VideoManager {
                 !isPreload &&
                 VideoDownloadService.isFirebaseStorageUrl(effectiveUrl);
             if (!canFallbackToDownloaded) {
+              await safeDispose(player);
               rethrow;
             }
-
             AppLogger.debug(
               "[VideoManager] Primary init failed, trying local fallback -> "
               "$effectiveUrl ($streamError)",
             );
-
             await safeDispose(player);
-
             final shouldForceFreshDownload =
                 _shouldForceFreshDownloadAfterPrimaryInitFailure(
                   usedStreaming: usedStreaming,
@@ -788,21 +786,14 @@ class VideoManager {
                   url: effectiveUrl,
                 );
             if (shouldForceFreshDownload) {
-              if (file != null) {
-                await VideoDownloadService.safeDeleteFile(file);
-              }
-              await custom_cache.VideoCacheManager.removeCachedFile(
-                effectiveUrl,
-              );
+              if (file != null) await VideoDownloadService.safeDeleteFile(file);
+              await custom_cache.VideoCacheManager.removeCachedFile(effectiveUrl);
               file = null;
               fallbackCacheHit = false;
             } else {
-              file = await custom_cache.VideoCacheManager.getFileIfCached(
-                effectiveUrl,
-              );
+              file = await custom_cache.VideoCacheManager.getFileIfCached(effectiveUrl);
               fallbackCacheHit = file != null && await file.exists();
             }
-
             if (!fallbackCacheHit) {
               final downloadResult = await _downloads.download(
                 effectiveUrl,
@@ -814,21 +805,24 @@ class VideoManager {
             } else {
               fallbackDownloadDuration = Duration.zero;
             }
-
             final fallbackFile = file;
             if (fallbackFile == null || !await fallbackFile.exists()) {
               throw Exception("Fallback file introuvable : $effectiveUrl");
             }
-
             player = CachedVideoPlayerPlus.file(fallbackFile);
             usedStreaming = false;
             usedCache = true;
             usedStreamFallback = true;
-
             final fallbackInitStopwatch = Stopwatch()..start();
-            await initializePlayer(player, stage: "stream-fallback");
-            fallbackInitStopwatch.stop();
-            fallbackInitDuration = fallbackInitStopwatch.elapsed;
+            try {
+              await initializePlayer(player, stage: "stream-fallback");
+            } catch (_) {
+              await safeDispose(player);
+              rethrow;
+            } finally {
+              fallbackInitStopwatch.stop();
+              fallbackInitDuration = fallbackInitStopwatch.elapsed;
+            }
           }
 
           player.controller.setLooping(true);

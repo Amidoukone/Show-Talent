@@ -1319,38 +1319,43 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
       );
 
   Widget _buildVideoMetadataOverlay(BuildContext context) {
-    final publisher = widget.userController.usersCache[widget.video.uid];
+    return Obx(() {
+      final subjectUid = _video.subjectUid;
+      final publisher =
+          widget.userController.usersCache[subjectUid] ??
+          widget.userController.getUserById(subjectUid);
 
-    return VideoMetadataOverlay(
-      description: widget.video.description,
-      caption: widget.video.caption,
-      publisherName: publisher?.nom ?? '',
-      // A player's poste, not the word "joueur": the surrounding context
-      // already says it is a player, and a recruiter needs the position.
-      publisherRole: PublisherHeadline.badge(
-        role: publisher?.role,
-        // Le poste principal, celui que le joueur a coche en premier : sous
-        // une video, la place tient un mot, pas une liste.
-        position: publisher == null
-            ? null
-            : (publisher.football.positions.isEmpty
-                  ? (publisher.isCoach ? publisher.position : null)
-                  : publisher.football.positions.first.labelForCurrentLocale),
-      ),
-      publisherDetails: PublisherHeadline.details(
-        club:
-            publisher?.football.currentClubName ??
-            publisher?.team ??
-            publisher?.clubActuel,
-        team: null,
-        city: publisher?.city,
-      ),
-      showProgressBar: widget.showProgressBar,
-      onOpenPublisher: () => unawaited(
-        _openPublisherProfile(widget.userController.user?.uid),
-      ),
-      onOpenCaption: _showCaptionSheet,
-    );
+      return VideoMetadataOverlay(
+        description: widget.video.description,
+        caption: widget.video.caption,
+        publisherName: publisher?.nom ?? '',
+        // A player's poste, not the word "joueur": the surrounding context
+        // already says it is a player, and a recruiter needs the position.
+        publisherRole: PublisherHeadline.badge(
+          role: publisher?.role,
+          // Le poste principal, celui que le joueur a coche en premier : sous
+          // une video, la place tient un mot, pas une liste.
+          position: publisher == null
+              ? null
+              : (publisher.football.positions.isEmpty
+                    ? (publisher.isCoach ? publisher.position : null)
+                    : publisher.football.positions.first.labelForCurrentLocale),
+        ),
+        publisherDetails: PublisherHeadline.details(
+          club:
+              publisher?.football.currentClubName ??
+              publisher?.team ??
+              publisher?.clubActuel,
+          team: null,
+          city: publisher?.city,
+        ),
+        showProgressBar: widget.showProgressBar,
+        onOpenPublisher: () => unawaited(
+          _openPublisherProfile(widget.userController.user?.uid),
+        ),
+        onOpenCaption: _showCaptionSheet,
+      );
+    });
   }
 
   void _showCaptionSheet({
@@ -1389,33 +1394,37 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
     if (currentUser == null) return const SizedBox();
 
     final media = MediaQuery.of(context);
-    final publisher = userController.usersCache[widget.video.uid];
-    final subjectPlayerUid = _video.playerUid?.trim().isNotEmpty == true
-        ? _video.playerUid!.trim()
-        : _video.uid.trim();
-    final subjectPlayer =
-        userController.usersCache[subjectPlayerUid] ??
-        (subjectPlayerUid == widget.video.uid ? publisher : null);
-    final favoriteController = Get.isRegistered<FavoriteController>()
-        ? Get.find<FavoriteController>()
-        : null;
-    final canBookmarkSubject =
-        favoriteController != null &&
-        favoriteController.canUseFavorites &&
-        subjectPlayerUid.isNotEmpty &&
-        subjectPlayerUid != currentUser.uid &&
-        !favoriteController.isBlockedPlayer(subjectPlayerUid) &&
-        (subjectPlayer != null
-            ? favoriteController.canFavoriteTarget(subjectPlayer)
-            : (_video.playerUid?.trim().isNotEmpty == true ||
-                  publisher == null ||
-                  publisher.isPlayer));
 
-    Widget buildRail({required bool isFavorited}) {
+    // Le rail entier est reconstruit a chaque changement de usersCache ou de
+    // favoritesByPlayerUid (toutes deux des RxMap GetX) : getUserById()
+    // declenche une hydratation en arriere-plan quand le sujet n'est pas
+    // encore en cache, et ce widget se repeint de lui-meme quand elle
+    // aboutit, plutot que de deviner l'eligibilite d'un profil non resolu.
+    Widget buildRail() {
+      final publisher = userController.usersCache[widget.video.uid];
+      final subjectPlayerUid = _video.playerUid?.trim().isNotEmpty == true
+          ? _video.playerUid!.trim()
+          : _video.uid.trim();
+      final subjectPlayer = subjectPlayerUid == widget.video.uid
+          ? (publisher ?? userController.getUserById(subjectPlayerUid))
+          : userController.getUserById(subjectPlayerUid);
+      final favoriteController = Get.isRegistered<FavoriteController>()
+          ? Get.find<FavoriteController>()
+          : null;
+      // Meme condition, mot pour mot, que sur l'ecran profil et la recherche
+      // de talents : jamais d'affordance speculative sur un sujet pas encore
+      // resolu, pour ne pas ouvrir une feuille qu'une ecriture refusera.
+      final canBookmarkSubject = favoriteController != null &&
+          subjectPlayer != null &&
+          favoriteController.canFavoriteTarget(subjectPlayer);
+      final isFavorited = canBookmarkSubject
+          ? favoriteController.isFavorite(subjectPlayerUid)
+          : false;
+
       return VideoActionRail(
         video: _video,
         currentUser: currentUser,
-        publisher: publisher,
+        publisher: subjectPlayer ?? publisher,
         bottomOffset: _videoOverlayBottomOffset(media),
         safeRightInset: media.viewPadding.right,
         actionSpacing: VideoOverlayMetrics.actionSpacing(media),
@@ -1461,21 +1470,13 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
           video: widget.video,
           currentUserId: currentUser.uid,
           isAlreadyFollowing: currentUser.followingsList.contains(
-            widget.video.uid,
+            subjectPlayerUid,
           ),
         ),
       );
     }
 
-    if (!canBookmarkSubject) {
-      return buildRail(isFavorited: false);
-    }
-
-    return Obx(
-      () => buildRail(
-        isFavorited: favoriteController.isFavorite(subjectPlayerUid),
-      ),
-    );
+    return Obx(buildRail);
   }
 
   // ---------------------------------------------------------------------------
@@ -1488,10 +1489,11 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
   /// unknown identity is not a reason to refuse: it falls back to read-only,
   /// which is both the safe default and what a viewer wants anyway.
   Future<void> _openPublisherProfile(String? currentUserId) async {
+    final subjectUid = _video.subjectUid;
     final isOwner =
         currentUserId != null &&
         currentUserId.isNotEmpty &&
-        widget.video.uid == currentUserId;
+        subjectUid == currentUserId;
 
     await _videoManager.pauseAll(widget.contextKey);
     // A profile opens its own video context on top of this one, and the two
@@ -1504,7 +1506,7 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
     );
     await _setWakelock(false);
     await Get.to(
-      () => ProfileScreen(uid: widget.video.uid, isReadOnly: !isOwner),
+      () => ProfileScreen(uid: subjectUid, isReadOnly: !isOwner),
     );
     if (mounted && !_isDisposed) {
       _scheduleMaybePlay();
@@ -1757,7 +1759,7 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
   /// "who is this" — the same facts [_buildVideoMetadataOverlay] shows under
   /// the player's name on the video itself, formatted the same way.
   String? _publisherShareLine() {
-    final publisher = widget.userController.usersCache[widget.video.uid];
+    final publisher = widget.userController.usersCache[_video.subjectUid];
     final name = publisher?.nom.trim() ?? '';
     if (publisher == null || name.isEmpty) return null;
 

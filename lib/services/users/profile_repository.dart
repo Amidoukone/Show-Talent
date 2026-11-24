@@ -407,6 +407,7 @@ class ProfileRepository {
       return null;
     }
 
+    if (!includePrivateFields) return AppUser.fromPublicProfile(data);
     final privateContact = await privateContactFuture;
     return AppUser.fromMap(data, privateContact: privateContact);
   }
@@ -415,9 +416,12 @@ class ProfileRepository {
     Map<String, dynamic> data, {
     Map<String, dynamic>? privateContact,
     required String source,
+    bool publicProfile = false,
   }) {
     try {
-      return AppUser.fromMap(data, privateContact: privateContact);
+      return publicProfile
+          ? AppUser.fromPublicProfile(data)
+          : AppUser.fromMap(data, privateContact: privateContact);
     } catch (error, stackTrace) {
       // Returning null here is what puts "Profil indisponible" on screen, and
       // `developer.log` never left the device — so the one place that knows
@@ -441,7 +445,7 @@ class ProfileRepository {
         if (!snapshot.exists || data == null) {
           return null;
         }
-        return _parseUserSafely(data, source: 'ProfileRepository.watchUser');
+        return _parseUserSafely(data, publicProfile: true, source: 'ProfileRepository.watchUser');
       });
     }
 
@@ -1061,7 +1065,16 @@ class ProfileRepository {
           .doc(uid)
           .get()
           .timeout(firestoreReadTimeout);
-      if (profile.data()?['isMinorProfile'] != true) {
+      final profileData = profile.data();
+      if (profileData?['isMinorProfile'] == true) {
+        if (profileData?['minorMediaConsentApproved'] != true) {
+          return const ProfileVideoPage(
+            videos: <Video>[],
+            cursor: null,
+            fetchedCount: 0,
+          );
+        }
+      } else {
         // A club can author videos of several audiences. This constraint
         // proves the public audience to Rules for both OR branches.
         query = query.where('publicFeedVisible', isEqualTo: true);

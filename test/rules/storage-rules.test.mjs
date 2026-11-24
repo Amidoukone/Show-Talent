@@ -92,6 +92,7 @@ function profile(uid, role, overrides = {}) {
     emailVerified: true,
     profilePublic: true,
     isMinorProfile: false,
+    profileSubmittedAt: new Date(),
     ...overrides,
   };
 }
@@ -526,6 +527,59 @@ await check("un compte desactive ne supprime pas sa video dans Storage", 'deny',
     env.authenticatedContext('disabled_uploader').storage(),
     'videos/video_disabled_owner.mp4',
   )));
+
+// Pass 3 : SVG bloque sur les photos de profil, eventFlyers reserve aux comptes actifs,
+// et CV/passeport bloques quand la paire est dans `blocks/`.
+await check("un SVG est refuse comme photo de profil", 'deny', () =>
+  uploadBytes(ref(player, `profilePhotos/${PLAYER}`), bytes(256), {
+    contentType: 'image/svg+xml',
+  }));
+
+const PASS3_BLOCKED_SCOUT = 'pass3_blocked_scout';
+const PASS3_BLOCKED_PLAYER = 'pass3_blocked_player';
+const PASS3_EVENT = 'pass3_disabled_event';
+await env.withSecurityRulesDisabled(async (ctx) => {
+  const db = ctx.firestore();
+  await setDoc(doc(db, 'users', PASS3_BLOCKED_SCOUT), profile(PASS3_BLOCKED_SCOUT, 'recruteur', {
+    profileVerified: true,
+    profileVerificationStatus: 'verified',
+  }));
+  await setDoc(doc(db, 'users', PASS3_BLOCKED_PLAYER), profile(PASS3_BLOCKED_PLAYER, 'joueur', {
+    profileSubmittedAt: new Date(),
+  }));
+  await setDoc(doc(db, 'blocks', `${PASS3_BLOCKED_PLAYER}_${PASS3_BLOCKED_SCOUT}`), {
+    blockerUid: PASS3_BLOCKED_PLAYER,
+    blockedUid: PASS3_BLOCKED_SCOUT,
+  });
+  await setDoc(doc(db, 'events', PASS3_EVENT), {
+    organisateur: { uid: DISABLED },
+  });
+  await uploadBytes(
+    ref(ctx.storage(), `cvs/${PASS3_BLOCKED_PLAYER}/cv_1.pdf`),
+    bytes(256),
+    PDF,
+  );
+  await uploadBytes(
+    ref(ctx.storage(), `identityDocuments/${PASS3_BLOCKED_PLAYER}/passport_1.jpg`),
+    bytes(256),
+    JPEG,
+  );
+  await uploadBytes(
+    ref(ctx.storage(), `eventFlyers/${PASS3_EVENT}`),
+    bytes(256),
+    JPEG,
+  );
+});
+
+const blockedScoutStorage = env.authenticatedContext(PASS3_BLOCKED_SCOUT).storage();
+await check("un recruteur bloque ne lit pas le CV du joueur", 'deny', () =>
+  getBytes(ref(blockedScoutStorage, `cvs/${PASS3_BLOCKED_PLAYER}/cv_1.pdf`)));
+await check("un recruteur bloque ne lit pas le passeport du joueur", 'deny', () =>
+  getBytes(ref(blockedScoutStorage, `identityDocuments/${PASS3_BLOCKED_PLAYER}/passport_1.jpg`)));
+await check("un compte desactive ne lit pas un flyer d evenement", 'deny', () =>
+  getBytes(ref(disabled, `eventFlyers/${PASS3_EVENT}`)));
+await check("un compte desactive n ecrit pas un flyer d evenement", 'deny', () =>
+  uploadBytes(ref(disabled, `eventFlyers/${PASS3_EVENT}`), bytes(256), JPEG));
 
 /* ---------------- Everything else ---------------- */
 

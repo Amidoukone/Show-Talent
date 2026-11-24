@@ -130,8 +130,12 @@ void main() {
       expect(
         repository,
         contains(
-          "patch['unreadCountByUser.\${deletedMessage.destinataireId}']",
+          "patch['unreadCountByUser'] = <String, dynamic>{",
         ),
+      );
+      expect(
+        repository,
+        isNot(contains("'unreadCountByUser.")),
       );
     },
   );
@@ -148,13 +152,13 @@ void main() {
     expect(repository, contains('await conversationRef.delete();'));
   });
 
-  test('chat repository stores admin-readable user snapshots', () {
+  test('chat repository stores admin-readable user snapshots without private email', () {
     final repository = File(
       'lib/services/chat/chat_repository.dart',
     ).readAsStringSync();
 
     expect(repository, contains("'displayName': user.nom"));
-    expect(repository, contains("'email': user.email.trim()"));
+    expect(repository, isNot(contains("'email': user.email.trim()")));
     expect(repository, contains("'organisation': ?organization"));
     expect(repository, contains('_resolveUserOrganization(AppUser user)'));
   });

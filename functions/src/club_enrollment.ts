@@ -94,7 +94,7 @@ export type ClubEnrollmentState = {
  * @param {unknown} value Timestamp, Date ou chaine.
  * @return {Date|null} Date utilisable, ou null si illisible.
  */
-function toDate(value: unknown): Date | null {
+export function toDate(value: unknown): Date | null {
   if (value == null) return null;
   if (value instanceof Date) {
     return Number.isNaN(value.getTime()) ? null : value;

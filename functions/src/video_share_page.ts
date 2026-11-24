@@ -194,21 +194,22 @@ function resolveRequestPath(request: Request): string {
   return request.path || request.originalUrl || request.url || "/";
 }
 
-function resolveRequestBaseUrl(request: Request): string {
+function resolveRequestBaseUrl(): string {
   const configuredBaseUrl = process.env.VIDEO_SHARE_BASE_URL;
   if (configuredBaseUrl && configuredBaseUrl.trim()) {
     return normalizedBaseUrl(configuredBaseUrl);
   }
 
-  const forwardedHost = request.get("x-forwarded-host") || request.get("host");
-  const host = (forwardedHost || "").split(",")[0].trim();
-  if (!host) return DEFAULT_SHARE_BASE_URL;
+  const projectId = (process.env.GCLOUD_PROJECT || "").trim();
+  if (projectId === "adfoot-staging") {
+    return normalizedBaseUrl("https://adfoot-staging.firebaseapp.com");
+  }
 
-  return normalizedBaseUrl(`https://${host}`);
+  return DEFAULT_SHARE_BASE_URL;
 }
 
-function resolveCanonicalUrl(request: Request, videoId: string): string {
-  const baseUrl = resolveRequestBaseUrl(request);
+function resolveCanonicalUrl(videoId: string): string {
+  const baseUrl = resolveRequestBaseUrl();
   return `${baseUrl}/v/${encodeURIComponent(videoId)}`;
 }
 
@@ -217,9 +218,9 @@ function resolveAndroidPackageName(): string {
   return configured || DEFAULT_ANDROID_PACKAGE_NAME;
 }
 
-function resolveAndroidDownloadUrl(request: Request): string {
+function resolveAndroidDownloadUrl(): string {
   const configured = (process.env.ANDROID_APP_DOWNLOAD_URL || "").trim();
-  const baseUrl = resolveRequestBaseUrl(request);
+  const baseUrl = resolveRequestBaseUrl();
 
   if (configured.startsWith("https://")) {
     return configured;
@@ -481,6 +482,7 @@ function sendHtml(
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": cacheControl,
     "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
     // Belt and braces alongside the <meta name="robots"> in the page head: a
     // crawler that never parses the body — or fetches with HEAD, which sends
     // no body at all — still sees the directive.
@@ -522,8 +524,8 @@ export const videoSharePage = onRequest(
     try {
       const view = await buildViewModel(
         videoId,
-        resolveCanonicalUrl(request, videoId),
-        resolveAndroidDownloadUrl(request)
+        resolveCanonicalUrl(videoId),
+        resolveAndroidDownloadUrl()
       );
       if (!view) {
         sendHtml(

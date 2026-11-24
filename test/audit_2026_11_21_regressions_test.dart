@@ -408,11 +408,49 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Changement de club');
+      // Le bouton de confirmation reste desactive tant que le champ est
+      // vide ; ce pump laisse le listener rebatir le dialogue avant de taper.
+      await tester.pump();
       await tester.tap(find.text('Confirmer'));
       await tester.pumpAndSettle();
 
       expect(result, 'Changement de club');
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('confirm is inert while the reason field is empty', (
+      tester,
+    ) async {
+      String? result = 'unset';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  result = await AdDialogs.promptForReason(
+                    context: context,
+                    title: 'Motif',
+                    message: 'Expliquez votre choix',
+                    fieldLabel: 'Raison',
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      // Aucun texte saisi : le bouton doit rester sans effet, pas seulement
+      // visuellement desactive, sinon un motif vide se rend jusqu'au serveur.
+      await tester.tap(find.text('Confirmer'));
+      await tester.pump();
+
+      expect(result, 'unset');
+      expect(find.text('Confirmer'), findsOneWidget);
     });
   });
 }

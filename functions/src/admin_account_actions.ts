@@ -516,8 +516,26 @@ async function cleanupFollowReferences(uid: string): Promise<void> {
 export async function purgeAccountData(uid: string): Promise<void> {
   await deleteManagedVideos(uid);
   await deleteOwnedDocs("offres", "recruteur.uid", uid);
-  await deleteOwnedDocs("events", "organisateur.uid", uid);
+  const ownedEvents = await db
+    .collection("events")
+    .where("organisateur.uid", "==", uid)
+    .get();
+  if (!ownedEvents.empty) {
+    await Promise.all(
+      ownedEvents.docs.map((eventDoc) =>
+        storage.bucket().file(`eventFlyers/${eventDoc.id}`)
+          .delete({ignoreNotFound: true})
+          .catch(() => undefined),
+      ),
+    );
+    await deleteDocsInChunks(ownedEvents.docs.map((doc) => doc.ref));
+  }
   await deleteManagedConversations(uid);
+  await deleteOwnedDocs("contact_intakes", "requesterUid", uid);
+  await deleteOwnedDocs("contact_intakes", "targetUid", uid);
+  await deleteOwnedDocs("contact_leak_reports", "ownerUid", uid);
+  await deleteOwnedDocs("blocks", "blockerUid", uid);
+  await deleteOwnedDocs("blocks", "blockedUid", uid);
   await cleanupFollowReferences(uid);
   await deleteOwnedDocs("player_club_links", "playerUid", uid);
   // Closing a club also closes its links without erasing a different club.
@@ -552,6 +570,7 @@ export async function purgeAccountData(uid: string): Promise<void> {
   await Promise.all([
     storage.bucket().deleteFiles({prefix: `identityDocuments/${uid}/`}),
     storage.bucket().deleteFiles({prefix: `cvs/${uid}/`}),
+    storage.bucket().deleteFiles({prefix: `clubAgreements/${uid}/`}),
     storage.bucket().file(`profilePhotos/${uid}`)
       .delete({ignoreNotFound: true}),
   ]);
@@ -571,6 +590,13 @@ export async function purgeAccountData(uid: string): Promise<void> {
     privateGuardianConsentRef(uid).delete(),
     db.collection("user_push_tokens").doc(uid).delete(),
     db.collection("public_profiles").doc(uid).delete(),
+    db.collection("contact_intake_limits").doc(uid).delete(),
+    db.collection("cv_view_limits").doc(uid).delete(),
+    db.collection("passport_view_limits").doc(uid).delete(),
+    db.collection("log_call_limits").doc(`logClientEvents_${uid}`).delete(),
+    db.collection("log_call_limits").doc(`videoActionLog_${uid}`).delete(),
+    db.collection("push_call_limits").doc(`directPush_${uid}`).delete(),
+    db.collection("push_call_limits").doc(`fanout_${uid}`).delete(),
   ]);
 
   await db.recursiveDelete(db.collection("users").doc(uid));
@@ -649,7 +675,8 @@ function isMvpProfileComplete(
 
   switch (role) {
   case "joueur":
-    return trimmedString(data["team"]).length > 0 ||
+    return trimmedString(data["currentClubName"]).length > 0 ||
+      trimmedString(data["team"]).length > 0 ||
       trimmedString(data["clubActuel"]).length > 0;
   case "club":
     return trimmedString(data["ligue"]).length > 0;
@@ -978,9 +1005,6 @@ export const disableManagedAccountAuth = onCall(
     }
 
     const alreadyDisabled = target.userRecord.disabled === true;
-    if (!alreadyDisabled) {
-      await auth.updateUser(uid, {disabled: true});
-    }
 
     await db.runTransaction(async (disableBatch) => {
       const current = await disableBatch.get(target.userRef);
@@ -1003,6 +1027,14 @@ export const disableManagedAccountAuth = onCall(
         ...current.data(), estActif: false, authDisabled: true,
       }, related);
     });
+
+    // Meme ordre que enableManagedAccountAuth : la transaction Firestore
+    // commite avant la mutation Auth, pour qu'un document supprime entre la
+    // lecture initiale et la transaction echoue sans laisser l'identite Auth
+    // desactivee orpheline.
+    if (!alreadyDisabled) {
+      await auth.updateUser(uid, {disabled: true});
+    }
 
     return {
       success: true,
@@ -1406,6 +1438,7 @@ export const updateManagedAccountProfile = onCall(
       )) {
         updates["photoProfil"] = "";
         updates["cvUrl"] = fieldValue.delete();
+        updates["passportPhotoUrl"] = fieldValue.delete();
         updates["videosPubliees"] = [];
         updates["minorMediaPurgePending"] = true;
       }

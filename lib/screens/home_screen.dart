@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
+import 'package:adfoot/controller/block_controller.dart';
 import 'package:adfoot/controller/video_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/controller/follow_controller.dart';
@@ -97,9 +98,32 @@ class _HomeScreenState extends State<HomeScreen> {
   // Focus orchestrator helpers
   // ---------------------------------------------------------------------------
 
+  bool _isBlockedVideo(Video video) {
+    if (!Get.isRegistered<BlockController>()) return false;
+    final blocked = Get.find<BlockController>().blockedPairUids;
+    return blocked.contains(video.uid) || blocked.contains(video.subjectUid);
+  }
+
+  List<Video> _filterVisibleVideos(Iterable<Video> raw) {
+    if (!Get.isRegistered<BlockController>()) {
+      return raw.toList(growable: false);
+    }
+    final blocked = Get.find<BlockController>().blockedPairUids;
+    if (blocked.isEmpty) {
+      return raw.toList(growable: false);
+    }
+    return raw
+        .where(
+          (video) =>
+              !blocked.contains(video.uid) &&
+              !blocked.contains(video.subjectUid),
+        )
+        .toList(growable: false);
+  }
+
   List<Video> get _currentVideos => _isSearchActive
-      ? _searchResults.toList(growable: false)
-      : videoController.videoList.toList(growable: false);
+      ? _filterVisibleVideos(_searchResults.toList(growable: false))
+      : _filterVisibleVideos(videoController.videoList.toList(growable: false));
 
   void _captureRoutePlaybackRequest() {
     if (_hasHandledRouteRefresh) return;
@@ -394,11 +418,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final videos = videoController.videoList;
+      final videos = _currentVideos;
       if (videos.isNotEmpty) {
-        final targetIndex = await _ensureFocusedVideoVisible(
-          _routeFocusVideoId,
-        );
+        final targetIndex = _routeFocusVideoId != null
+            ? await _ensureFocusedVideoVisible(_routeFocusVideoId)
+            : _restoredFeedIndex(videos);
         if (!mounted) return;
         await _activateHomeIndex(targetIndex, alignPageView: true);
       }
@@ -568,7 +592,10 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       for (final video in videos) {
-        final author = userController.usersCache[video.uid];
+        if (_isBlockedVideo(video)) continue;
+        final author =
+            userController.usersCache[video.subjectUid] ??
+            userController.usersCache[video.uid];
         if (!matchesVideoSearch(video, author, query)) {
           continue;
         }
@@ -592,8 +619,11 @@ class _HomeScreenState extends State<HomeScreen> {
       if (matchesById.length >= _searchResultLimit) {
         return;
       }
+      if (_isBlockedVideo(video)) continue;
 
-      final author = userController.usersCache[video.uid];
+      final author =
+          userController.usersCache[video.subjectUid] ??
+          userController.usersCache[video.uid];
       if (!matchesVideoSearch(video, author, query)) {
         continue;
       }

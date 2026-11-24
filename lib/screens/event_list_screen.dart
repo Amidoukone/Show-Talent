@@ -1,6 +1,8 @@
 import 'dart:async';
+
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/config/app_routes.dart';
+import 'package:adfoot/controller/block_controller.dart';
 import 'package:adfoot/controller/event_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/models/action_response.dart';
@@ -16,6 +18,7 @@ import 'package:adfoot/widgets/ad_button.dart';
 import 'package:adfoot/widgets/ad_dialogs.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:adfoot/widgets/ad_owner_tag.dart';
+import 'package:adfoot/widgets/ad_opportunity_status_badge.dart';
 import 'package:adfoot/widgets/ad_state_panel.dart';
 import 'package:adfoot/widgets/ad_system_notice.dart';
 import 'package:flutter/material.dart';
@@ -86,6 +89,15 @@ class _EventListScreenState extends State<EventListScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    final activePositions = eventController.positionFilter;
+    if (activePositions.isNotEmpty) {
+      _selectedPosition = activePositions.first;
+    }
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
@@ -111,18 +123,27 @@ class _EventListScreenState extends State<EventListScreen> {
         }
 
         final allEvents = eventController.events;
-        if (eventController.isLoading && allEvents.isEmpty) {
-          return _buildSkeletons();
-        }
-
-        final events = _filterEvents(allEvents, currentUser);
-        final canLoadMoreEvents = eventController.hasMoreEvents;
-
         // Un fil vide sous filtre serveur reste un fil filtre : la barre doit
         // rester a l'ecran, sinon l'utilisateur n'a aucun moyen de revenir --
         // et « aucun evenement » se lirait comme « il n'y en a pas », alors
         // qu'il n'y en a pas *a ce poste*.
         final hasServerFilter = _selectedPosition != null;
+
+        if (eventController.isLoading && allEvents.isEmpty) {
+          if (!hasServerFilter) {
+            return _buildSkeletons();
+          }
+          return Column(
+            children: [
+              _buildSystemNoticeSlot(),
+              _buildFilters(currentUser),
+              Expanded(child: _buildSkeletons()),
+            ],
+          );
+        }
+
+        final events = _filterEvents(allEvents, currentUser);
+        final canLoadMoreEvents = eventController.hasMoreEvents;
 
         if (allEvents.isEmpty && !hasServerFilter) {
           return Column(
@@ -182,9 +203,7 @@ class _EventListScreenState extends State<EventListScreen> {
                           margin: const EdgeInsets.only(bottom: 12),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(AdRadius.lg),
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.065),
-                            ),
+                            side: BorderSide(color: AdColors.cardHairline),
                           ),
                           child: InkWell(
                             onTap: () => _openEventDetails(event),
@@ -201,124 +220,126 @@ class _EventListScreenState extends State<EventListScreen> {
                                     child: Image.network(
                                       event.flyerUrl!,
                                       fit: BoxFit.cover,
-                                      errorBuilder:
-                                          (context, error, stack) =>
-                                              const SizedBox.shrink(),
+                                      errorBuilder: (context, error, stack) =>
+                                          const SizedBox.shrink(),
                                     ),
                                   ),
                                 Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Column(
                                     crossAxisAlignment:
-                                        CrossAxisAlignment.center,
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      Expanded(
-                                        child: isOrganisateur
-                                            ? AdOwnerTag(
-                                                label: l10n.eventOwnerTag,
-                                              )
-                                            : AdCompactIdentityRow(
-                                                user: organiser,
-                                              ),
+                                      Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.center,
+                                        children: [
+                                          Expanded(
+                                            child: isOrganisateur
+                                                ? AdOwnerTag(
+                                                    label: l10n.eventOwnerTag,
+                                                  )
+                                                : AdCompactIdentityRow(
+                                                    user: organiser,
+                                                  ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          AdOpportunityStatusBadge.event(
+                                            status: event.statut,
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 8),
-                                      _StatusBadge(status: event.statut),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        event.titre,
+                                        style: TextStyle(
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w800,
+                                          color: cs.onSurface,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        event.description,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 14,
+                                          color: AdColors.onSurfaceMuted,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      if (eventController.isLoading)
+                                        const Padding(
+                                          padding: EdgeInsets.only(bottom: 10),
+                                          child: LinearProgressIndicator(
+                                            minHeight: 2,
+                                          ),
+                                        ),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          _buildChip(
+                                            Icons.place_outlined,
+                                            event.lieu,
+                                          ),
+                                          // « Privé » promettait que l'evenement
+                                          // etait cache : il ne l'a jamais ete.
+                                          // La puce dit maintenant ce que le
+                                          // reglage decrit vraiment -- comment
+                                          // l'organisateur recrute -- et l'icone
+                                          // suit : inscription, pas confidentialite.
+                                          _buildChip(
+                                            Icons.how_to_reg_outlined,
+                                            event.estPublic
+                                                ? l10n.eventOpenToAllLabel
+                                                : l10n.eventBySelectionLabel,
+                                          ),
+                                          // Le poste avant le nombre d'inscrits :
+                                          // c'est ce qu'un joueur cherche en
+                                          // premier sur une detection.
+                                          if (event.positionCodes.isNotEmpty)
+                                            _buildChip(
+                                              Icons.sports_soccer_outlined,
+                                              event.positionCodes
+                                                  .map((p) => p.label(l10n))
+                                                  .join(' · '),
+                                            ),
+                                          if (event.ageCategories.isNotEmpty)
+                                            _buildChip(
+                                              Icons.cake_outlined,
+                                              event.ageCategories
+                                                  .map((c) => c.label(l10n))
+                                                  .join(' · '),
+                                            ),
+                                          _buildChip(
+                                            Icons.group_outlined,
+                                            l10n.eventParticipantsCountLabel(
+                                              event.participants.length,
+                                            ),
+                                          ),
+                                          _buildChip(
+                                            Icons.visibility_outlined,
+                                            l10n.eventViewsCountLabel(
+                                              event.views ?? 0,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 10),
+                                      _buildTimingRow(event),
+                                      const SizedBox(height: 12),
+                                      _buildActions(
+                                        context: context,
+                                        event: event,
+                                        currentUser: currentUser,
+                                        isParticipant: isParticipant,
+                                        isOrganisateur: isOrganisateur,
+                                      ),
                                     ],
                                   ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    event.titre,
-                                    style: TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.w800,
-                                      color: cs.onSurface,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    event.description,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      color: AdColors.onSurfaceMuted,
-                                      height: 1.35,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  if (eventController.isLoading)
-                                    const Padding(
-                                      padding: EdgeInsets.only(bottom: 10),
-                                      child: LinearProgressIndicator(
-                                        minHeight: 2,
-                                      ),
-                                    ),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    children: [
-                                      _buildChip(
-                                        Icons.place_outlined,
-                                        event.lieu,
-                                      ),
-                                      // « Privé » promettait que l'evenement
-                                      // etait cache : il ne l'a jamais ete.
-                                      // La puce dit maintenant ce que le
-                                      // reglage decrit vraiment -- comment
-                                      // l'organisateur recrute -- et l'icone
-                                      // suit : inscription, pas confidentialite.
-                                      _buildChip(
-                                        Icons.how_to_reg_outlined,
-                                        event.estPublic
-                                            ? l10n.eventOpenToAllLabel
-                                            : l10n.eventBySelectionLabel,
-                                      ),
-                                      // Le poste avant le nombre d'inscrits :
-                                      // c'est ce qu'un joueur cherche en
-                                      // premier sur une detection.
-                                      if (event.positionCodes.isNotEmpty)
-                                        _buildChip(
-                                          Icons.sports_soccer_outlined,
-                                          event.positionCodes
-                                              .map((p) => p.label(l10n))
-                                              .join(' · '),
-                                        ),
-                                      if (event.ageCategories.isNotEmpty)
-                                        _buildChip(
-                                          Icons.cake_outlined,
-                                          event.ageCategories
-                                              .map((c) => c.label(l10n))
-                                              .join(' · '),
-                                        ),
-                                      _buildChip(
-                                        Icons.group_outlined,
-                                        l10n.eventParticipantsCountLabel(
-                                          event.participants.length,
-                                        ),
-                                      ),
-                                      _buildChip(
-                                        Icons.visibility_outlined,
-                                        l10n.eventViewsCountLabel(
-                                          event.views ?? 0,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 10),
-                                  _buildTimingRow(event),
-                                  const SizedBox(height: 12),
-                                  _buildActions(
-                                    context: context,
-                                    event: event,
-                                    currentUser: currentUser,
-                                    isParticipant: isParticipant,
-                                    isOrganisateur: isOrganisateur,
-                                  ),
-                                ],
-                              ),
                                 ),
                               ],
                             ),
@@ -473,15 +494,15 @@ class _EventListScreenState extends State<EventListScreen> {
       DateTime(date.year, date.month, date.day);
 
   int _daysUntilStart(Event event) {
-    return _dateOnly(
-      event.dateDebut,
-    ).difference(_dateOnly(DateTime.now())).inDays;
+    return _dateOnly(event.dateDebut)
+        .difference(_dateOnly(DateTime.now()))
+        .inDays;
   }
 
   int _daysUntilEnd(Event event) {
-    return _dateOnly(
-      event.dateFin,
-    ).difference(_dateOnly(DateTime.now())).inDays;
+    return _dateOnly(event.dateFin)
+        .difference(_dateOnly(DateTime.now()))
+        .inDays;
   }
 
   bool _isExpired(Event event) => _daysUntilEnd(event) < 0;
@@ -508,8 +529,15 @@ class _EventListScreenState extends State<EventListScreen> {
 
   List<Event> _filterEvents(List<Event> source, AppUser currentUser) {
     final query = _searchController.text.toLowerCase().trim();
+    final blockController = Get.isRegistered<BlockController>()
+        ? Get.find<BlockController>()
+        : null;
+    final blockedUids = blockController?.blockedPairUids;
 
     return source.where((event) {
+      if (blockedUids != null && blockedUids.contains(event.organisateur.uid)) {
+        return false;
+      }
       final matchesSearch =
           query.isEmpty ||
           event.titre.toLowerCase().contains(query) ||
@@ -539,7 +567,8 @@ class _EventListScreenState extends State<EventListScreen> {
       // Categorie et niveau se posent ici, sur la page deja bornee, et non au
       // serveur : un index composite Firestore n'accepte qu'un seul champ
       // tableau, et le poste occupe cette place.
-      final matchesCategory = _selectedCategory == null ||
+      final matchesCategory =
+          _selectedCategory == null ||
           event.ageCategories.contains(_selectedCategory);
       final matchesLevel =
           _selectedLevel == null || event.clubLevel == _selectedLevel;
@@ -1140,7 +1169,9 @@ class _EventListScreenState extends State<EventListScreen> {
       );
     }
 
-    if (!isParticipant && isClosed) {
+    final canRegister =
+        currentUser.role == 'joueur' && !currentUser.isMinorProfile;
+    if (!isParticipant && (!canRegister || isClosed)) {
       return const SizedBox.shrink();
     }
 
@@ -1261,7 +1292,10 @@ class _EventListScreenState extends State<EventListScreen> {
       task: () => eventController.unregisterFromEvent(event.id, currentUser),
     );
     if (response != null) {
-      _showResponse(response, successTitle: l10n.eventRegistrationWithdrawnTitle);
+      _showResponse(
+        response,
+        successTitle: l10n.eventRegistrationWithdrawnTitle,
+      );
     }
   }
 
@@ -1282,87 +1316,6 @@ class _EventListScreenState extends State<EventListScreen> {
     }
 
     AdFeedback.error(l10n.profileActionErrorTitle, response.message);
-  }
-}
-
-class _StatusBadge extends StatelessWidget {
-  const _StatusBadge({required this.status});
-  final String status;
-
-  String _labelFor(AppLocalizations l10n, String normalized) {
-    switch (normalized) {
-      case 'ouvert':
-        return l10n.eventStatusOpenLabel;
-      case 'ferme':
-        return l10n.eventStatusClosedLabel;
-      case 'archive':
-        return l10n.eventStatusArchivedLabel;
-      case 'brouillon':
-        return l10n.eventStatusDraftLabel;
-      default:
-        return normalized;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final cs = Theme.of(context).colorScheme;
-
-    Color bg;
-    Color fg;
-
-    final normalized = Event.normalizeStatus(status);
-
-    switch (normalized) {
-      case 'ouvert':
-        bg = cs.primary.withValues(alpha: 0.15);
-        fg = cs.primary;
-        break;
-      case 'ferme':
-        bg = AdColors.error.withValues(alpha: 0.15);
-        fg = AdColors.error;
-        break;
-      case 'archive':
-        bg = AdColors.onSurfaceMuted.withValues(alpha: 0.15);
-        fg = AdColors.onSurfaceMuted;
-        break;
-      case 'brouillon':
-        bg = AdColors.warning.withValues(alpha: 0.18);
-        fg = AdColors.warning;
-        break;
-      default:
-        bg = cs.secondary.withValues(alpha: 0.15);
-        fg = cs.secondary;
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(AdRadius.pill),
-        border: Border.all(color: fg.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            _labelFor(l10n, normalized),
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 12,
-              color: fg,
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }
 

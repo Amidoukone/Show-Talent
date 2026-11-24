@@ -100,6 +100,7 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
   mocktail: ^1.0.5
+  firebase_auth_platform_interface: ^9.1.0
   firebase_core_platform_interface: ^8.1.0
   fake_cloud_firestore: ^4.2.0
   firebase_auth_mocks: ^0.15.2

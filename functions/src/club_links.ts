@@ -45,6 +45,7 @@ import {
   OPEN_LINK_STATUSES,
   assertEnrollerCaller,
   readClubEnrollmentRight,
+  toDate,
 } from "./club_enrollment";
 import {EMAIL_SECRETS} from "./email_delivery";
 import {provisionAccountCore} from "./managed_accounts";
@@ -222,7 +223,7 @@ export const proposeClubLink = onCall(
   async (request) => {
     const caller = await assertEnrollerCaller(request);
     const playerUid = getString(request.data, "playerUid");
-    if (!playerUid) {
+    if (!playerUid || playerUid.length > 128 || playerUid.includes("/")) {
       throw new HttpsError("invalid-argument", "playerUid est requis.");
     }
 
@@ -233,7 +234,7 @@ export const proposeClubLink = onCall(
     const clubUid = caller.isAdmin ?
       getString(request.data, "clubUid") :
       caller.clubUid;
-    if (!clubUid) {
+    if (!clubUid || clubUid.length > 128 || clubUid.includes("/")) {
       throw new HttpsError(
         "invalid-argument",
         "clubUid est requis quand l'administration declare pour un club.",
@@ -318,7 +319,7 @@ export const confirmClubLink = onCall(
   async (request) => {
     const {uid} = await resolveCallableAuth(request);
     const linkId = getString(request.data, "linkId");
-    if (!linkId) {
+    if (!linkId || linkId.length > 128 || linkId.includes("/")) {
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
@@ -363,10 +364,25 @@ export const confirmClubLink = onCall(
       playerSnapshot.get("role") !== "joueur") {
         throw new HttpsError("permission-denied", "Compte joueur inactif.");
       }
+      // Comparer declaredUnderAgreementRef a right.agreementRef bloquerait
+      // aussi un simple renouvellement : setClubEnrollmentRight peut
+      // reattribuer une nouvelle reference a un club reste habilite sans
+      // interruption, sans que la cascade de revokeClubEnrollment ait jamais
+      // tourne. C'est la revocation qui doit invalider une declaration, pas
+      // le changement de reference qui l'accompagne parfois. Une revocation
+      // intervenue avant cette declaration ne la concerne pas : le club a pu
+      // redeclarer depuis sous le droit retrouve. Une declaration "declared"
+      // deja touchee par la cascade est de toute facon passee a "ended" plus
+      // haut ; seule une declaration "contested" anterieure a une revocation
+      // peut encore arriver ici.
+      const revokedAt = toDate(clubSnapshot.get("clubEnrollmentRevokedAt"));
+      const declaredAt = toDate(data["declaredAt"]);
+      const revokedSinceDeclaration = revokedAt != null &&
+        (declaredAt == null || revokedAt.getTime() > declaredAt.getTime());
       if (!clubSnapshot.exists || clubSnapshot.get("role") !== "club" ||
       clubSnapshot.get("authDisabled") === true ||
-      (data["declaredByAdmin"] !== true && (!right.active ||
-        data["declaredUnderAgreementRef"] !== right.agreementRef))) {
+      (data["declaredByAdmin"] !== true &&
+        (!right.active || revokedSinceDeclaration))) {
         throw new HttpsError("failed-precondition",
           "Le droit du club a change. Adfoot doit examiner le rattachement.");
       }
@@ -459,8 +475,16 @@ export const contestClubLink = onCall(
   async (request) => {
     const {uid} = await resolveCallableAuth(request);
     const linkId = getString(request.data, "linkId");
-    if (!linkId) {
+    if (!linkId || linkId.length > 128 || linkId.includes("/")) {
       throw new HttpsError("invalid-argument", "linkId est requis.");
+    }
+
+    const reason = getString(request.data, "reason").trim().slice(0, 500);
+    if (!reason) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Un motif est requis pour contester ce rattachement.",
+      );
     }
 
     const ref = db.collection(LINKS).doc(linkId);
@@ -487,11 +511,9 @@ export const contestClubLink = onCall(
         );
       }
 
-      const reason = getString(request.data, "reason").slice(0, 500);
-
       tx.update(ref, {
         status: LINK_STATUS.contested,
-        contestReason: reason || null,
+        contestReason: reason,
         contestedAt: fieldValue.serverTimestamp(),
         updatedAt: fieldValue.serverTimestamp(),
       });
@@ -523,7 +545,7 @@ export const endClubLink = onCall(
   async (request) => {
     const {uid, token} = await resolveCallableAuth(request);
     const linkId = getString(request.data, "linkId");
-    if (!linkId) {
+    if (!linkId || linkId.length > 128 || linkId.includes("/")) {
       throw new HttpsError("invalid-argument", "linkId est requis.");
     }
 
@@ -898,7 +920,7 @@ export const respondToClubVideo = onCall(
   async (request) => {
     const {uid} = await resolveCallableAuth(request);
     const videoId = getString(request.data, "videoId");
-    if (!videoId) {
+    if (!videoId || videoId.length > 128 || videoId.includes("/")) {
       throw new HttpsError("invalid-argument", "videoId est requis.");
     }
 

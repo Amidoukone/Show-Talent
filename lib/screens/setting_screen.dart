@@ -5,7 +5,9 @@ import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/l10n/locale_preference.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
+import 'package:adfoot/services/email_link_handler.dart';
 import 'package:adfoot/services/legal/terms_acceptance_service.dart';
+import 'package:adfoot/services/notifications.dart';
 import 'package:adfoot/services/users/user_repository.dart';
 import 'package:adfoot/services/account_cleanup_service.dart';
 import 'package:adfoot/services/app_logger.dart';
@@ -231,6 +233,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _signOutAndClearSession() async {
+    if (Get.isRegistered<UserController>()) {
+      await Get.find<UserController>().signOut();
+      return;
+    }
+    await NotificationService.clearCurrentUserToken();
+    await _authSessionService.signOut();
+    EmailLinkHandler.resetForNewSession();
+  }
+
   Future<void> _handleSignOut() async {
     final l10n = AppLocalizations.of(context)!;
     final confirmed = await AdDialogs.confirm(
@@ -244,8 +256,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
 
-    await _authSessionService.signOut();
-    Get.offAllNamed(AppRoutes.login);
+    await _signOutAndClearSession();
+    if (Get.currentRoute != AppRoutes.login) {
+      Get.offAllNamed(AppRoutes.login);
+    }
   }
 
   Future<void> _handleLanguageChange(String value) async {
@@ -1133,7 +1147,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!reconnectNow) return;
 
     try {
-      await _authSessionService.signOut();
+      await _signOutAndClearSession();
     } catch (_) {}
 
     if (!mounted) return;

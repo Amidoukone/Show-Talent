@@ -163,6 +163,32 @@ export function redactOpportunity(
     originals[field] = value;
   }
 
+  if (kind === "event" && Array.isArray(data["tags"])) {
+    const rawTags = data["tags"] as unknown[];
+    let tagsChanged = false;
+    const cleanedTags: unknown[] = [];
+    for (const entry of rawTags) {
+      if (typeof entry !== "string" || entry.length === 0) {
+        cleanedTags.push(entry);
+        continue;
+      }
+      const result = scanFreeText(entry);
+      if (result.redacted) {
+        tagsChanged = true;
+        if (result.cleaned.length > 0) {
+          cleanedTags.push(result.cleaned);
+        }
+      } else {
+        cleanedTags.push(entry);
+      }
+    }
+    if (tagsChanged) {
+      patch["tags"] = cleanedTags;
+      flaggedFields.push("tags");
+      originals["tags"] = rawTags;
+    }
+  }
+
   const ownerBlock = data[ownerField];
   if (ownerBlock != null && typeof ownerBlock === "object" &&
     !Array.isArray(ownerBlock)) {

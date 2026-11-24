@@ -26,15 +26,15 @@ class _ClubVideoPreviewScreenState extends State<ClubVideoPreviewScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_load());
-  }
-
-  Future<void> _load() async {
     final uri = Uri.tryParse(widget.video.effectiveUrl);
     if (uri == null || uri.scheme != 'https') {
-      setState(() => _failed = true);
+      _failed = true;
       return;
     }
+    unawaited(_load(uri));
+  }
+
+  Future<void> _load(Uri uri) async {
     final player = VideoPlayerController.networkUrl(uri);
     _player = player;
     try {

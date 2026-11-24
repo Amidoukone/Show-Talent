@@ -1396,6 +1396,41 @@ await check('un recruteur ne peut pas mettre un autre recruteur en favori', 'den
     updatedAt: serverTimestamp(),
   }));
 
+// Majeur, actif, profil public, mais jamais soumis a l'examen : aucune
+// projection publique, donc pas decouvrable, donc pas favorisable non plus.
+const NEVER_SUBMITTED = 'never_submitted_player_1';
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'users', NEVER_SUBMITTED), {
+    ...embedded(NEVER_SUBMITTED, 'joueur'),
+  });
+});
+await check('un recruteur ne peut pas ajouter un joueur jamais soumis en favori', 'deny', () =>
+  setDoc(doc(recruiter, 'users', RECRUITER, 'favorites', NEVER_SUBMITTED), {
+    playerUid: NEVER_SUBMITTED,
+    listIds: [],
+    note: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+for (const [suffix, status, verdict] of [
+  ['pending', ' Pending ', 'allow'],
+  ['rejected', ' Rejected ', 'deny'],
+]) {
+  const uid = 'adult_review_' + suffix;
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'users', uid), {
+      ...embedded(uid, 'joueur'),
+      profileVerificationStatus: status,
+    });
+  });
+  await check('favori adulte avec statut historique ' + suffix, verdict, () =>
+    setDoc(doc(recruiter, 'users', RECRUITER, 'favorites', uid), {
+      playerUid: uid, listIds: [], note: '',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    }));
+}
+
 await check('un recruteur non verifie ne peut pas ajouter un mineur en favori', 'deny', () =>
   setDoc(doc(recruiter, 'users', RECRUITER, 'favorites', MINOR), {
     playerUid: MINOR,
@@ -1519,6 +1554,184 @@ await check('un agent ne peut pas ajouter un mineur en favori', 'deny', () =>
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   }));
+
+// Hydratation par lectures unitaires `allow get` sur public_profiles :
+// un profil supprime/absent (`resource == null`) renvoie exists()=false sans
+// casser le lot, et un mineur reste lisible pour le recruteur verifie mais
+// refuse pour un agent sans contaminer les autres lectures.
+await check('hydratation favoris verifie : adulte, mineur et absent par getDoc', 'allow', async () => {
+  const [adultDoc, minorDoc, missingDoc] = await Promise.all([
+    getDoc(doc(verifiedScout, 'public_profiles', RIVAL)),
+    getDoc(doc(verifiedScout, 'public_profiles', MINOR)),
+    getDoc(doc(verifiedScout, 'public_profiles', 'deleted_favorite_uid')),
+  ]);
+  if (!adultDoc.exists() || !minorDoc.exists() || missingDoc.exists()) {
+    throw new Error('Unexpected hydration snapshot states for verified scout');
+  }
+});
+
+await check('hydratation favoris agent : adulte et absent par getDoc', 'allow', async () => {
+  const [adultDoc, missingDoc] = await Promise.all([
+    getDoc(doc(favAgent, 'public_profiles', RIVAL)),
+    getDoc(doc(favAgent, 'public_profiles', 'deleted_favorite_uid')),
+  ]);
+  if (!adultDoc.exists() || missingDoc.exists()) {
+    throw new Error('Unexpected hydration snapshot states for agent');
+  }
+});
+
+await check('hydratation favoris agent : lecture unitaire d un mineur refusee', 'deny', () =>
+  getDoc(doc(favAgent, 'public_profiles', MINOR)));
+
+// Regression budget d'expressions Phase 2 : offre et evenement avec tous les
+// champs texte renseignes (9 champs sur offre, 8 sur evenement).
+const fullRecruiterOwner = {
+  ...offerOwner,
+  nom: 'Moussa Kone',
+  nomClub: 'Stade Malien de Bamako',
+  ligue: 'Ligue 1 Orange Mali',
+  entreprise: 'Cellule Recrutement Bamako',
+  team: 'Equipe Premiere Senior',
+};
+await check('offre complete (9 champs texte) reste sous le plafond d expressions', 'allow', () =>
+  setDoc(doc(recruiter, 'offres', 'offer_full_budget'), offerPayload({
+    id: 'offer_full_budget',
+    titre: 'Recrutement attaquant polyvalent saison 2026-2027',
+    description: 'Poste titulaire en championnat national, essais prevus au stade municipal.',
+    localisation: 'Bamako, Mali',
+    remuneration: '1 500 000 FCFA par mois',
+    recruteur: fullRecruiterOwner,
+  })));
+await check('mise a jour offre complete (9 champs texte) reste sous le plafond', 'allow', () =>
+  updateDoc(doc(recruiter, 'offres', 'offer_full_budget'), {
+    titre: 'Recrutement attaquant polyvalent confirme 2026-2027',
+    description: 'Description mise a jour pour la periode de detection estivale.',
+    localisation: 'Bamako, Commune IV',
+    remuneration: '1 800 000 FCFA par mois',
+    recruteur: fullRecruiterOwner,
+    lastUpdated: serverTimestamp(),
+  }));
+await check('evenement complet (8 champs texte) reste sous le plafond d expressions', 'allow', () =>
+  setDoc(doc(recruiter, 'events', 'event_full_budget'), {
+    id: 'event_full_budget',
+    titre: 'Journee de detection regionale U19 2026-2027',
+    description: 'Seances techniques et opposition sur grand terrain.',
+    dateDebut: new Date('2027-03-10'),
+    dateFin: new Date('2027-03-12'),
+    organisateur: fullRecruiterOwner,
+    participants: [],
+    statut: 'ouvert',
+    lieu: 'Stade Modibo Keita, Bamako',
+    estPublic: true,
+    createdAt: new Date('2026-11-23'),
+    positionCodes: ['ST', 'RW'],
+    ageCategories: ['U19'],
+  }));
+
+// Regression messagerie : unreadCountByUser imbrique via setDoc(..., merge: true)
+await check('conversation unreadCountByUser imbrique mis a jour via merge', 'allow', async () => {
+  await setDoc(doc(player, 'conversations', CONV), {
+    lastMessage: 'Bonjour',
+    lastMessageDate: new Date('2026-11-23T10:00:00Z'),
+    updatedAt: serverTimestamp(),
+    unreadCountByUser: {[RIVAL]: increment(1), [PLAYER]: 0},
+  }, {merge: true});
+  const snap = await getDoc(doc(player, 'conversations', CONV));
+  const data = snap.data() ?? {};
+  if (Object.keys(data).some((k) => k.startsWith('unreadCountByUser.'))) {
+    throw new Error('Unexpected literal dotted unreadCountByUser field written');
+  }
+});
+
+// Regression birthDate : un adulte ayant deja enregistre sa date ne peut plus l effacer
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'users', PLAYER, 'private', 'contact'), {
+    phone: '+22370000001',
+    birthDate: new Date('1998-04-12T00:00:00Z'),
+  });
+});
+await check('adulte ne peut pas effacer une date de naissance deja enregistree', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER, 'private', 'contact'), {
+    birthDate: deleteField(),
+  }));
+await check('adulte ne peut pas mettre a null une date de naissance deja enregistree', 'deny', () =>
+  updateDoc(doc(player, 'users', PLAYER, 'private', 'contact'), {
+    birthDate: null,
+  }));
+
+// Regression contact_intakes : champ arbitraire hors liste blanche refuse
+await check('contact_intakes refuse les cles arbitraires hors schema', 'deny', () =>
+  setDoc(doc(player, 'contact_intakes', 'intake_extra_key'), {
+    ...intakeData,
+    injectedAdminNote: 'bypass',
+  }));
+
+// Pass 3 : une paire bloquee ne peut ni postuler a une offre, ni s inscrire a un evenement,
+// ni creer une demande de contact guidee.
+const BLOCKED_PLAYER = 'pass3_blocked_player';
+const BLOCKED_REC = 'pass3_blocked_recruiter';
+const BLOCKED_OFFER = 'pass3_blocked_offer';
+const BLOCKED_EVENT = 'pass3_blocked_event';
+await env.withSecurityRulesDisabled(async (ctx) => {
+  const db = ctx.firestore();
+  for (const [uid, role] of [[BLOCKED_PLAYER, 'joueur'], [BLOCKED_REC, 'recruteur']]) {
+    const p = { ...embedded(uid, role), profileSubmittedAt: new Date(), authDisabled: false };
+    await setDoc(doc(db, 'users', uid), p);
+    await setDoc(doc(db, 'public_profiles', uid), p);
+  }
+  await setDoc(doc(db, 'blocks', `${BLOCKED_REC}_${BLOCKED_PLAYER}`), {
+    blockerUid: BLOCKED_REC,
+    blockedUid: BLOCKED_PLAYER,
+  });
+  await setDoc(doc(db, 'offres', BLOCKED_OFFER), {
+    statut: 'ouverte',
+    recruteur: embedded(BLOCKED_REC, 'recruteur'),
+    candidats: [],
+    vues: 0,
+    viewedBy: [],
+  });
+  await setDoc(doc(db, 'events', BLOCKED_EVENT), {
+    statut: 'ouvert',
+    organisateur: embedded(BLOCKED_REC, 'recruteur'),
+    participants: [],
+  });
+});
+const blockedPlayerDb = env.authenticatedContext(BLOCKED_PLAYER).firestore();
+await check('un joueur bloque ne peut pas postuler a l offre du recruteur', 'deny', () =>
+  updateDoc(doc(blockedPlayerDb, 'offres', BLOCKED_OFFER), {
+    candidats: [embedded(BLOCKED_PLAYER, 'joueur')],
+    lastUpdated: serverTimestamp(),
+  }));
+await check('un joueur bloque ne peut pas s inscrire a l evenement du recruteur', 'deny', () =>
+  updateDoc(doc(blockedPlayerDb, 'events', BLOCKED_EVENT), {
+    participants: [embedded(BLOCKED_PLAYER, 'joueur')],
+    lastUpdated: serverTimestamp(),
+  }));
+await check('un utilisateur bloque ne peut pas creer de contact_intake vers le bloqueur', 'deny', () => {
+  const batch = writeBatch(blockedPlayerDb);
+  batch.set(doc(blockedPlayerDb, 'contact_intakes', 'pass3_blocked_intake'), {
+    id: 'pass3_blocked_intake',
+    requesterUid: BLOCKED_PLAYER,
+    targetUid: BLOCKED_REC,
+    requesterRole: 'joueur',
+    targetRole: 'recruteur',
+    contextType: 'profile',
+    contextId: BLOCKED_REC,
+    contextTitle: 'Profil',
+    contactReason: 'opportunity',
+    introMessage: 'Bonjour',
+    status: 'new',
+    agencyFollowUpStatus: 'new',
+    requesterSnapshot: { uid: BLOCKED_PLAYER, nom: 'Blocked Player', role: 'joueur' },
+    targetSnapshot: { uid: BLOCKED_REC, nom: 'Blocked Recruiter', role: 'recruteur' },
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(blockedPlayerDb, 'contact_intake_limits', BLOCKED_PLAYER), {
+    lastIntakeAt: serverTimestamp(),
+  });
+  return batch.commit();
+});
 
 /* ---------------- Report ---------------- */
 

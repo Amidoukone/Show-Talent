@@ -1,8 +1,11 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:adfoot/config/app_environment.dart';
+import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/services/app_logger.dart';
 import 'package:adfoot/services/callable_auth_guard.dart';
+import 'package:adfoot/services/email_link_handler.dart';
+import 'package:adfoot/services/notifications.dart';
 import 'package:get/get.dart';
 
 class AccountCleanupException implements Exception {
@@ -112,10 +115,20 @@ class AccountCleanupService {
     // disponible" over a deletion the user asked for. A failure to sign out
     // must not turn a completed deletion into an error.
     try {
+      await NotificationService.clearCurrentUserToken(clearServer: false);
+    } catch (_) {}
+    try {
       await _auth.signOut();
     } catch (error) {
       AppLogger.debug('AccountCleanup post-deletion signOut error: $error');
     }
+    try {
+      if (Get.isRegistered<UserController>()) {
+        await Get.find<UserController>().clearLocalSessionAfterDeletion();
+      } else {
+        EmailLinkHandler.resetForNewSession();
+      }
+    } catch (_) {}
     if (deletionPending) {
       throw AccountCleanupException(
         message: 'settingsAccountDeletionPendingMessage'.tr,

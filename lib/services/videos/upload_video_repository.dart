@@ -74,25 +74,70 @@ class UploadVideoRepository {
   /// publiées où `uid == subjectUid` ou `playerUid == subjectUid` sans compter
   /// deux fois un même document, ni bloquer un club après 10 vidéos sur
   /// l'ensemble de son effectif.
-  Future<int> countPublishedVideos(String subjectUid) async {
+  Future<int> countPublishedVideos(
+    String subjectUid, {
+    String? requesterUid,
+  }) async {
+    final isThirdPartyClub =
+        requesterUid != null &&
+        requesterUid.isNotEmpty &&
+        requesterUid != subjectUid;
+
+    if (!isThirdPartyClub) {
+      final results = await Future.wait<QuerySnapshot<Map<String, dynamic>>>([
+        _firestore
+            .collection('videos')
+            .where('uid', isEqualTo: subjectUid)
+            .where('status', isEqualTo: 'ready')
+            .get()
+            .timeout(processingReadTimeout),
+        _firestore
+            .collection('videos')
+            .where('playerUid', isEqualTo: subjectUid)
+            .where('status', isEqualTo: 'ready')
+            .get()
+            .timeout(processingReadTimeout),
+      ]);
+
+      final uniqueIds = <String>{
+        for (final snap in results)
+          for (final doc in snap.docs) doc.id,
+      };
+      return uniqueIds.length;
+    }
+
+    // For a club uploading on behalf of a player, Firestore rules only permit
+    // list queries constrained to `publicFeedVisible == true` OR authored by
+    // the club itself (`uid == requesterUid`). Combining both avoids
+    // permission-denied while still counting club-authored minor/private clips.
     final results = await Future.wait<QuerySnapshot<Map<String, dynamic>>>([
       _firestore
           .collection('videos')
           .where('uid', isEqualTo: subjectUid)
           .where('status', isEqualTo: 'ready')
+          .where('publicFeedVisible', isEqualTo: true)
           .get()
           .timeout(processingReadTimeout),
       _firestore
           .collection('videos')
           .where('playerUid', isEqualTo: subjectUid)
           .where('status', isEqualTo: 'ready')
+          .where('publicFeedVisible', isEqualTo: true)
+          .get()
+          .timeout(processingReadTimeout),
+      _firestore
+          .collection('videos')
+          .where('uid', isEqualTo: requesterUid)
+          .where('status', isEqualTo: 'ready')
           .get()
           .timeout(processingReadTimeout),
     ]);
 
     final uniqueIds = <String>{
-      for (final snap in results)
-        for (final doc in snap.docs) doc.id,
+      for (final doc in results[0].docs) doc.id,
+      for (final doc in results[1].docs) doc.id,
+      for (final doc in results[2].docs)
+        if (doc.data()['playerUid']?.toString() == subjectUid) doc.id,
     };
     return uniqueIds.length;
   }

@@ -184,7 +184,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     final l10n = AppLocalizations.of(context)!;
     final controller = _controller;
 
-    if (controller == null || !controller.canUseFavorites) {
+    if (controller == null) {
       return Scaffold(
         backgroundColor: AdColors.surface,
         appBar: AdAppBar(title: l10n.favoritesTitle, showBottomDivider: true),
@@ -201,6 +201,25 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     }
 
     return Obx(() {
+      if (!controller.canUseFavorites) {
+        return Scaffold(
+          backgroundColor: AdColors.surface,
+          appBar: AdAppBar(title: l10n.favoritesTitle, showBottomDivider: true),
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(AdSpacing.lg),
+              child: AdStatePanel.empty(
+                title: l10n.favoritesEmptyAllTitle,
+                message: l10n.favoritesEmptyAllMessage,
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Subscribe synchronously inside Obx so tiles transition out of loading
+      // even when hydration ends with an error without touching playerCache.
+      final isHydratingPlayers = controller.isHydratingPlayers.value;
       final allLists = controller.lists.toList(growable: false);
       final selectedList = _selectedListId == null
           ? null
@@ -208,6 +227,22 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
               (item) => item?.id == _selectedListId,
               orElse: () => null,
             );
+      // La liste selectionnee a disparu sans passer par _confirmDeleteList
+      // (suppression depuis un autre appareil, par exemple) : l'ecran bascule
+      // deja sur "Tous" via effectiveListId, mais sans ce nettoyage l'id
+      // perime resterait en memoire et le chip "Tous" resterait coche sans
+      // explication. setState est planifie apres cette frame, jamais pendant
+      // le build declenche par Obx.
+      if (_selectedListId != null && selectedList == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          setState(() => _selectedListId = null);
+          AdFeedback.info(
+            l10n.favoritesSelectedListRemovedTitle,
+            l10n.favoritesSelectedListRemovedMessage,
+          );
+        });
+      }
       final effectiveListId = selectedList?.id;
       final totalCount = controller.totalFavoritesCount;
       final rawEntries = controller.entriesInList(effectiveListId);
@@ -371,6 +406,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                           entry: entry,
                           player: player,
                           controller: controller,
+                          isHydratingPlayers: isHydratingPlayers,
                           showListBadges: effectiveListId == null,
                           l10n: l10n,
                         );
@@ -614,32 +650,30 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
               ),
             ),
           ),
-          if (availablePositions.isNotEmpty || _openOnlyFilter) ...[
-            const SizedBox(height: AdSpacing.xs),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
+          const SizedBox(height: AdSpacing.xs),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                FilterChip(
+                  selected: _openOnlyFilter,
+                  label: Text(l10n.favoritesOpenOnlyFilter),
+                  onSelected: (selected) =>
+                      setState(() => _openOnlyFilter = selected),
+                ),
+                for (final position in availablePositions) ...[
+                  const SizedBox(width: AdSpacing.xs),
                   FilterChip(
-                    selected: _openOnlyFilter,
-                    label: Text(l10n.favoritesOpenOnlyFilter),
-                    onSelected: (selected) =>
-                        setState(() => _openOnlyFilter = selected),
-                  ),
-                  for (final position in availablePositions) ...[
-                    const SizedBox(width: AdSpacing.xs),
-                    FilterChip(
-                      selected: activePositionFilter == position,
-                      label: Text(position.label(l10n)),
-                      onSelected: (selected) => setState(
-                        () => _positionFilter = selected ? position : null,
-                      ),
+                    selected: activePositionFilter == position,
+                    label: Text(position.label(l10n)),
+                    onSelected: (selected) => setState(
+                      () => _positionFilter = selected ? position : null,
                     ),
-                  ],
+                  ),
                 ],
-              ),
+              ],
             ),
-          ],
+          ),
         ],
       ),
     );
@@ -649,11 +683,12 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     required FavoritePlayerEntry entry,
     required AppUser? player,
     required FavoriteController controller,
+    required bool isHydratingPlayers,
     required bool showListBadges,
     required AppLocalizations l10n,
   }) {
     if (player == null) {
-      if (controller.isHydratingPlayers.value) {
+      if (isHydratingPlayers) {
         return const Card(
           margin: EdgeInsets.only(bottom: AdSpacing.sm),
           color: AdColors.surfaceCard,

@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/models/video.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
@@ -73,9 +72,11 @@ class VideoActionRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isOwner = video.uid == currentUser.uid;
-    final canDelete = isOwner || video.playerUid == currentUser.uid;
-    final isFollowing = currentUser.followingsList.contains(video.uid);
+    final subjectUid = video.subjectUid;
+    final isOwner = subjectUid == currentUser.uid;
+    final canDelete =
+        video.uid == currentUser.uid || video.playerUid == currentUser.uid;
+    final isFollowing = currentUser.followingsList.contains(subjectUid);
     final isLiked = video.likes.contains(currentUser.uid);
     final hasReported = video.reports.contains(currentUser.uid);
     final effectiveActionSpacing = showFavoriteAction && actionSpacing > 12
@@ -126,20 +127,13 @@ class VideoActionRail extends StatelessWidget {
                     : Icons.bookmark_border_rounded,
                 color: isFavorited ? AdColors.brand : AdColors.white,
                 label: isFavorited
-                    ? (AppLocalizations.of(context)
-                              ?.favoritesVideoRailSavedLabel ??
-                          'Suivi')
-                    : (AppLocalizations.of(context)?.favoritesVideoRailLabel ??
-                          'Favori'),
+                    ? VideoUiStrings.favoritesVideoRailSavedLabel
+                    : VideoUiStrings.favoritesVideoRailLabel,
                 onTap: () => _run(onToggleFavorite),
                 emphasized: isFavorited,
                 semanticLabel: isFavorited
-                    ? (AppLocalizations.of(context)
-                              ?.favoritesVideoRailManageSemantic ??
-                          'Gérer ce joueur dans mes favoris')
-                    : (AppLocalizations.of(context)
-                              ?.favoritesVideoRailAddSemantic ??
-                          'Ajouter ce joueur aux favoris'),
+                    ? VideoUiStrings.favoritesVideoRailManageSemantic
+                    : VideoUiStrings.favoritesVideoRailAddSemantic,
               ),
             ],
             if (showProfileAction) ...[

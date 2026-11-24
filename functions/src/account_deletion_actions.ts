@@ -4,12 +4,12 @@
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
-import {db} from "./firebase";
+import {auth, db} from "./firebase";
 import {deleteAccountAuthOrQueue} from "./account_auth_deletion";
 import {MOBILE_CALLABLE_OPTIONS, logAppCheckState} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {purgeAccountData} from "./admin_account_actions";
-import {normalizeRole} from "./admin_account_support";
+import {isUserNotFound, normalizeRole} from "./admin_account_support";
 
 // Mirrors adminPortalOnlyRoles in the mobile app's account_role_policy.dart.
 const ADMIN_PORTAL_ONLY_ROLES = new Set(["admin"]);
@@ -93,13 +93,32 @@ export const deleteOwnAccount = onCall(
     }
 
     const userSnap = await db.collection("users").doc(uid).get();
-    const role = userSnap.exists ?
-      normalizeRole(String(userSnap.data()?.["role"] ?? "")) :
-      "";
+    const userData = userSnap.exists ? userSnap.data() ?? {} : {};
+    const role = normalizeRole(String(userData["role"] ?? ""));
     if (ADMIN_PORTAL_ONLY_ROLES.has(role)) {
       throw new HttpsError(
         "permission-denied",
         "Un compte d'administration ne peut pas etre supprime depuis l'application.",
+      );
+    }
+
+    let authDisabledInAuth = false;
+    try {
+      const authRecord = await auth.getUser(uid);
+      authDisabledInAuth = authRecord.disabled === true;
+    } catch (error) {
+      if (!isUserNotFound(error)) {
+        logger.error("self-service deletion auth lookup failed", {uid, error});
+        throw new HttpsError(
+          "unavailable",
+          "Verification du compte impossible pour le moment.",
+        );
+      }
+    }
+    if (userData["authDisabled"] === true || authDisabledInAuth) {
+      throw new HttpsError(
+        "permission-denied",
+        "Ce compte est desactive et ne peut pas etre supprime depuis l'application.",
       );
     }
 

@@ -53,7 +53,6 @@ class AppEnvironmentConfig {
   );
   static const String _videoShareBaseUrl = String.fromEnvironment(
     'VIDEO_SHARE_BASE_URL',
-    defaultValue: 'https://adfoot.org',
   );
   static const String _extraEmailAllowedHosts =
       String.fromEnvironment('EMAIL_LINK_ALLOWED_HOSTS');
@@ -171,15 +170,15 @@ class AppEnvironmentConfig {
       );
     }
 
-    return Uri.parse('https://adfoot.org');
+    return Uri.https(isProduction ? 'adfoot.org' : 'adfoot-staging.firebaseapp.com', '');
   }
 
   static Set<String> get videoShareAllowedHosts {
     final host = videoShareBaseUri.host.toLowerCase();
     return <String>{
       host,
-      'adfoot.org',
-      'www.adfoot.org',
+      if (isProduction) 'adfoot.org',
+      if (isProduction) 'www.adfoot.org',
     }..removeWhere((entry) => entry.trim().isEmpty);
   }
 

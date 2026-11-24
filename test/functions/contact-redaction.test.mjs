@@ -150,6 +150,31 @@ test('les valeurs non textuelles traversent sans dommage', () => {
   assert.deepEqual(scanFreeText(''), {cleaned: '', redacted: false});
 });
 
+test('les cles imbriquees arbitraires (*Url/*Id), langues et licences sont controlees', () => {
+  const projection = {
+    uid: 'player-leak',
+    nom: 'Moussa Diarra',
+    languages: ['Francais', 'WhatsApp 76123456'],
+    agentLicenceNumber: 'FIFA-202600123',
+    clubFederationId: 'contact@club.ml',
+    playerProfile: {
+      contactUrl: 'wa.me/22507010203',
+      phoneId: '76 12 34 56',
+      status: 'active',
+    },
+  };
+  const redacted = redactProjectionFreeText(projection);
+  assert.equal(projection.agentLicenceNumber, 'FIFA-202600123');
+  assert.equal('clubFederationId' in projection, false);
+  assert.equal(projection.playerProfile.status, 'active');
+  assert.ok(!projection.playerProfile.contactUrl.includes('wa.me'));
+  assert.ok(!projection.playerProfile.phoneId.includes('76'));
+  assert.ok(redacted.includes('clubFederationId'));
+  assert.ok(redacted.includes('languages.1'));
+  assert.ok(redacted.includes('playerProfile.contactUrl'));
+  assert.ok(redacted.includes('playerProfile.phoneId'));
+});
+
 test('la projection est expurgee champ par champ', () => {
   const projection = {
     uid: 'player-1',

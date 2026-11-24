@@ -57,7 +57,7 @@ type DeleteContentConfig = {
   deletedMessage: string;
   alreadyDeletedCode: "offer_already_deleted" | "event_already_deleted";
   alreadyDeletedMessage: string;
-  collectStoragePaths: (data: Record<string, unknown>) => string[];
+  collectStoragePaths: (contentId: string, data: Record<string, unknown>) => string[];
 };
 
 function normalizeOfferStatus(rawStatus: string): string {
@@ -192,35 +192,84 @@ function extractStoragePathFromUrl(url: string): string | null {
   return null;
 }
 
-function addStoragePath(
+function extractOwnedBucketStoragePath(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const expectedBucket = storage.bucket().name;
+
+  if (trimmed.startsWith("gs://")) {
+    const withoutPrefix = trimmed.slice(5);
+    const slashIndex = withoutPrefix.indexOf("/");
+    if (slashIndex <= 0 || slashIndex >= withoutPrefix.length - 1) return null;
+    const bucket = withoutPrefix.slice(0, slashIndex);
+    if (expectedBucket && bucket !== expectedBucket) return null;
+    return withoutPrefix.slice(slashIndex + 1);
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname !== "firebasestorage.googleapis.com"
+    ) {
+      return null;
+    }
+    const match = /^\/v0\/b\/([^/]+)\/o\/(.+)$/.exec(parsed.pathname);
+    if (!match) return null;
+    if (expectedBucket && match[1] !== expectedBucket) return null;
+    return decodeURIComponent(match[2]);
+  } catch (_) {
+    return null;
+  }
+}
+
+function addScopedStoragePath(
   value: unknown,
   out: Set<string>,
+  allowedPrefixes: readonly string[],
+  exactAllowedPaths: readonly string[] = [],
 ): void {
   if (typeof value !== "string") return;
   const trimmed = value.trim();
   if (!trimmed) return;
 
-  const directPath = trimmed.includes("://") ?
-    extractStoragePathFromUrl(trimmed) :
-    trimmed;
+  const candidate = trimmed.includes("://") ?
+    extractOwnedBucketStoragePath(trimmed) :
+    trimmed.replace(/^\/+/, "");
+  if (!candidate || candidate.includes("..")) return;
 
-  if (directPath) {
-    out.add(directPath);
+  const matchesExact = exactAllowedPaths.includes(candidate);
+  const matchesPrefix = allowedPrefixes.some((prefix) =>
+    candidate.startsWith(prefix),
+  );
+  if (matchesExact || matchesPrefix) {
+    out.add(candidate);
   }
 }
 
-function collectOfferStoragePaths(data: Record<string, unknown>): string[] {
+function collectOfferStoragePaths(
+  offerId: string,
+  data: Record<string, unknown>,
+): string[] {
+  if (!offerId || offerId.includes("/") || offerId.includes("..")) return [];
   const paths = new Set<string>();
-  addStoragePath(data["pieceJointeUrl"], paths);
-  addStoragePath(data["pieceJointePath"], paths);
+  const prefixes = [`offres/${offerId}/`, `offerAttachments/${offerId}/`];
+  addScopedStoragePath(data["pieceJointeUrl"], paths, prefixes);
+  addScopedStoragePath(data["pieceJointePath"], paths, prefixes);
   return [...paths];
 }
 
-function collectEventStoragePaths(data: Record<string, unknown>): string[] {
+function collectEventStoragePaths(
+  eventId: string,
+  data: Record<string, unknown>,
+): string[] {
+  if (!eventId || eventId.includes("/") || eventId.includes("..")) return [];
   const paths = new Set<string>();
-  addStoragePath(data["flyerUrl"], paths);
-  addStoragePath(data["flyerPath"], paths);
-  addStoragePath(data["streamingUrl"], paths);
+  const exactFlyer = `eventFlyers/${eventId}`;
+  // Never parse `streamingUrl` as a Storage path, and never delete outside
+  // this event's own `eventFlyers/{eventId}` object.
+  addScopedStoragePath(data["flyerUrl"], paths, [`${exactFlyer}/`], [exactFlyer]);
+  addScopedStoragePath(data["flyerPath"], paths, [`${exactFlyer}/`], [exactFlyer]);
   return [...paths];
 }
 
@@ -427,7 +476,7 @@ async function deleteContentWithAdminRights(
 
     const contentData = contentSnap.data() ?? {};
     const ownerUid = getNestedString(contentData, config.ownerPath);
-    const assetPaths = config.collectStoragePaths(contentData);
+    const assetPaths = config.collectStoragePaths(contentId, contentData);
     const deletedAssetPaths = await deleteStoragePaths(assetPaths, {
       collectionName: config.collectionName,
       contentId,
@@ -623,6 +672,10 @@ async function notifyVideoOwner(params: {
       logger.warn("video moderation notification skipped: owner gone", logContext);
       return "owner_missing";
     }
+    if (userSnap.data()?.authDisabled === true) {
+      logger.info("video moderation notification skipped: owner disabled", logContext);
+      return "owner_missing";
+    }
 
     token = await getUserPushToken(params.ownerUid);
     if (!token) {
@@ -759,14 +812,26 @@ async function rejectVideoWithAdminRights(params: {
 
   await videoRef.delete();
 
+  const subjectUid = videoSubjectUid(videoData) ?? ownerUid;
+  const rejectionBody = params.reason?.trim() ||
+    "Votre vidéo n'a pas été retenue après examen. Vous pouvez en publier une autre.";
   const notifyOutcome = await notifyVideoOwner({
-    ownerUid,
+    ownerUid: subjectUid,
     videoId: params.videoId,
     decision: "rejected",
     title: "Vidéo refusée",
-    body: params.reason?.trim() ||
-      "Votre vidéo n'a pas été retenue après examen. Vous pouvez en publier une autre.",
+    body: rejectionBody,
   });
+  if (ownerUid && ownerUid !== subjectUid) {
+    await notifyVideoOwner({
+      ownerUid,
+      videoId: params.videoId,
+      decision: "rejected",
+      title: "Vidéo refusée",
+      body: params.reason?.trim() ||
+        "La vidéo déposée pour votre joueur n'a pas été retenue après examen.",
+    });
+  }
   const notified = notifyOutcome === "sent";
 
   logger.info("admin video rejected and deleted", {
@@ -916,9 +981,9 @@ export const adminSetVideoStatus = onCall(
           moderationStatus,
           visibility: isPublic ? "public" : "private",
           isPublic,
-          ...(isPublic ? {
-            publicFeedVisible: publicVideoAudience(subject?.data(), current),
-          } : {}),
+          publicFeedVisible: isPublic ?
+            publicVideoAudience(subject?.data(), current) :
+            false,
           updatedByAdmin: adminUid,
           updatedAt: fieldValue.serverTimestamp(),
           lastModeratedAt: fieldValue.serverTimestamp(),

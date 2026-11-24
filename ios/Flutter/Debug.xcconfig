@@ -1,2 +1,3 @@
 #include "Generated.xcconfig"
+ADFOOT_LINK_HOST=adfoot.org
 CODE_SIGN_ENTITLEMENTS=Runner/Runner.entitlements

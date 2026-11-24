@@ -102,7 +102,10 @@ class _FavoritePlayerSheetState extends State<_FavoritePlayerSheet> {
   void initState() {
     super.initState();
     final existing = widget.controller.entryFor(widget.playerUid);
-    _selectedListIds = Set<String>.from(existing?.listIds ?? const <String>[]);
+    final validListIds = widget.controller.lists.map((item) => item.id).toSet();
+    _selectedListIds = Set<String>.from(
+      (existing?.listIds ?? const <String>[]).where(validListIds.contains),
+    );
     _noteController = TextEditingController(text: existing?.note ?? '');
   }
 
@@ -422,13 +425,23 @@ class _FavoritePlayerSheetState extends State<_FavoritePlayerSheet> {
                             onChanged: _saving || _removing
                                 ? null
                                 : (checked) {
-                                    setState(() {
-                                      if (checked == true) {
-                                        if (_selectedListIds.length <
+                                    final activeIds = widget.controller.lists
+                                        .map((item) => item.id)
+                                        .toSet();
+                                    _selectedListIds.retainAll(activeIds);
+                                    if (checked == true &&
+                                        _selectedListIds.length >=
                                             FavoritePlayerEntry
                                                 .maxListsPerPlayer) {
-                                          _selectedListIds.add(list.id);
-                                        }
+                                      AdFeedback.warning(
+                                        l10n.favoritesTitle,
+                                        'favoritesPlayerListLimitReached'.tr,
+                                      );
+                                      return;
+                                    }
+                                    setState(() {
+                                      if (checked == true) {
+                                        _selectedListIds.add(list.id);
                                       } else {
                                         _selectedListIds.remove(list.id);
                                       }
@@ -619,6 +632,12 @@ class _FavoriteListEditorSheetState extends State<_FavoriteListEditorSheet> {
     final l10n = AppLocalizations.of(context)!;
     final media = MediaQuery.of(context);
     final bottomInset = media.viewInsets.bottom;
+    final availableHeight = (media.size.height -
+            bottomInset -
+            media.padding.top -
+            16)
+        .clamp(280.0, media.size.height)
+        .toDouble();
     final suggestions = <String>[
       l10n.favoritesListSuggestionPriority,
       l10n.favoritesListSuggestionWatch,
@@ -633,7 +652,10 @@ class _FavoriteListEditorSheetState extends State<_FavoriteListEditorSheet> {
       child: Align(
         alignment: Alignment.bottomCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
+          constraints: BoxConstraints(
+            maxWidth: 560,
+            maxHeight: availableHeight,
+          ),
           child: Material(
             color: AdColors.surfaceCard,
             clipBehavior: Clip.antiAlias,

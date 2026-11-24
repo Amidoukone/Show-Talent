@@ -128,8 +128,8 @@ void main() {
       final handler = _read('lib/services/email_link_handler.dart');
 
       expect(handler, contains('_openLoginWithNotice('));
-      expect(handler, contains("'sessionNoticeTitle': title"));
-      expect(handler, contains("title: 'emailLinkResetRefusedTitle'.tr"));
+      expect(handler, contains("'sessionNoticeTitle': titleKey.tr"));
+      expect(handler, contains("titleKey: 'emailLinkResetRefusedTitle'"));
       // A network refusal must not burn the link for a second tap.
       expect(handler, contains('_handledOobCodes.remove(oob);'));
     });

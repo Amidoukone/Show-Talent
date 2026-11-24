@@ -48,6 +48,7 @@ try {
     const ref = adminDb.collection('users').doc(playerUid);
     batch.set(ref, {uid: playerUid, nom: 'Temporary release fixture', role: 'joueur',
       authDisabled: false, estActif: true, emailVerified: true, profilePublic: true,
+      ...(minor ? {} : {profileSubmittedAt: new Date()}),
       allowMessages: !minor, minorProfileApproved: minor, positionCodes: ['ST'],
       nationalities: ['ML'], openToOpportunities: true});
     batch.set(ref.collection('private').doc('contact'), {birthDate: new Date(birthDate)});

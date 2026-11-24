@@ -137,11 +137,10 @@ class FavoriteRepository {
     }
 
     const maxWritesPerBatch = 400;
-    for (var offset = 0; offset < playerUids.length; offset += maxWritesPerBatch) {
-      final chunk = playerUids.sublist(
-        offset,
-        (offset + maxWritesPerBatch).clamp(0, playerUids.length),
-      );
+    Future<void> commitChunk(
+      List<String> chunk, {
+      required bool deleteListInBatch,
+    }) async {
       final batch = _firestore.batch();
       for (final playerUid in chunk) {
         batch.update(_favoritesCollection(ownerUid).doc(playerUid), {
@@ -149,10 +148,50 @@ class FavoriteRepository {
           'updatedAt': FieldValue.serverTimestamp(),
         });
       }
-      if (offset + maxWritesPerBatch >= playerUids.length) {
+      if (deleteListInBatch) {
         batch.delete(listRef);
       }
-      await batch.commit();
+      try {
+        await batch.commit();
+      } on FirebaseException catch (error) {
+        if (error.code != 'not-found') rethrow;
+        // A favorite may have been removed concurrently on another device;
+        // fall back to updating only still-existing favorites.
+        final existingDocs = await Future.wait(
+          chunk.map(
+            (playerUid) => _favoritesCollection(ownerUid).doc(playerUid).get(),
+          ),
+        );
+        final retryBatch = _firestore.batch();
+        var hasOps = false;
+        for (final doc in existingDocs) {
+          if (doc.exists) {
+            retryBatch.update(doc.reference, {
+              'listIds': FieldValue.arrayRemove(<String>[listId]),
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+            hasOps = true;
+          }
+        }
+        if (deleteListInBatch) {
+          retryBatch.delete(listRef);
+          hasOps = true;
+        }
+        if (hasOps) {
+          await retryBatch.commit();
+        }
+      }
+    }
+
+    for (var offset = 0; offset < playerUids.length; offset += maxWritesPerBatch) {
+      final chunk = playerUids.sublist(
+        offset,
+        (offset + maxWritesPerBatch).clamp(0, playerUids.length),
+      );
+      await commitChunk(
+        chunk,
+        deleteListInBatch: offset + maxWritesPerBatch >= playerUids.length,
+      );
     }
   }
 
@@ -205,10 +244,14 @@ class FavoriteRepository {
 
   /// Hydrate les projections publiques (`public_profiles`) des joueurs favoris.
   ///
-  /// Filtre explicitement `isMinorProfile` pour rester compatible avec la regle
-  /// `allow list` de `public_profiles` : un recruteur/club verifie peut lire
-  /// `[false, true]`, tout autre compte (`agent` ou non verifie) ne demande
-  /// que `false`.
+  /// Utilise des lectures `doc(id).get()` par lots paralleles (et non une
+  /// requete `where(FieldPath.documentId, whereIn: ...)`): la regle `allow get`
+  /// traite `resource == null` comme un document absent, alors que `allow list`
+  /// refuse le lot entier en `permission-denied` des qu'un seul joueur favori a
+  /// supprime ou masque son profil (ou est mineur pour un visiteur non
+  /// verifie). Les refus `permission-denied` unitaires sont isoles par joueur,
+  /// tandis que les erreurs reseau remontent pour ne pas marquer des profils
+  /// sains comme indisponibles.
   Future<Map<String, AppUser>> fetchPublicPlayersByIds(
     Iterable<String> rawIds, {
     bool includeMinorProfiles = false,
@@ -225,33 +268,38 @@ class FavoriteRepository {
     final players = <String, AppUser>{};
     for (var offset = 0; offset < ids.length; offset += 10) {
       final chunk = ids.sublist(offset, (offset + 10).clamp(0, ids.length));
-      Query<Map<String, dynamic>> query = _publicProfilesCollection.where(
-        FieldPath.documentId,
-        whereIn: chunk,
-      );
-      if (includeMinorProfiles) {
-        query = query.where('isMinorProfile', whereIn: const [false, true]);
-      } else {
-        query = query.where('isMinorProfile', isEqualTo: false);
-      }
-
-      final snapshot = await query.get();
-      for (final doc in snapshot.docs) {
-        try {
-          final user = AppUser.fromMap(<String, dynamic>{
-            ...doc.data(),
-            'uid': doc.data()['uid'] ?? doc.id,
-          });
-          if (user.uid.trim().isNotEmpty) {
-            players[user.uid] = user;
+      final results = await Future.wait(
+        chunk.map((id) async {
+          try {
+            final doc = await _publicProfilesCollection.doc(id).get();
+            final data = doc.data();
+            if (!doc.exists || data == null) return null;
+            final user = AppUser.fromPublicProfile(<String, dynamic>{
+              ...data,
+              'uid': data['uid'] ?? doc.id,
+            });
+            if (user.uid.trim().isEmpty) return null;
+            if (!includeMinorProfiles && user.isMinorProfile) return null;
+            return user;
+          } on FirebaseException catch (error) {
+            if (error.code == 'permission-denied') {
+              return null;
+            }
+            rethrow;
+          } catch (error, stackTrace) {
+            AppLogger.warning(
+              'favorite player profile parse warning for $id',
+              source: 'FavoriteRepository.fetchPublicPlayersByIds',
+              error: error,
+              stackTrace: stackTrace,
+            );
+            return null;
           }
-        } catch (error, stackTrace) {
-          AppLogger.warning(
-            'favorite player profile parse warning for ${doc.id}',
-            source: 'FavoriteRepository.fetchPublicPlayersByIds',
-            error: error,
-            stackTrace: stackTrace,
-          );
+        }),
+      );
+      for (final user in results) {
+        if (user != null) {
+          players[user.uid] = user;
         }
       }
     }

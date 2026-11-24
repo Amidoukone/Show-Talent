@@ -87,6 +87,16 @@ void main() {
     expect(VideoUiStrings.videoCaptionSheetTitle, 'Légende');
     expect(VideoUiStrings.seeMore, 'Voir plus');
     expect(VideoUiStrings.likeVideo, 'Aimer la vidéo');
+    expect(VideoUiStrings.favoritesVideoRailLabel, 'Favori');
+    expect(VideoUiStrings.favoritesVideoRailSavedLabel, 'Suivi');
+    expect(
+      VideoUiStrings.favoritesVideoRailAddSemantic,
+      'Ajouter ce joueur aux favoris',
+    );
+    expect(
+      VideoUiStrings.favoritesVideoRailManageSemantic,
+      'Gérer ce joueur dans mes favoris',
+    );
     expect(VideoUiStrings.deleteVideoSemantic, 'Supprimer la vidéo');
     expect(VideoUiStrings.videoNotFound, 'Vidéo introuvable.');
     expect(VideoUiStrings.likeAdded, 'Mention J’aime ajoutée.');
@@ -316,6 +326,16 @@ void main() {
     expect(VideoUiStrings.videoCaptionSheetTitle, 'Caption');
     expect(VideoUiStrings.seeMore, 'See more');
     expect(VideoUiStrings.likeVideo, 'Like the video');
+    expect(VideoUiStrings.favoritesVideoRailLabel, 'Save');
+    expect(VideoUiStrings.favoritesVideoRailSavedLabel, 'Saved');
+    expect(
+      VideoUiStrings.favoritesVideoRailAddSemantic,
+      'Add this player to favorites',
+    );
+    expect(
+      VideoUiStrings.favoritesVideoRailManageSemantic,
+      'Manage this player in favorites',
+    );
     expect(VideoUiStrings.deleteVideoSemantic, 'Delete the video');
     expect(VideoUiStrings.videoNotFound, 'Video not found.');
     expect(VideoUiStrings.likeAdded, 'Like added.');

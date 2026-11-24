@@ -237,4 +237,56 @@ void main() {
     AdFeedback.dismissCurrent();
     await tester.pump();
   });
+
+  testWidgets(
+    'selected list deleted remotely falls back to All and notifies',
+    (tester) async {
+      final firestore = FakeFirebaseFirestore();
+      final repo = FavoriteRepository(firestore: firestore);
+      final agent = _agent();
+      final striker = _player(
+        uid: 'p1',
+        name: 'Seydou Keita',
+        positions: const [FootballPosition.striker],
+      );
+
+      final controller = FavoriteController(
+        repository: repo,
+        currentUserResolver: () => agent,
+        userChangesStream: const Stream<AppUser?>.empty(),
+        isBlockedResolver: (_) => false,
+      );
+      controller.onInit();
+      addTearDown(controller.onClose);
+
+      final list = await controller.createList(name: 'Mercato ete');
+      await controller.savePlayerFavorites(
+        playerUid: striker.uid,
+        listIds: [list!.id],
+        note: '',
+        playerSnapshot: striker,
+      );
+
+      await tester.pumpWidget(
+        _wrap(FavoritesScreen(controller: controller, initialListId: list.id)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Seydou Keita'), findsOneWidget);
+
+      // Deletion bypassing the screen's own _confirmDeleteList path -- this
+      // is what a remote device deleting the list looks like from here.
+      final deleted = await controller.deleteList(list.id);
+      expect(deleted, isTrue);
+      await tester.pumpAndSettle();
+
+      // The screen falls back to showing every favorite under "Tous" and
+      // tells the recruiter why, instead of silently going quiet.
+      expect(find.text('Seydou Keita'), findsOneWidget);
+      expect(find.text('Liste introuvable'), findsOneWidget);
+
+      AdFeedback.dismissCurrent();
+      await tester.pump();
+    },
+  );
 }

@@ -96,10 +96,13 @@ class UserRepository {
   AppUser? _parseUserSafely(
     Map<String, dynamic> data, {
     Map<String, dynamic>? privateContact,
+    bool publicProfile = false,
     String? source,
   }) {
     try {
-      return AppUser.fromMap(data, privateContact: privateContact);
+      return publicProfile
+          ? AppUser.fromPublicProfile(data)
+          : AppUser.fromMap(data, privateContact: privateContact);
     } catch (error, stackTrace) {
       AppLogger.warning(
         'user document parse error',
@@ -198,6 +201,7 @@ class UserRepository {
               .map(
                 (doc) => _parseUserSafely(
                   doc.data(),
+                  publicProfile: true,
                   source: 'UserRepository.watchAllUsers',
                 ),
               )
@@ -230,7 +234,7 @@ class UserRepository {
             (doc) => _parseUserSafely({
               ...doc.data(),
               'uid': doc.id,
-            }, source: 'UserRepository.fetchPublicDirectoryPage'),
+            }, publicProfile: true, source: 'UserRepository.fetchPublicDirectoryPage'),
           )
           .whereType<AppUser>()
           .toList(growable: false),
@@ -273,7 +277,7 @@ class UserRepository {
     final doc = await _getWithRetry(_publicProfilesCollection.doc(uid));
     final data = doc.data();
     if (!doc.exists || data == null) return null;
-    return _parseUserSafely(data, source: 'UserRepository.fetchPublicUserById');
+    return _parseUserSafely(data, publicProfile: true, source: 'UserRepository.fetchPublicUserById');
   }
 
   Future<List<AppUser>> fetchPublicUsersByIds(Iterable<String> rawIds) async {
@@ -285,20 +289,32 @@ class UserRepository {
     final users = <AppUser>[];
     for (var offset = 0; offset < ids.length; offset += 10) {
       final chunk = ids.sublist(offset, (offset + 10).clamp(0, ids.length));
-      final snapshot = await _publicProfilesCollection
-          .where(FieldPath.documentId, whereIn: chunk)
-          .where('isMinorProfile', isEqualTo: false)
-          .get();
-      users.addAll(
-        snapshot.docs
-            .map(
-              (doc) => _parseUserSafely({
-                ...doc.data(),
-                'uid': doc.id,
-              }, source: 'UserRepository.fetchPublicUsersByIds'),
-            )
-            .whereType<AppUser>(),
+      // Lectures unitaires en parallele (`allow get`) plutot que
+      // `where(FieldPath.documentId, whereIn: chunk)` : un seul interlocuteur
+      // supprime ou masque (`resource == null`) faisait refuser tout le lot de
+      // 10 profils par `allow list`.
+      final batch = await Future.wait(
+        chunk.map((id) async {
+          try {
+            final doc = await _getWithRetry(_publicProfilesCollection.doc(id));
+            final data = doc.data();
+            if (!doc.exists || data == null) return null;
+            final user = _parseUserSafely(
+              <String, dynamic>{...data, 'uid': data['uid'] ?? doc.id},
+              publicProfile: true,
+              source: 'UserRepository.fetchPublicUsersByIds',
+            );
+            if (user == null || user.isMinorProfile) return null;
+            return user;
+          } on FirebaseException catch (error) {
+            if (error.code == 'permission-denied') {
+              return null;
+            }
+            rethrow;
+          }
+        }),
       );
+      users.addAll(batch.whereType<AppUser>());
     }
     return users;
   }
@@ -515,6 +531,25 @@ class UserRepository {
 
     // Not awaited, and that is the whole point — see above.
     unawaited(_retryFcmTokenSave(uid, sanitized, serial));
+  }
+
+  /// Detaches the device FCM token on sign-out so the next user on the same
+  /// device never receives pushes meant for the signed-out account.
+  ///
+  /// Best-effort by design: sign-out must never fail because of a push cleanup
+  /// network error. Also invalidates any pending [_retryFcmTokenSave].
+  Future<void> clearFcmToken({String? token}) async {
+    ++_fcmTokenSaveSerial;
+    final sanitized = token?.trim() ?? '';
+    try {
+      final callable = _functions.httpsCallable(
+        'clearUserFcmToken',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 6)),
+      );
+      await CallableAuthGuard.call(callable, <String, dynamic>{
+        if (sanitized.isNotEmpty) 'token': sanitized,
+      }).timeout(const Duration(seconds: 6));
+    } catch (_) {}
   }
 
   /// Tokens are stored by the callable in a server-only document.

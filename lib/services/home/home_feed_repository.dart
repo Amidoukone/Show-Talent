@@ -53,7 +53,7 @@ class HomeFeedRepository {
                   : query.startAfterDocument(cursor).limit(100))
               .get();
       for (final doc in page.docs) {
-        final user = AppUser.fromMap({...doc.data(), 'uid': doc.id});
+        final user = AppUser.fromPublicProfile({...doc.data(), 'uid': doc.id});
         if (matchesUserVideoSearch(user, rawQuery)) results.add(user);
         if (results.length >= limit) break;
       }
@@ -76,18 +76,35 @@ class HomeFeedRepository {
       return const <Video>[];
     }
 
-    final snapshot = await _firestore
-        .collection('videos')
-        .where('status', isEqualTo: 'ready')
-        .where('publicFeedVisible', isEqualTo: true)
-        .where('uid', whereIn: ids)
-        .limit(limit)
-        .get();
+    final snapshots = await Future.wait<QuerySnapshot<Map<String, dynamic>>>([
+      _firestore
+          .collection('videos')
+          .where('status', isEqualTo: 'ready')
+          .where('publicFeedVisible', isEqualTo: true)
+          .where('uid', whereIn: ids)
+          .limit(limit)
+          .get(),
+      _firestore
+          .collection('videos')
+          .where('status', isEqualTo: 'ready')
+          .where('publicFeedVisible', isEqualTo: true)
+          .where('playerUid', whereIn: ids)
+          .limit(limit)
+          .get(),
+    ]);
 
-    return snapshot.docs
-        .map(Video.fromDoc)
-        .where((video) => video.effectiveUrl.isNotEmpty)
-        .toList(growable: false);
+    final byId = <String, Video>{};
+    for (final snapshot in snapshots) {
+      for (final doc in snapshot.docs) {
+        if (byId.containsKey(doc.id)) continue;
+        final video = Video.fromDoc(doc);
+        if (video.effectiveUrl.isNotEmpty) {
+          byId[doc.id] = video;
+        }
+      }
+    }
+
+    return byId.values.take(limit).toList(growable: false);
   }
 
   Future<List<Video>> fetchRecentReadyVideos({required int limit}) async {
