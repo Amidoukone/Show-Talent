@@ -345,6 +345,23 @@ service firebase.storage {
         isAllowedContractProofContentType();
     }
 
+    // La preuve d'un accord parental, quand le representant legal a fourni
+    // un document plutot qu'une simple reference texte dans
+    // guardianConsent.evidenceReference (functions/src/minor_consent.ts,
+    // 120 caracteres au plus, aucun chemin Storage derriere jusqu'ici).
+    // Un PDF le plus souvent, une photo d'un formulaire signe parfois --
+    // meme nature de piece que contractProofs, meme politique de type.
+    function isGuardianConsentFileName(fileName) {
+      return fileName.matches('^guardian_consent_[0-9]+\\.(pdf|jpg|jpeg|png)$');
+    }
+
+    function isValidGuardianConsentUpload(fileName) {
+      return isGuardianConsentFileName(fileName) &&
+        request.resource.size > 0 &&
+        request.resource.size <= 8 * 1024 * 1024 &&
+        isAllowedContractProofContentType();
+    }
+
     // Proprietaire et administration, et personne d'autre -- pas meme un
     // recruteur verifie sur une fiche publiee.
     //
@@ -444,6 +461,27 @@ service firebase.storage {
       allow read: if canReadContractProof(uid);
       allow create: if resource == null && isPlayerProfileOwner(uid) &&
         isValidContractProofUpload(fileName);
+      allow delete: if isAdminOperator();
+    }
+
+    // Preuve d'un accord parental : administration seule, dans les deux
+    // sens -- meme regime que clubAgreements ci-dessous, et pour la meme
+    // raison. Ce n'est pas une piece que son titulaire depose lui-meme : un
+    // mineur ne gere pas son propre compte de maniere autonome
+    // (comptes admin-provisionnes, jamais en self-signup), et c'est
+    // l'administration qui recueille et enregistre l'accord du
+    // representant legal, jamais le mineur. Ouvrir la lecture a l'interesse
+    // inviterait un jour a ouvrir l'ecriture, exactement la mise en garde
+    // deja ecrite pour clubAgreements.
+    //
+    // Sous son propre segment de chemin pour la meme raison que
+    // contractProofs juste au-dessus : la regle generale
+    // identityDocuments/{uid}/{fileName} (passeport) ne le couvre pas, et ne
+    // peut donc pas etre contournee par un nom de fichier choisi ici.
+    match /identityDocuments/{uid}/guardianConsent/{fileName} {
+      allow read: if isAdminOperator();
+      allow create, update: if isAdminOperator() &&
+        isValidGuardianConsentUpload(fileName);
       allow delete: if isAdminOperator();
     }
 

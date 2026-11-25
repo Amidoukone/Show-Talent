@@ -261,6 +261,27 @@ Le portail admin propose cette action et affiche son resultat. Le backend et
 le portail doivent etre deployes ensemble ; un message au support seul ne
 modifie pas les autorisations.
 
+### Preuve d un accord parental
+
+`guardianConsent.evidenceReference` (120 caracteres au plus,
+`functions/src/minor_consent.ts`) reste une reference libre : jusqu ici, rien
+ne prevoyait de deposer le document lui-meme. Le chemin existe desormais,
+sur le modele exact de `contractProofs` au-dessus : administration seule,
+dans les deux sens, aucune lecture proprietaire ni recruteur -- un mineur ne
+gere pas son propre compte, et c est l administration qui recueille l accord
+du representant legal.
+
+La piece se lit et s ecrit depuis
+`identityDocuments/{uid}/guardianConsent/{fileName}`, `fileName` au format
+`guardian_consent_<ms>.(pdf|jpg|jpeg|png)`, 8 Mo au plus. Le portail la
+convertit en reference Storage et presente le jeton de l operateur a chaque
+lecture, sans jamais fabriquer d URL signee -- meme regle que pour
+`contractProofs`, et pour la meme raison. Une fois la piece televersee, le
+portail peut ecrire sa reference `gs://` dans
+`guardianConsent.evidenceReference` via `updateManagedAccountProfile`, qui
+l accepte deja comme chaine libre : aucun nouveau champ Firestore, aucun
+nouveau callable.
+
 ### Droits d acces : `setManagedAccountMembership`
 
 Enregistre ou retire les droits d acces d un compte : `tier` valant `adfoot`

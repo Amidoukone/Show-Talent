@@ -440,6 +440,51 @@ await check("le proprietaire retire une piece approuvee", 'deny', () =>
 await check("l'administration retire une piece approuvee", 'allow', () =>
   deleteObject(ref(admin, `identityDocuments/${PROVEN_PLAYER}/contractProofs/contract_1.pdf`)));
 
+/* ---------------- Preuve d'un accord parental ---------------- */
+
+// Administration seule, dans les deux sens -- meme regime que les accords de
+// club juste en-dessous : ce n'est pas une piece que son titulaire depose
+// lui-meme, et le mineur concerne ne gere pas son propre compte.
+
+await check("un operateur admin televerse une preuve d'accord parental", 'allow', () =>
+  uploadBytes(
+    ref(admin, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`),
+    bytes(2048),
+    PDF,
+  ));
+
+await check("un operateur admin relit une preuve d'accord parental", 'allow', () =>
+  getBytes(ref(admin, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`)));
+
+await check("le mineur concerne ne lit pas sa propre preuve d'accord parental", 'deny', () =>
+  getBytes(ref(
+    env.authenticatedContext(MINOR).storage(),
+    `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`,
+  )));
+
+await check("le mineur concerne ne televerse pas sa propre preuve d'accord parental", 'deny', () =>
+  uploadBytes(
+    ref(
+      env.authenticatedContext(MINOR).storage(),
+      `identityDocuments/${MINOR}/guardianConsent/guardian_consent_2.pdf`,
+    ),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("un tiers ne lit pas une preuve d'accord parental", 'deny', () =>
+  getBytes(ref(player, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`)));
+
+await check("une preuve d'accord parental n'est pas lisible sans compte", 'deny', () =>
+  getBytes(ref(anonymous, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`)));
+
+await check("un nom de preuve d'accord parental hors convention", 'deny', () =>
+  uploadBytes(
+    ref(admin, `identityDocuments/${MINOR}/guardianConsent/accord.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
 /* ---------------- Accords signes avec les clubs ---------------- */
 
 // Un acte signe entre deux parties, pas une piece que son proprietaire
