@@ -188,7 +188,7 @@ export const notifyContactIntakeCreated = onDocumentCreated(
       // recorded request into a failed trigger with retries.
       logger.error("contact intake notification failed", {
         event: "contact_intake_notification_error",
-        message: error instanceof Error ? error.message : String(error),
+        errorMessage: error instanceof Error ? error.message : String(error),
         intakeId,
       });
     }

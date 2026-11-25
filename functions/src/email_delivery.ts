@@ -404,9 +404,12 @@ async function sendAccountInviteEmail(
     // Logs Viewer, and an invitation log would otherwise become a list of
     // every member's e-mail. The Firestore write already records who was
     // invited, gated by rules.
+    // "message" would collide with the key firebase-functions' own logger
+    // synthesizes for the first argument (a stack trace, here), silently
+    // discarding the real SMTP error instead of logging it.
     logger.error("account invite e-mail failed", {
       event: "account_invite_email_failed",
-      message: error instanceof Error ? error.message : String(error),
+      errorMessage: error instanceof Error ? error.message : String(error),
     });
 
     // A transport that failed may be holding a poisoned connection pool —
@@ -493,7 +496,7 @@ async function sendOperationsEmail(input: {
   } catch (error) {
     logger.error("operations e-mail failed", {
       event: `${input.event}_failed`,
-      message: error instanceof Error ? error.message : String(error),
+      errorMessage: error instanceof Error ? error.message : String(error),
     });
 
     cachedTransporter = null;

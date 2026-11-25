@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:adfoot/widgets/club_load_failure.dart';
 
@@ -38,11 +40,33 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
   late final ClubLinkRepository _repository;
   late Stream<List<ClubLink>> _squad;
 
+  // Uniquement pour les rattachements confirmes : avant confirmation la
+  // fiche n'est pas publiee, et fetchConfirmedPlayerName renverrait
+  // simplement l'absence sans rien resoudre. Cache par uid pour ne lire
+  // chaque profil public qu'une fois par ouverture de l'ecran.
+  final Map<String, String?> _confirmedPlayerNames = {};
+  final Set<String> _pendingNameLookups = {};
+
   @override
   void initState() {
     super.initState();
     _repository = widget.repository ?? ClubLinkRepository();
     _squad = _repository.watchClubSquad(widget.club.uid);
+  }
+
+  void _ensureConfirmedPlayerName(String playerUid) {
+    if (_confirmedPlayerNames.containsKey(playerUid) ||
+        _pendingNameLookups.contains(playerUid)) {
+      return;
+    }
+    _pendingNameLookups.add(playerUid);
+    unawaited(
+      _repository.fetchConfirmedPlayerName(playerUid).then((name) {
+        _pendingNameLookups.remove(playerUid);
+        if (!mounted) return;
+        setState(() => _confirmedPlayerNames[playerUid] = name);
+      }),
+    );
   }
 
   bool get _canDeclare => widget.club.clubEnrollment.activeAt(DateTime.now());
@@ -107,6 +131,18 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
         .map((position) => position.code)
         .join(' · ');
 
+    // Le nom n'existe a cote de ce rattachement qu'une fois confirme : c'est
+    // la confirmation qui publie la fiche (voir le commentaire plus bas).
+    // Avant cela on ne montre que l'etat et les postes declares.
+    String? confirmedName;
+    if (link.status == ClubLinkStatus.confirmed) {
+      _ensureConfirmedPlayerName(link.playerUid);
+      confirmedName = _confirmedPlayerNames[link.playerUid];
+    }
+    final title =
+        confirmedName ??
+        (positions.isEmpty ? l10n.clubSquadNoPositions : positions);
+
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(14),
@@ -122,14 +158,25 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  // Le club ne voit pas le nom du joueur depuis ce document :
-                  // il porte l'identifiant, pas l'identite. L'afficher
-                  // demanderait de lire la fiche du joueur, qui n'est pas
-                  // publiee avant confirmation. L'etat et les postes suffisent
-                  // a reconnaitre une ligne qu'on vient de saisir.
-                  positions.isEmpty ? l10n.clubSquadNoPositions : positions,
+                  // Avant confirmation ce document ne porte que
+                  // l'identifiant, pas l'identite : la fiche du joueur n'est
+                  // pas encore publiee, donc l'etat et les postes suffisent a
+                  // reconnaitre une ligne qu'on vient de saisir. Une fois
+                  // confirme, sa fiche est publique et confirmedName la
+                  // relit.
+                  title,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
+                if (confirmedName != null && positions.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    positions,
+                    style: const TextStyle(
+                      color: AdColors.onSurfaceMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text(
                   _statusLabel(link.status, l10n),
