@@ -892,9 +892,12 @@ await check('un faux support ne devient pas un canal autorise', 'deny', () =>
     readableBy: [PLAYER, 'faux_support'],
   }));
 
-// Une conversation deja ouverte continue de fonctionner : une sollicitation
-// est un premier contact, un echange en cours est un contact deja autorise.
-await check('en mode mediatise, un echange en cours continue', 'allow', () =>
+// Decide le 2026-11-25 : un echange deja ouvert avant l'activation ne garde
+// pas de droit acquis. Avant cette date, ce cas etait un 'allow' delibere
+// (une sollicitation est un premier contact, un echange en cours etait
+// considere comme un contact deja autorise) ; les clubs partenaires exigent
+// desormais que *tout* message passe par Adfoot, sans cette exception.
+await check('en mode mediatise, un echange en cours ne peut plus continuer', 'deny', () =>
   setDoc(doc(player, 'conversations', CONV, 'messages', 'm_mediated'), {
     expediteurId: PLAYER, destinataireId: RECRUITER,
     contenu: 'Suite de notre echange.', estLu: false,
@@ -1174,6 +1177,17 @@ await check("le recruteur assainit le bloc de son offre ancienne", 'allow', () =
     lastUpdated: serverTimestamp(),
   }));
 
+// Trouve par une revue de code le 2026-11-25 : seules les cles et le texte
+// du bloc etaient controles au update, jamais l'identite qu'il porte.
+// L'auteur legitime d'une offre pouvait donc la reassigner a un tiers --
+// l'offre semblait alors publiee par ce tiers sans son accord, et son uid
+// devenait seul admis pour toute correction ou suppression suivante.
+await check("le recruteur ne reassigne pas son offre a un tiers", 'deny', () =>
+  updateDoc(doc(recruiter, 'offres', OFFER), {
+    recruteur: {...offerOwner, uid: RIVAL},
+    lastUpdated: serverTimestamp(),
+  }));
+
 await check("glisser un champ hors modele dans une mise a jour d'offre", 'deny', () =>
   updateDoc(doc(recruiter, 'offres', OFFER), {
     titre: 'Titre',
@@ -1182,6 +1196,15 @@ await check("glisser un champ hors modele dans une mise a jour d'offre", 'deny',
   }));
 
 const eventOwner = {...offerOwner};
+
+// Meme ecart que pour une offre (voir "le recruteur ne reassigne pas son
+// offre a un tiers") : seules les cles et le texte du bloc organisateur
+// etaient controles au update, jamais l'identite qu'il porte.
+await check("l'organisateur ne reassigne pas son evenement a un tiers", 'deny', () =>
+  updateDoc(doc(recruiter, 'events', EVENT), {
+    organisateur: {...eventOwner, uid: RIVAL},
+    lastUpdated: serverTimestamp(),
+  }));
 
 await check("l'organisateur publie un evenement conforme", 'allow', () =>
   setDoc(doc(recruiter, 'events', 'event_new'), {

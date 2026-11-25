@@ -44,6 +44,19 @@ const MAX_VIDEO_UPLOAD_DURATION_SECONDS = parsePositiveIntEnv(
   process.env.MAX_VIDEO_UPLOAD_DURATION_SECONDS,
   180,
 );
+// Un depot qui n a jamais atteint finalizeUpload (reseau coupe, appli tuee en
+// cours de transfert) reste sur status "processing" pour toujours : rien ne
+// le fait plus avancer. Sans ce plafond, ce fantome occupe indefiniment le
+// jeton "upload en cours" du sujet -- avec MAX_CONCURRENT_VIDEO_UPLOADS=1 en
+// recette, un seul depot avorte et plus personne, ni le joueur ni son club,
+// ne peut plus jamais deposer de video pour lui. Le chemin reussi observe en
+// recette finalise en 35 secondes ; 15 minutes laisse une marge large meme
+// sur le pire cas releve ailleurs (optimiseur a froid, ~4 min) sans jamais
+// confondre un depot encore legitimement en cours avec un fantome.
+export const ABANDONED_PROCESSING_MINUTES = parsePositiveIntEnv(
+  process.env.ABANDONED_VIDEO_PROCESSING_MINUTES,
+  15,
+);
 const VIDEO_UPLOAD_ROLE = "joueur";
 
 /**
@@ -174,7 +187,7 @@ function parsePositiveIntEnv(
   return Math.round(parsed);
 }
 
-function timestampToMillis(value: unknown): number {
+export function timestampToMillis(value: unknown): number {
   if (!value || typeof value !== "object") return 0;
   const candidate = value as {toMillis?: () => number};
   return typeof candidate.toMillis === "function" ? candidate.toMillis() : 0;
@@ -286,12 +299,30 @@ function isLiveVideoDoc(doc: VideoDoc | undefined): boolean {
     doc?.isPublic === true;
 }
 
-function isPendingReviewVideo(data: VideoDoc): boolean {
+/**
+ * Un depot sur "processing" dont la fenetre de traitement normale est depuis
+ * longtemps depassee : la session a ete abandonnee avant finalizeUpload (ou
+ * l optimiseur), et plus rien ne la fera jamais avancer.
+ *
+ * @param {VideoDoc} data Document video.
+ * @return {boolean} Vrai si ce depot ne doit plus compter comme actif.
+ */
+export function isAbandonedProcessingSession(data: VideoDoc): boolean {
+  if (data.status !== "processing") return false;
+  const createdAtMs = timestampToMillis(data.createdAt);
+  return Date.now() - createdAtMs >= ABANDONED_PROCESSING_MINUTES * 60 * 1000;
+}
+
+export function isPendingReviewVideo(data: VideoDoc): boolean {
   if (["removed", "rejected", "hidden", "error", "failed", "failure"].includes(data.status ?? "")) {
     return false;
   }
 
   if ((data as Record<string, unknown>)["playerConsentDecision"] === "refused") {
+    return false;
+  }
+
+  if (isAbandonedProcessingSession(data)) {
     return false;
   }
 
@@ -537,7 +568,15 @@ async function assertUploadRateLimits(
     }
 
     const data = (doc.data() ?? {}) as VideoDoc;
-    if (data.status === "processing") {
+    // Un depot que le joueur a deja refuse, ou que personne n a jamais
+    // finalise, n occupe plus le jeton "upload en cours" : voir
+    // isAbandonedProcessingSession et le commentaire sur
+    // ABANDONED_PROCESSING_MINUTES.
+    if (
+      data.status === "processing" &&
+      (data as Record<string, unknown>)["playerConsentDecision"] !== "refused" &&
+      !isAbandonedProcessingSession(data)
+    ) {
       concurrentUploads += 1;
     }
 

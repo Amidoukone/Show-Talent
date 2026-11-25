@@ -9,6 +9,7 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/auth/auth_diagnostics.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/chat/chat_repository.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -638,6 +639,20 @@ class ChatController extends GetxController {
         stackTrace: st,
       );
       if (_isPermissionDenied(error)) {
+        // chat_screen.dart checks the mediated policy before ever calling
+        // sendMessage, so this only fires on a stale client cache (up to
+        // five minutes old -- MessagingPolicyService.fetch's default maxAge)
+        // racing a policy just turned on. Without this check the refusal
+        // reached the generic session-closed handling below, which is wrong:
+        // the account is not revoked, the conversation itself just stopped
+        // being a channel Adfoot allows.
+        final policy = MessagingPolicyService().cached;
+        if (!policy.canOpenConversationWith(
+          normalizedRecipientId,
+          senderUid: normalizedSenderId,
+        )) {
+          throw ChatFlowException('messagingMediatedMessage'.tr);
+        }
         unawaited(_handleProtectedAccessDenied());
         throw ChatFlowException('sessionClosedReconnectMessage'.tr);
       }

@@ -279,6 +279,12 @@ class _VideoStateBadge {
           icon: Icons.visibility_off_outlined,
           color: AdColors.error,
         );
+      case VideoLifecycle.consentRefused:
+        return _VideoStateBadge(
+          label: VideoUiStrings.videoStateConsentRefused,
+          icon: Icons.block_outlined,
+          color: AdColors.error,
+        );
       case VideoLifecycle.failed:
         return _VideoStateBadge(
           label: VideoUiStrings.videoStateFailed,

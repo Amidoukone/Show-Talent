@@ -15,6 +15,7 @@ AppUser _user({
   String status = 'unverified',
   bool minor = false,
   String role = 'joueur',
+  Map<String, dynamic> advancedFacts = const <String, dynamic>{},
 }) {
   return AppUser.fromMap(<String, dynamic>{
     'uid': 'u1',
@@ -25,8 +26,14 @@ AppUser _user({
     'profileVerificationStatus': status,
     'isMinorProfile': minor,
     if (submittedAt != null) 'profileSubmittedAt': submittedAt,
+    ...advancedFacts,
   });
 }
+
+/// Un fait professionnel reel, selon le role -- juste assez pour que
+/// [AppUser.hasAdvancedProfile] passe a vrai.
+const Map<String, dynamic> _playerAdvancedFact = {'positionCodes': ['ST']};
+const Map<String, dynamic> _clubAdvancedFact = {'clubLevel': 'amateur'};
 
 /// Compte les appels, sans Firebase : le widget ne demande qu un geste.
 class _RecordingSubmit {
@@ -50,15 +57,54 @@ Widget _host(Widget child) {
 
 void main() {
   group('la decision de publication est atteignable', () {
-    test('un dossier jamais soumis la reclame', () {
+    test('un dossier jamais soumis, avec un vrai fait, la reclame', () {
       // Le trou que ce widget ferme : `submitProfileForReview` existait dans
       // le depot et personne ne l appelait, donc un compte que nul club n
       // avait declare restait hors annuaire, inconsultable et injoignable,
       // sans aucun geste pour en sortir.
-      expect(ProfileSubmissionNotice.isPendingSubmission(_user()), isTrue);
+      expect(
+        ProfileSubmissionNotice.isPendingSubmission(
+          _user(advancedFacts: _playerAdvancedFact),
+        ),
+        isTrue,
+      );
       // Pour tous les roles, pas seulement pour un joueur declare.
       expect(
-        ProfileSubmissionNotice.isPendingSubmission(_user(role: 'club')),
+        ProfileSubmissionNotice.isPendingSubmission(
+          _user(role: 'club', advancedFacts: _clubAdvancedFact),
+        ),
+        isTrue,
+      );
+    });
+
+    // Recette staging, 2026-11-25 : un joueur (et un club) pouvait soumettre
+    // et publier un dossier ne portant que ce que l'inscription pose seule --
+    // le nom, la date de naissance -- et le bouton restait disponible quel
+    // que soit le role. Rien de lisible par un recruteur n'a jamais ete
+    // exige avant publication.
+    test(
+      'un dossier sans aucun fait professionnel ne peut pas etre soumis',
+      () {
+        expect(ProfileSubmissionNotice.isPendingSubmission(_user()), isFalse);
+        expect(
+          ProfileSubmissionNotice.isPendingSubmission(_user(role: 'club')),
+          isFalse,
+        );
+        expect(
+          ProfileSubmissionNotice.isPendingSubmission(
+            _user(role: 'recruteur'),
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test('un compte fan garde l ancien comportement', () {
+      // `shouldShowAdvancedSection` est faux pour ce role : la notion de
+      // "fait professionnel" ne s'y applique pas, donc l'exigence ne doit
+      // pas non plus s'y appliquer.
+      expect(
+        ProfileSubmissionNotice.isPendingSubmission(_user(role: 'fan')),
         isTrue,
       );
     });
@@ -102,7 +148,7 @@ void main() {
     await tester.pumpWidget(
       _host(
         ProfileSubmissionNotice(
-          user: _user(),
+          user: _user(advancedFacts: _playerAdvancedFact),
           submit: submit.call,
           onSubmitted: () async => refreshed += 1,
         ),
@@ -137,6 +183,24 @@ void main() {
 
     expect(find.byType(FilledButton), findsNothing);
   });
+
+  testWidgets(
+    'un dossier sans fait professionnel ne montre pas le bouton',
+    (tester) async {
+      await tester.pumpWidget(
+        _host(
+          ProfileSubmissionNotice(
+            user: _user(),
+            submit: _RecordingSubmit().call,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.text('Soumettre mon dossier'), findsNothing);
+    },
+  );
 
   group('le rattrapage protege les comptes deja en ligne', () {
     test('l ecran de profil monte la banniere', () {

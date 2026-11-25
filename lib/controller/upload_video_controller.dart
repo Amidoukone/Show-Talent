@@ -693,6 +693,9 @@ class UploadVideoController extends GetxController {
             failedSession.videoPath,
             failedThumbPath ?? failedSession.thumbnailPath,
           );
+          unawaited(
+            _uploadRepository.deleteAbandonedSession(failedSession.sessionId),
+          );
         }
         showErrorToast(_toUserMessage(e));
       }
@@ -913,6 +916,9 @@ class UploadVideoController extends GetxController {
         activeSession.videoPath,
         activeThumbPath ?? activeSession.thumbnailPath,
       );
+      unawaited(
+        _uploadRepository.deleteAbandonedSession(activeSession.sessionId),
+      );
     }
 
     showInfoToast(VideoUiStrings.uploadCancelled);
@@ -1016,6 +1022,7 @@ class UploadVideoController extends GetxController {
       session.videoPath,
       _lastUploadedThumbPath ?? session.thumbnailPath,
     );
+    unawaited(_uploadRepository.deleteAbandonedSession(session.sessionId));
     _lastUploadedThumbPath = null;
   }
 }

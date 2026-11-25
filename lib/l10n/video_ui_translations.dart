@@ -230,6 +230,7 @@ class VideoUiTranslations extends Translations {
     'videoStateUnderReview': 'En validation',
     'videoStateModerated': 'Retirée',
     'videoStateFailed': 'Échec',
+    'videoStateConsentRefused': 'Refusée',
     'videoNotPlayableProcessing':
         'Cette vidéo est encore en cours de traitement.',
     'videoNotPlayableUnderReview':
@@ -240,6 +241,9 @@ class VideoUiTranslations extends Translations {
         'le support si vous pensez qu’il s’agit d’une erreur.',
     'videoNotPlayableFailed':
         'Le traitement de cette vidéo a échoué. Supprimez-la et réessayez.',
+    'videoNotPlayableConsentRefused':
+        'Vous avez refusé cette vidéo déposée par votre club. Elle ne sera '
+        'jamais publiée.',
 
     'uploadMissingRequiredFields':
         'Merci de renseigner une description et une légende.',
@@ -380,6 +384,15 @@ class VideoUiTranslations extends Translations {
 
     'sessionClosedReconnectMessage':
         'Votre session a été fermée. Veuillez vous reconnecter.',
+    // Miroir GetX de messagingMediatedTitle/messagingMediatedMessage
+    // (app_fr.arb) : ChatController n'a pas de BuildContext pour resoudre
+    // AppLocalizations quand il reclasse un permission-denied du cache de
+    // politique de messagerie.
+    'messagingMediatedTitle': 'Les échanges passent par Adfoot',
+    'messagingMediatedMessage':
+        'Pour protéger les joueurs, les messages directs entre comptes sont '
+        'fermés. Écrivez à Adfoot : nous transmettons aux personnes '
+        'concernées et vous recontactons.',
     'chatInvalidConversationIdsMessage':
         'Identifiants de conversation invalides.',
     'chatCannotChatWithSelfMessage':
@@ -946,6 +959,7 @@ class VideoUiTranslations extends Translations {
     'videoStateUnderReview': 'Under review',
     'videoStateModerated': 'Removed',
     'videoStateFailed': 'Failed',
+    'videoStateConsentRefused': 'Refused',
     'videoNotPlayableProcessing': 'This video is still being processed.',
     'videoNotPlayableUnderReview':
         'This video is awaiting admin review. You will be notified once it '
@@ -955,6 +969,9 @@ class VideoUiTranslations extends Translations {
         'support if you think this is a mistake.',
     'videoNotPlayableFailed':
         'Processing this video failed. Delete it and try again.',
+    'videoNotPlayableConsentRefused':
+        'You refused this video submitted by your club. It will never be '
+        'published.',
 
     'uploadMissingRequiredFields':
         'Please fill in a description and a caption.',
@@ -1090,6 +1107,11 @@ class VideoUiTranslations extends Translations {
 
     'sessionClosedReconnectMessage':
         'Your session was closed. Please sign in again.',
+    'messagingMediatedTitle': 'Messages go through Adfoot',
+    'messagingMediatedMessage':
+        'To protect players, direct messages between accounts are closed. '
+        'Write to Adfoot: we pass it on to the people concerned and get '
+        'back to you.',
     'chatInvalidConversationIdsMessage': 'Invalid conversation identifiers.',
     'chatCannotChatWithSelfMessage':
         'You cannot start a conversation with yourself.',

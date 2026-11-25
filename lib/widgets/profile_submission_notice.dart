@@ -50,10 +50,22 @@ class ProfileSubmissionNotice extends StatefulWidget {
   /// Un profil vérifié est traité comme soumis par la projection, parce que
   /// l'administration a tranché, ce qui vaut mieux qu'une soumission ; lui
   /// réclamer le geste serait lui demander de prouver ce qui est déjà prouvé.
+  ///
+  /// Pour joueur/club/recruteur/agent, exige en plus [AppUser.hasAdvancedProfile] :
+  /// sans ce garde-fou, le bouton publiait une fiche ne portant que ce que
+  /// l'inscription pose elle-même (le nom, la date de naissance) — rien qu'un
+  /// recruteur puisse lire — et affichait quand même « Profil avancé » dès
+  /// qu'un seul fait professionnel suivait, sans qu'aucune information reelle
+  /// n'ait jamais ete requise avant publication. `shouldShowAdvancedSection`
+  /// borne l'exigence aux roles ou la notion existe : un compte « fan », qui
+  /// n'en a pas, garde le comportement d'avant.
   static bool isPendingSubmission(AppUser user) {
     if (user.isMinorProfile) return false;
     if (user.profileSubmittedAt != null) return false;
     if (user.profileVerified) return false;
+    if (user.shouldShowAdvancedSection && !user.hasAdvancedProfile) {
+      return false;
+    }
     final status = user.profileVerificationStatus.trim().toLowerCase();
     return status != 'verified' && status != 'pending';
   }

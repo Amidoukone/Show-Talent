@@ -5,6 +5,7 @@ import '../../controller/profile_controller.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/org_football_profile.dart';
 import '../../models/user.dart';
+import '../../utils/contact_redaction.dart';
 import '../../utils/country_codes.dart';
 import '../ad_button.dart';
 import '../ad_feedback.dart';
@@ -207,6 +208,15 @@ class AgentAdvancedFormState extends State<AgentAdvancedForm> {
                 helperText: l10n.advancedFormAgentLicenseHelper,
                 helperMaxLines: 2,
               ),
+              // Ce champ ecrit `agentLicenceNumber`, que la projection
+              // expurge sans avertir avant publication (scanDigitRuns:
+              // false : sa raison d'etre est de porter des chiffres). Sans
+              // ce refus a la saisie, l'agent voyait son numero de licence
+              // disparaitre de sa fiche publique sans un mot.
+              validator: (value) =>
+                  containsContactDetails(value, scanDigitRuns: false)
+                  ? l10n.editProfileContactDetailsValidator
+                  : null,
             ),
             const SizedBox(height: 12),
 

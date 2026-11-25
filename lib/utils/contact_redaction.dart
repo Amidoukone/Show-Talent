@@ -42,6 +42,20 @@ const contactScannedFields = <String>[
   'region',
 ];
 
+/// Champs libres publies dont le texte est controle sans la passe sur les
+/// chiffres.
+///
+/// Identique a `NON_DIGIT_CONTACT_SCANNED_FIELDS` cote serveur, verifie par
+/// le test de parite. Les deux champs sont des identifiants officiels -- un
+/// numero de licence, un numero d'affiliation -- dont la raison d'etre est
+/// de porter des chiffres, comme `remuneration` pour les offres : la passe
+/// sur les suites de chiffres y est desactivee, celle sur les mots-cles
+/// (e-mail, whatsapp...) reste active.
+const nonDigitContactScannedFields = <String>[
+  'clubFederationId',
+  'agentLicenceNumber',
+];
+
 /// Nombre de chiffres a partir duquel une suite devient un numero.
 ///
 /// Huit est la longueur d'un mobile malien. Le seuil est pose a sept pour

@@ -113,13 +113,16 @@ service cloud.firestore {
     // leur claim, qu'une regle ne peut pas lire sur un autre utilisateur. Une
     // liste ecrite par le serveur est la seule designation qui tienne ici.
     //
-    // Le controle porte sur l'ouverture d'une conversation, pas sur l'envoi
-    // dans une conversation existante. Une sollicitation est un premier
-    // contact ; une conversation deja ouverte est un contact deja autorise, et
-    // la couper au milieu d'un echange en cours couterait la confiance de ses
-    // deux participants sans rien proteger. Fermer aussi les anciennes est une
-    // decision distincte, qui demande de prevenir les interesses avant de
-    // couper, et elle n'est pas prise ici.
+    // Le controle portait a l'origine seulement sur l'ouverture d'une
+    // conversation, pas sur l'envoi dans une conversation existante -- pour ne
+    // pas couper un echange deja en cours au moment d'activer le mode. Decide
+    // autrement le 2026-11-25 : l'exigence des clubs partenaires est que
+    // *tout* message passe par Adfoot, sans exception pour un echange deja
+    // ouvert avant l'activation. `conversationPairIsAllowed` couvre donc
+    // desormais aussi l'envoi (voir `/messages/{messageId}` plus bas) ; une
+    // conversation directe deja ouverte entre deux comptes ordinaires cesse
+    // d'accepter de nouveaux messages des l'activation, sans preavis --
+    // l'historique reste lisible, rien n'est supprime.
     function messagingConfig() {
       let path = /databases/$(database)/documents/config/messaging;
       return exists(path) ? get(path).data : {};
@@ -778,10 +781,26 @@ service cloud.firestore {
         currentVideoLikes().hasAll(request.resource.data.likes);
     }
 
+    // Le consentement est reteste ici, pas seulement dans
+    // `canReadExistingVideo()` : celle-ci doit rester permissive pour le
+    // joueur/club/auteur qui lisent leur propre video encore en attente
+    // (c'est ainsi que `ClubVideoConsentNotice` affiche l'apercu avant
+    // reponse), donc son branchement auteur/sujet ne verifie pas le
+    // consentement. `status == "ready"` suffit aujourd'hui en pratique --
+    // `adminSetVideoStatus` refuse d'approuver sans consentement -- mais
+    // c'est la seule garantie, et ces trois actions l'imposent elles-memes
+    // plutot que de ne tenir que sur l'invariant d'un seul autre fichier.
+    // Miroir de `assertCanInteractWithVideo()` (functions/src/actions.ts).
+    function videoConsentGranted() {
+      return resource.data.get("playerConsentRequired", false) != true ||
+        resource.data.get("playerConsentAt", null) != null;
+    }
+
     function canToggleVideoLike() {
       return changesOnly(["likes"]) &&
         signedInAndActive() &&
         resource.data.status == "ready" &&
+        videoConsentGranted() &&
         request.resource.data.likes is list &&
         (canAddVideoLike() || canRemoveVideoLike()) &&
         canReadExistingVideo();
@@ -797,6 +816,7 @@ service cloud.firestore {
       return changesOnly(["shareCount"]) &&
         signedInAndActive() &&
         resource.data.status == "ready" &&
+        videoConsentGranted() &&
         request.resource.data.shareCount is int &&
         request.resource.data.shareCount == currentVideoShareCount() + 1 &&
         canReadExistingVideo();
@@ -818,6 +838,7 @@ service cloud.firestore {
       return changesOnly(["reports", "reportCount"]) &&
         signedInAndActive() &&
         resource.data.status == "ready" &&
+        videoConsentGranted() &&
         request.resource.data.reports is list &&
         request.resource.data.reportCount is int &&
         !(request.auth.uid in currentVideoReports()) &&
@@ -1228,14 +1249,26 @@ service cloud.firestore {
     // l'acces a une cle de map par variable n'a pas la meme garantie de
     // langage que l'acces nomme, et une regle d'autorisation n'est pas
     // l'endroit ou l'eprouver.
+    // L'identite est pinee ici, pas seulement a la creation : sans ce test,
+    // `offerOwnerBlockWriteIsAllowed()` au update laissait passer un bloc
+    // dont seules les cles et le texte etaient controles, jamais l'identite
+    // qu'il porte. Le update rule verifie deja que l'ANCIEN
+    // `resource.data.recruteur.uid` est l'appelant ; sans ce pin sur le
+    // NOUVEAU, l'auteur legitime d'une offre pouvait reecrire `recruteur`
+    // entier pour y mettre l'identite d'un tiers -- l'offre apparaissait
+    // alors publiee par ce tiers, sans son accord, et son uid devenait le
+    // seul `resource.data.recruteur.uid` admis pour la suite, retirant au
+    // vrai auteur tout droit de la modifier ou de la supprimer.
     function offerOwnerBlockIsAllowed() {
-      return request.resource.data.recruteur.keys()
+      return request.resource.data.recruteur.uid == request.auth.uid &&
+        request.resource.data.recruteur.keys()
         .hasOnly(embeddedOwnerKeys()) &&
         embeddedOwnerTextIsAllowed(request.resource.data.recruteur);
     }
 
     function eventOwnerBlockIsAllowed() {
-      return request.resource.data.organisateur.keys()
+      return request.resource.data.organisateur.uid == request.auth.uid &&
+        request.resource.data.organisateur.keys()
         .hasOnly(embeddedOwnerKeys()) &&
         embeddedOwnerTextIsAllowed(request.resource.data.organisateur);
     }
@@ -1316,6 +1349,12 @@ service cloud.firestore {
         request.resource.data.keys().hasOnly(offerKeys()) &&
         opportunityTextIsAllowed('localisation') &&
         opportunityFieldIsAllowed('remuneration', false) &&
+        // Jamais scannee pour les chiffres (comme remuneration) : c'est une
+        // URL Storage, et un jeton legitime peut contenir une suite de
+        // chiffres aussi longue qu'un numero par coincidence. Les mots-cles
+        // (e-mail, whatsapp...) restent interdits -- titre/description ne
+        // sont pas les seuls champs libres de ce document.
+        opportunityFieldIsAllowed('pieceJointeUrl', false) &&
         offerOwnerBlockIsAllowed();
       allow update: if signedInAndActive() &&
         (
@@ -1324,6 +1363,7 @@ service cloud.firestore {
             writtenKeysAreAllowed(offerKeys()) &&
             opportunityTextIsAllowed('localisation') &&
             opportunityFieldIsAllowed('remuneration', false) &&
+            opportunityFieldIsAllowed('pieceJointeUrl', false) &&
             offerOwnerBlockWriteIsAllowed()
           ) ||
           canMutateOfferCandidates() ||
@@ -1339,6 +1379,11 @@ service cloud.firestore {
         request.resource.data.organisateur.uid == request.auth.uid &&
         request.resource.data.keys().hasOnly(eventKeys()) &&
         opportunityTextIsAllowed('lieu') &&
+        // Memes URLs Storage que pieceJointeUrl sur une offre : jamais
+        // scannees pour les chiffres, seulement pour les mots-cles de
+        // contact direct.
+        opportunityFieldIsAllowed('streamingUrl', false) &&
+        opportunityFieldIsAllowed('flyerUrl', false) &&
         eventOwnerBlockIsAllowed();
       allow update: if signedInAndActive() &&
         (
@@ -1346,6 +1391,8 @@ service cloud.firestore {
             resource.data.organisateur.uid == request.auth.uid &&
             writtenKeysAreAllowed(eventKeys()) &&
             opportunityTextIsAllowed('lieu') &&
+            opportunityFieldIsAllowed('streamingUrl', false) &&
+            opportunityFieldIsAllowed('flyerUrl', false) &&
             eventOwnerBlockWriteIsAllowed()
           ) ||
           canMutateEventParticipants() ||
@@ -1435,6 +1482,12 @@ service cloud.firestore {
           isConversationMember(conversationId) &&
           !isCurrentUserMinor() &&
           conversationParticipantsCanMessage(
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.utilisateurIds
+          ) &&
+          // En mode mediatise, un echange deja ouvert avant l'activation ne
+          // garde pas un droit acquis a continuer : voir le commentaire sur
+          // `messagingConfig()` plus haut.
+          conversationPairIsAllowed(
             get(/databases/$(database)/documents/conversations/$(conversationId)).data.utilisateurIds
           ) &&
           request.resource.data.expediteurId == request.auth.uid &&

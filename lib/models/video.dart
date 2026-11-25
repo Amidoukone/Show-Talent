@@ -202,6 +202,21 @@ enum VideoLifecycle {
   /// about a human judging it.
   moderated,
 
+  /// A club deposited this on the player, and the player refused it.
+  ///
+  /// Terminal, and deliberately distinct from [moderated]: the decision is
+  /// the player's own, not an admin's, and `adminSetVideoStatus` refuses to
+  /// approve a video without the player's consent, so this can never advance
+  /// to [underReview] or [live] on its own. Without this state a refused
+  /// club video stayed on [processing] forever -- recette staging,
+  /// 2026-11-25: shown as "en cours de traitement" to the very player who had
+  /// just refused it, with no playable asset and nothing left to wait for.
+  ///
+  /// The document is never deleted on refusal (see `ClubVideoConsentNotice`),
+  /// so this state can linger indefinitely by design -- it is the intended
+  /// terminal read of that choice, not a bug to clean up.
+  consentRefused,
+
   /// Optimization or moderation ended badly. Terminal.
   failed,
 }
@@ -259,6 +274,12 @@ class Video {
   final List<VideoSource> sources;
   final VideoPlaybackContract? playback;
 
+  /// La reponse du joueur montre a une video deposee par son club :
+  /// `"accepted"`, `"refused"`, ou absente tant qu'il ne s'est pas prononce.
+  /// `null` pour une video que le joueur a deposee lui-meme, qui n'a jamais
+  /// besoin de cette reponse.
+  final String? playerConsentDecision;
+
   Video({
     required this.id,
     required this.videoUrl,
@@ -277,6 +298,7 @@ class Video {
     this.optimized = false,
     this.sources = const [],
     this.playback,
+    this.playerConsentDecision,
   }) : likes = List<String>.unmodifiable(likes),
        reports = List<String>.unmodifiable(reports);
 
@@ -319,6 +341,7 @@ class Video {
       optimized: optimized,
       sources: sources,
       playback: playback,
+      playerConsentDecision: playerConsentDecision,
     );
   }
 
@@ -387,6 +410,14 @@ class Video {
     if (_moderatedStatuses.contains(normalizedStatus) ||
         _moderatedStatuses.contains(normalizedModeration)) {
       return VideoLifecycle.moderated;
+    }
+    // Also before the `optimized`/`processing` fallback: a club upload the
+    // player refused stays on whatever `status` the upload stalled or
+    // finished at (`processing` if it never reached the optimizer,
+    // `under_review` if it did) — moderation will never approve it either
+    // way, so neither of those readings is honest.
+    if ((playerConsentDecision ?? '').trim().toLowerCase() == 'refused') {
+      return VideoLifecycle.consentRefused;
     }
     if (normalizedStatus == 'under_review' || optimized) {
       return VideoLifecycle.underReview;
@@ -507,6 +538,9 @@ class Video {
       optimized: map['optimized'] == true,
       sources: mergedSources,
       playback: playback,
+      playerConsentDecision: readString(map['playerConsentDecision']).isEmpty
+          ? null
+          : readString(map['playerConsentDecision']),
     );
   }
 
@@ -535,6 +569,8 @@ class Video {
       'optimized': optimized,
       'sources': sources.map((source) => source.toMap()).toList(),
       if (playback != null) 'playback': playback!.toMap(),
+      if (playerConsentDecision != null)
+        'playerConsentDecision': playerConsentDecision,
     };
   }
 

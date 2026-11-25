@@ -1074,6 +1074,14 @@ class ProfileRepository {
             fetchedCount: 0,
           );
         }
+        // Rules' `allow list` on /videos statically requires the query to
+        // constrain `publicFeedVisible` whenever the rule itself tests it --
+        // a query missing this where-clause is refused outright,
+        // independently of what the matched documents actually contain. The
+        // non-minor branch below already adds it; without it here too, this
+        // branch alone fails every time with permission-denied and an
+        // approved minor's video grid never loads for anyone but the player.
+        query = query.where('publicFeedVisible', isEqualTo: true);
       } else {
         // A club can author videos of several audiences. This constraint
         // proves the public audience to Rules for both OR branches.

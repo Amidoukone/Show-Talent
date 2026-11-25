@@ -296,6 +296,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           VideoUiStrings.videoStateModerated,
           VideoUiStrings.videoNotPlayableModerated,
         );
+      case VideoLifecycle.consentRefused:
+        AdFeedback.error(
+          VideoUiStrings.videoStateConsentRefused,
+          VideoUiStrings.videoNotPlayableConsentRefused,
+        );
       case VideoLifecycle.failed:
         AdFeedback.error(
           VideoUiStrings.videoStateFailed,

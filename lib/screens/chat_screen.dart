@@ -13,6 +13,7 @@ import 'package:adfoot/models/contact_intake.dart';
 import 'package:adfoot/models/message_converstion.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/contact_intake_feedback_service.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import '../controller/chat_controller.dart';
 import '../models/user.dart';
 import '../theme/ad_colors.dart';
@@ -722,6 +723,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           l10n.profileMessagingDisabledTitle,
           l10n.chatComposerBlockedHint,
         );
+        return;
+      }
+
+      // Un echange deja ouvert avant l'activation du mode mediatise n'a pas
+      // de droit acquis a continuer (firestore.rules, 2026-11-25) : le
+      // serveur refuse desormais aussi l'envoi, pas seulement l'ouverture.
+      // Sans ce controle, le refus arrivait comme un `permission-denied`
+      // generique, traite par ailleurs comme une session perimee -- un
+      // message qui n'a rien a voir avec la vraie raison et qui pousse
+      // l'utilisateur a se reconnecter pour rien.
+      final policy = await MessagingPolicyService().fetch();
+      if (!policy.canOpenConversationWith(recipientId, senderUid: senderId)) {
+        AdFeedback.info(l10n.messagingMediatedTitle, l10n.messagingMediatedMessage);
         return;
       }
 

@@ -149,6 +149,53 @@ class UploadVideoRepository {
     ]);
   }
 
+  /// Supprime le document Firestore d'une session qui n'a jamais atteint
+  /// `finalizeUpload` (coupure reseau, appli fermee pendant le transfert,
+  /// annulation par l'utilisateur).
+  ///
+  /// `createUploadSession` pose ce document avant tout transfert de fichier,
+  /// avec `status: "processing"`. Jusqu'ici, un echec plus tard dans le flux
+  /// ne nettoyait que le Storage (`deletePartialUpload`) : le document restait
+  /// pour toujours sur "processing", visible sur la fiche du sujet comme une
+  /// video illisible et eternellement "en cours de traitement" -- et comptant
+  /// contre son plafond d'uploads en cours, bloquant tout nouveau depot pour
+  /// lui tant que personne ne le nettoyait.
+  ///
+  /// Relu juste avant la suppression, dans la meme transaction : un client
+  /// lent peut arriver ici alors que le serveur a entre-temps fini de
+  /// finaliser (ou meme d'approuver) cette meme session, et effacer une video
+  /// publiee serait bien pire que laisser, dans ce cas rare, le fantome que
+  /// cet appel visait a nettoyer.
+  Future<void> deleteAbandonedSession(String videoId) async {
+    final trimmedId = videoId.trim();
+    if (trimmedId.isEmpty) return;
+
+    try {
+      await _firestore.runTransaction((transaction) async {
+        final snap = await transaction.get(_videoDoc(trimmedId));
+        if (!snap.exists) return;
+
+        final data = snap.data();
+        // `finalizedAt` est le marqueur exact que `finalizeUpload` pose cote
+        // serveur (isFinalizedUploadSession, upload_session.ts) : sans lui,
+        // une erreur tardive et sans rapport (ex. nettoyage des fichiers
+        // locaux, apres une finalisation pourtant reussie) supprimerait une
+        // video qui vient tout juste d'etre acceptee.
+        final isUnfinalizedProcessingSession =
+            data?['status']?.toString() == 'processing' &&
+            data?['optimized'] != true &&
+            data?['finalizedAt'] == null;
+        if (isUnfinalizedProcessingSession) {
+          transaction.delete(snap.reference);
+        }
+      });
+    } catch (_) {
+      // Best-effort : un nettoyage qui echoue laisse au pire le fantome que
+      // cet appel visait a retirer. L'echec d'upload lui-meme a deja ete
+      // signale a l'utilisateur ailleurs.
+    }
+  }
+
   Future<void> _deleteIfPresent(Reference ref) async {
     try {
       await ref.delete();

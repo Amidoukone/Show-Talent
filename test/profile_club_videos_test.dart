@@ -45,6 +45,28 @@ void main() {
       expect(repository, contains("Filter('playerUid', isEqualTo: uid)"));
     });
 
+    // Trouve par une revue de code le 2026-11-25 : la branche mineure
+    // n'ajoutait pas ce filtre, alors que `allow list` sur /videos l'exige
+    // des que la regle teste `publicFeedVisible` -- une requete qui ne le
+    // contraint pas est refusee en bloc par Firestore, independamment de ce
+    // que les documents portent reellement. Sans lui, la grille video d'un
+    // mineur approuve ne se chargeait jamais pour personne d'autre que lui.
+    test(
+      'le filtre publicFeedVisible s applique aussi a la branche mineure',
+      () {
+        final start = repository.indexOf('isMinorProfile\'] == true');
+        expect(start, isNonNegative);
+        final branch = repository.substring(
+          start,
+          repository.indexOf("query = query.orderBy('updatedAt'", start),
+        );
+        expect(
+          branch,
+          contains("query.where('publicFeedVisible', isEqualTo: true)"),
+        );
+      },
+    );
+
     test('les quatre index que la disjonction demande sont declares', () {
       // C'est le vrai risque de cette requete : l emulateur repond sans index,
       // donc seule cette verification attrape une combinaison manquante avant

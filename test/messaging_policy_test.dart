@@ -157,24 +157,28 @@ void main() {
       expect(rules, contains('function conversationPairIsAllowed('));
     });
 
-    test('la regle ferme l ouverture et non l envoi', () {
-      // Une sollicitation est un premier contact ; un echange en cours est un
-      // contact deja autorise. Couper le second au milieu d'une conversation
-      // couterait la confiance de ses deux participants sans rien proteger.
+    test('la regle ferme l ouverture et l envoi', () {
+      // Decide le 2026-11-25 : les clubs partenaires exigent que *tout*
+      // message passe par Adfoot, y compris dans un echange ouvert avant
+      // l'activation du mode mediatise. Avant cette date, seule l'ouverture
+      // d'une nouvelle conversation etait fermee -- voir le commentaire sur
+      // `messagingConfig()`.
       final conversations = rules.substring(
         rules.indexOf('match /conversations/{conversationId}'),
         rules.indexOf('match /messages/{messageId}'),
       );
       expect(conversations, contains('conversationPairIsAllowed('));
 
-      final messages = rules.substring(
-        rules.indexOf('match /messages/{messageId}'),
-        rules.indexOf('match /blocks/{blockId}'),
+      final messageCreate = rules.substring(
+        rules.indexOf('allow create:', rules.indexOf('match /messages/{messageId}')),
+        rules.indexOf('allow update:', rules.indexOf('match /messages/{messageId}')),
       );
       expect(
-        messages.contains('conversationPairIsAllowed('),
-        isFalse,
-        reason: 'le mode mediatise ne doit pas couper un echange en cours',
+        messageCreate,
+        contains('conversationPairIsAllowed('),
+        reason:
+            'un echange deja ouvert avant l activation ne doit pas garder '
+            'le droit d en envoyer de nouveaux',
       );
     });
   });

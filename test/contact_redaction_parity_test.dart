@@ -18,13 +18,13 @@ import 'package:flutter_test/flutter_test.dart';
 /// `test/functions/contact-redaction.test.mjs`.
 String _read(String path) => File(path).readAsStringSync();
 
-List<String> _serverFieldList(String source) {
+List<String> _serverFieldList(String source, String constantName) {
   final match = RegExp(
-    r'export const CONTACT_SCANNED_FIELDS = \[(.*?)\]',
+    'const $constantName = \\[(.*?)\\]',
     dotAll: true,
   ).firstMatch(source);
 
-  expect(match, isNotNull, reason: 'CONTACT_SCANNED_FIELDS a disparu');
+  expect(match, isNotNull, reason: '$constantName a disparu');
 
   return RegExp('"([^"]+)"')
       .allMatches(match!.group(1)!)
@@ -37,8 +37,26 @@ void main() {
   final client = _read('lib/utils/contact_redaction.dart');
 
   test('la liste des champs controles est identique des deux cotes', () {
-    expect(_serverFieldList(server), contactScannedFields);
+    expect(
+      _serverFieldList(server, 'CONTACT_SCANNED_FIELDS'),
+      contactScannedFields,
+    );
   });
+
+  // Trouve par une revue de code le 2026-11-25 : cette seconde liste
+  // (identifiants officiels, jamais scannes pour les chiffres) n'avait
+  // aucun miroir cote client, et ce test de parite ne la regardait pas non
+  // plus -- exactement le trou que ce fichier existe pour fermer, pour la
+  // moitie des champs controles.
+  test(
+    'la liste des champs sans la passe sur les chiffres est identique des deux cotes',
+    () {
+      expect(
+        _serverFieldList(server, 'NON_DIGIT_CONTACT_SCANNED_FIELDS'),
+        nonDigitContactScannedFields,
+      );
+    },
+  );
 
   test('le seuil de chiffres est le meme des deux cotes', () {
     final match = RegExp(r'const PHONE_MIN_DIGITS = (\d+);').firstMatch(server);
