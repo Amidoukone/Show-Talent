@@ -10,7 +10,6 @@ import '../l10n/generated/app_localizations.dart';
 import '../models/user.dart';
 import '../services/auth/auth_session_service.dart';
 import '../services/messaging_policy_service.dart';
-import '../services/users/user_repository.dart';
 import '../theme/ad_colors.dart';
 import '../theme/ad_tokens.dart';
 import '../widgets/ad_app_bar.dart';
@@ -62,14 +61,24 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     setState(() => _isOpeningConversation = true);
     final l10n = AppLocalizations.of(context)!;
     try {
-      final policy = await MessagingPolicyService().fetch(maxAge: Duration.zero);
+      // The cached policy is good enough here: it's kept fresh on app start
+      // and the FAB label above already renders off it with no fetch at all.
+      // Forcing a fresh server read on every tap added a full round trip to
+      // a path users described as slow to open.
+      final policy = await MessagingPolicyService().fetch();
       if (!mounted) return;
       if (!policy.mediatedOnly || policy.isSupport(user.uid)) {
         await Get.to(() => const SelectUserScreen());
         return;
       }
       final uid = policy.supportUid;
-      final support = uid == null ? null : await UserRepository().fetchPublicUserById(uid);
+      // Support's identity rarely changes, so the directory cache (already
+      // warm after any earlier visit to this screen, see usersById below)
+      // answers most taps with no network call at all.
+      if (uid != null) {
+        await userController.ensurePublicUsers([uid]);
+      }
+      final support = uid == null ? null : userController.usersCache[uid];
       if (!mounted) return;
       if (support == null) {
         AdFeedback.warning(l10n.profileMessagingErrorTitle, l10n.selectUserConversationUnavailableMessage);
@@ -415,7 +424,12 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
 
   String _formatDateOrTime(DateTime? dateTime) {
     if (dateTime == null) {
-      return AppLocalizations.of(context)!.conversationsUnknownDate;
+      // No message has been sent yet -- the conversation document exists
+      // but genuinely has no date to report. "Inconnue" read as broken, not
+      // as "not sent yet"; showing nothing here reads as "not sent yet",
+      // and the moment it is, this becomes a real time (lastMessageDate is
+      // set in the same write as the first message).
+      return '';
     }
 
     final now = DateTime.now();
