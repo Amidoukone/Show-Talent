@@ -431,6 +431,8 @@ export const confirmClubLink = onCall(
         ...accepted,
         ...(alreadySubmitted ? {} : {
           profileSubmittedAt: fieldValue.serverTimestamp(),
+          ...(!verified && playerSnapshot.get("isMinorProfile") !== true ?
+            {profileVerificationStatus: "pending"} : {}),
         }),
         currentClubName: data["clubName"] ?? null,
         clubAffiliation: {

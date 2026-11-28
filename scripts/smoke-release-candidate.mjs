@@ -48,12 +48,24 @@ try {
     const ref = adminDb.collection('users').doc(playerUid);
     batch.set(ref, {uid: playerUid, nom: 'Temporary release fixture', role: 'joueur',
       authDisabled: false, estActif: true, emailVerified: true, profilePublic: true,
-      ...(minor ? {} : {profileSubmittedAt: new Date()}),
+      ...(minor ? {} : {profileSubmissionRequired: true, profileSubmittedAt: new Date()}),
       allowMessages: !minor, minorProfileApproved: minor, positionCodes: ['ST'],
       nationalities: ['ML'], openToOpportunities: true});
     batch.set(ref.collection('private').doc('contact'), {birthDate: new Date(birthDate)});
     await batch.commit();
   }
+  const adultRef = adminDb.collection('users').doc(adultUid);
+  let queued = false;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if ((await adultRef.get()).get('profileVerificationStatus') === 'pending') {
+      queued = true;
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  assert.ok(queued, 'Submitted profile did not enter the admin queue');
+  assert.equal((await adminDb.collection('public_profiles').doc(adultUid).get()).exists, false);
+  await adultRef.update({profileVerified: true, profileVerificationStatus: 'verified'});
   await adminDb.collection('videos').doc(videoId).set({uid: adultUid, status: 'ready',
     approvedAt: new Date(), updatedAt: new Date()});
   // Exercise the deployed triggers, without writing their derived fields.
@@ -70,9 +82,20 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
   assert.ok(ready, 'Deployed profile/search/video triggers did not converge');
-  await setDoc(doc(clientDb, 'conversations', conversationId), {
+  const conversation = {
     utilisateurIds: [uid, adultUid], readableBy: [uid, adultUid], lastMessageDate: new Date(),
-  });
+  };
+  const conversationRef = doc(clientDb, 'conversations', conversationId);
+  const messaging = await adminDb.doc('config/messaging').get();
+  if (messaging.get('mediatedOnly') === true) {
+    await assert.rejects(setDoc(conversationRef, conversation), (error) => error.code === 'permission-denied');
+    console.log('mediated direct conversation: denied as expected');
+    // Existing threads stay visible when mediation is enabled. Seed only
+    // this disposable thread to exercise the inbox query below.
+    await adminDb.collection('conversations').doc(conversationId).set(conversation);
+  } else {
+    await setDoc(conversationRef, conversation);
+  }
   const checks = [
     ['directory', query(collection(clientDb, 'public_profiles'), where('isMinorProfile', '==', false), limit(5))],
     ['talents', query(collection(clientDb, 'public_profiles'), where('isSearchable', '==', true), where('isMinorProfile', 'in', [false, true]), limit(5))],

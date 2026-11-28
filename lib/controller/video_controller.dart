@@ -124,20 +124,7 @@ class VideoController extends GetxController {
 
   Completer<void>? _fetchLock;
 
-  /// Releases the in-flight guard without ever surfacing an error.
-  ///
-  /// [_fetchLock] is only ever read as a boolean ("is a page already being
-  /// fetched?"): nothing awaits its future. Completing it with
-  /// `completeError` therefore produced a rejection with no listener — an
-  /// unhandled asynchronous error, which `runZonedGuarded` in main() routes
-  /// to `AppBootstrap.reportZoneError` and Crashlytics records as **fatal**.
-  /// Every feed page that failed for an entirely ordinary reason (offline,
-  /// a permission-denied while the session was being revoked) was booked as
-  /// a crash, and the failure the user actually saw was drowned in it.
-  ///
-  /// Completing from a single place also removes the second hazard: the old
-  /// code completed inside `try` and completed *again* from `catch` whenever
-  /// anything after the first completion threw, which is a StateError.
+  /// A waiting refresh can proceed even when the previous read failed.
   void _releaseFetchLock() {
     final lock = _fetchLock;
     if (lock != null && !lock.isCompleted) {
@@ -319,14 +306,12 @@ class VideoController extends GetxController {
               try {
                 final incoming = batch.videos;
 
-                if (incoming.isEmpty) return;
-
-                final merged = _applyLiveWindow(incoming);
-                if (merged.isEmpty) return;
+                final merged = _applyLiveWindow(incoming, complete: batch.isComplete, cursor: batch.cursor);
 
                 if (_lastCursor == null && batch.cursor != null) {
                   _lastCursor = batch.cursor;
                 }
+                if (merged.isEmpty) return;
 
                 final safeIndex = currentIndex.value
                     .clamp(0, merged.length - 1)
@@ -389,13 +374,28 @@ class VideoController extends GetxController {
     try {
       // Read before the ordering needs it, and alongside the network call
       // rather than after it, so it costs nothing on the critical path.
+      final revision = _liveMembershipRevision;
       final watchedLoaded = _watched.ensureLoaded();
       final page = await _videoRepository.fetchReadyVideosPage(
         limit: _limit,
         startAfter: !isRefresh ? _lastCursor : null,
       );
       await watchedLoaded;
+      if (revision != _liveMembershipRevision) return false;
+      if (isRefresh) {
+        await videoManager.disposeAllForContext(contextKey);
+        if (revision != _liveMembershipRevision) return false;
+        _clearPendingLiveHead();
+        _forgetKnownVideoIds();
+        _localVideoState.clear();
+        _lastCursor = page.cursor;
+        hasMoreVideos.value = page.fetchedCount >= _limit;
+      }
       if (page.fetchedCount == 0) {
+        if (isRefresh) {
+          currentIndex.value = -1;
+          videoList.clear();
+        }
         hasMoreVideos.value = false;
         return false;
       }
@@ -407,8 +407,8 @@ class VideoController extends GetxController {
       _markVideoIdsKnown(fetched);
 
       if (isRefresh) {
-        _clearPendingLiveHead();
         videoList.assignAll(hydrateAll(_watchedAwareOrder(fetched)));
+        currentIndex.value = fetched.isEmpty ? -1 : 0;
       } else {
         final currentIds = videoList.map((v) => v.id).toSet();
         final incoming = fetched
@@ -455,28 +455,9 @@ class VideoController extends GetxController {
     if (!enableFeedFetch) {
       return false;
     }
-    try {
-      await videoManager.disposeAllForContext(contextKey);
-      _clearPendingLiveHead();
-      // A full refresh is a clean slate: nothing local outlives it, pending
-      // or not — including what this session had been told about, since the
-      // feed those ids described no longer exists.
-      _forgetKnownVideoIds();
-      _localVideoState.clear();
-      _lastCursor = null;
-      hasMoreVideos.value = true;
-      currentIndex.value = -1;
-      videoList.clear();
-      return await fetchPaginatedVideos(isRefresh: true);
-    } catch (e, st) {
-      AppLogger.warning(
-        '❌ refreshVideos error: $e',
-        source: 'VideoController.refreshVideos',
-        error: e,
-        stackTrace: st,
-      );
-      return false;
-    }
+    final inFlight = _fetchLock;
+    if (inFlight != null && !inFlight.isCompleted) await inFlight.future;
+    return fetchPaginatedVideos(isRefresh: true);
   }
 
   Future<bool> refreshVideosKeepingFeed() async {
@@ -491,14 +472,17 @@ class VideoController extends GetxController {
     _fetchLock = Completer<void>();
 
     try {
+      final revision = _liveMembershipRevision;
       final watchedLoaded = _watched.ensureLoaded();
       final page = await _videoRepository.fetchReadyVideosPage(limit: _limit);
       await watchedLoaded;
+      if (revision != _liveMembershipRevision) return false;
       final fetched = page.videos;
       _releaseSettledLocalState(fetched);
       _markVideoIdsKnown(fetched);
 
       await videoManager.disposeAllForContext(contextKey);
+      if (revision != _liveMembershipRevision) return false;
       _clearPendingLiveHead();
       _lastCursor = page.cursor;
       hasMoreVideos.value = page.fetchedCount >= _limit;
@@ -983,7 +967,43 @@ class VideoController extends GetxController {
     );
   }
 
-  List<Video> _applyLiveWindow(List<Video> incoming) {
+  int _liveMembershipRevision = 0;
+  bool? _lastWindowComplete;
+  Set<String> _lastLiveIds = {};
+  List<Video> _applyLiveWindow(List<Video> incoming, {bool complete = false, VideoFeedCursor? cursor}) {
+    final ids = incoming.map((video) => video.id).toSet();
+    if (_lastWindowComplete != complete || !setEquals(_lastLiveIds, ids)) {
+      _liveMembershipRevision++;
+    }
+    _lastWindowComplete = complete;
+    final removed = (complete
+        ? {...videoList.map((video) => video.id), ..._pendingLiveHead.map((video) => video.id)}
+        : _lastLiveIds).difference(ids);
+    if (!complete && removed.isNotEmpty) {
+      // A full window can drop a still-public video when a newer one arrives.
+      // Paging can recover it, while a withdrawn video stays outside the query.
+      final loaded = {...videoList.map((v) => v.id), ..._pendingLiveHead.map((v) => v.id)};
+      if (removed.any(loaded.contains)) {
+        hasMoreVideos.value = true;
+        if (_lastLiveIds.every(loaded.contains) && cursor != null) _lastCursor = cursor;
+      }
+    }
+    _lastLiveIds = ids;
+    if (removed.isNotEmpty) {
+      final index = currentIndex.value;
+      final activeId = index >= 0 && index < videoList.length ? videoList[index].id : null;
+      videoList.removeWhere((video) => removed.contains(video.id));
+      _pendingLiveHead.removeWhere((video) => removed.contains(video.id));
+      pendingLiveCount.value = _pendingLiveHead.length;
+      _knownVideoIds.removeAll(removed);
+      _localVideoState.removeWhere((id, _) => removed.contains(id));
+      final retainedIndex = videoList.indexWhere((video) => video.id == activeId);
+      currentIndex.value = videoList.isEmpty ? -1 : retainedIndex >= 0 ? retainedIndex : index.clamp(0, videoList.length - 1).toInt();
+    }
+    if (incoming.isEmpty) {
+      if (complete) _lastCursor = null;
+      return videoList.toList();
+    }
     _releaseSettledLocalState(incoming);
 
     final existing = videoList.toList();
@@ -1131,8 +1151,8 @@ class VideoController extends GetxController {
   }
 
   @visibleForTesting
-  List<Video> applyLiveWindowForTests(List<Video> incoming) {
-    return _applyLiveWindow(incoming);
+  List<Video> applyLiveWindowForTests(List<Video> incoming, {bool complete = false}) {
+    return _applyLiveWindow(incoming, complete: complete);
   }
 
   @visibleForTesting

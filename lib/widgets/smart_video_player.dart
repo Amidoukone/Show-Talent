@@ -14,6 +14,8 @@ import 'package:video_player/video_player.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'package:adfoot/controller/favorite_controller.dart';
+import 'package:adfoot/l10n/generated/app_localizations.dart';
+import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:adfoot/controller/follow_controller.dart';
 import 'package:adfoot/utils/football_vocabulary_labels.dart';
 import 'package:adfoot/screens/add_video.dart';
@@ -1415,8 +1417,9 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
       // de talents : jamais d'affordance speculative sur un sujet pas encore
       // resolu, pour ne pas ouvrir une feuille qu'une ecriture refusera.
       final canBookmarkSubject = favoriteController != null &&
-          subjectPlayer != null &&
-          favoriteController.canFavoriteTarget(subjectPlayer);
+          favoriteController.canUseFavorites && subjectPlayerUid.isNotEmpty &&
+          subjectPlayerUid != currentUser.uid && !favoriteController.isBlockedPlayer(subjectPlayerUid) &&
+          (subjectPlayer == null || favoriteController.canFavoriteTarget(subjectPlayer));
       final isFavorited = canBookmarkSubject
           ? favoriteController.isFavorite(subjectPlayerUid)
           : false;
@@ -1444,12 +1447,22 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
         isFavorited: isFavorited,
         onToggleFavorite: canBookmarkSubject
             ? () async {
+                if (subjectPlayer == null) {
+                  await userController.ensurePublicUsers([subjectPlayerUid]);
+                  if (!mounted || _isDisposed) return;
+                }
+                final resolvedPlayer = subjectPlayer ?? userController.usersCache[subjectPlayerUid];
+                if (resolvedPlayer == null || !favoriteController.canFavoriteTarget(resolvedPlayer)) {
+                  final l10n = AppLocalizations.of(context)!;
+                  AdFeedback.info(l10n.favoritesUnavailablePlayerTitle, l10n.favoritesUnavailablePlayerMessage);
+                  return;
+                }
                 await _videoManager.pauseAll(widget.contextKey);
                 if (!mounted || _isDisposed) return;
                 await showFavoritePlayerSheet(
                   context,
                   playerUid: subjectPlayerUid,
-                  player: subjectPlayer,
+                  player: resolvedPlayer,
                   controller: favoriteController,
                 );
                 if (mounted && !_isDisposed) {

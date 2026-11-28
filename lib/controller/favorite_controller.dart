@@ -105,8 +105,7 @@ class FavoriteController extends GetxController {
           (target.isPublishedProfile || target.minorProfileApproved) &&
           target.profilePublic;
     }
-    return target.profilePublic &&
-        (target.isPublishedProfile || target.hasSubmittedProfileForReview);
+    return target.isAdultProfilePublishedForFavorites;
   }
 
   bool isFavorite(String playerUid) {

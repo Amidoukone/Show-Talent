@@ -4,10 +4,19 @@ import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/user.dart';
 
 import 'package:adfoot/widgets/profile_submission_notice.dart';
+import 'package:adfoot/widgets/profile_editor_actions.dart';
+import 'package:adfoot/controller/profile_controller.dart';
+import 'package:adfoot/screens/edit_advanced_profile_screen.dart';
+import 'package:adfoot/screens/edit_profil_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String _read(String path) => File(path).readAsStringSync();
+
+class _EditorController extends Fake implements ProfileController {
+  @override
+  AppUser? get user => null;
+}
 
 AppUser _user({
   DateTime? submittedAt,
@@ -25,15 +34,21 @@ AppUser _user({
     'profileVerified': verified,
     'profileVerificationStatus': status,
     'isMinorProfile': minor,
-    if (submittedAt != null) 'profileSubmittedAt': submittedAt,
+    'profileSubmittedAt': ?submittedAt,
     ...advancedFacts,
   });
 }
 
 /// Un fait professionnel reel, selon le role -- juste assez pour que
 /// [AppUser.hasAdvancedProfile] passe a vrai.
-const Map<String, dynamic> _playerAdvancedFact = {'positionCodes': ['ST']};
-const Map<String, dynamic> _clubAdvancedFact = {'clubLevel': 'amateur'};
+const Map<String, dynamic> _playerAdvancedFact = {
+  'positionCodes': ['ST'],
+  'currentClubName': 'FC Test',
+};
+const Map<String, dynamic> _clubAdvancedFact = {
+  'clubLevel': 'amateur',
+  'ligue': 'Ligue test',
+};
 
 /// Compte les appels, sans Firebase : le widget ne demande qu un geste.
 class _RecordingSubmit {
@@ -91,9 +106,7 @@ void main() {
           isFalse,
         );
         expect(
-          ProfileSubmissionNotice.isPendingSubmission(
-            _user(role: 'recruteur'),
-          ),
+          ProfileSubmissionNotice.isPendingSubmission(_user(role: 'recruteur')),
           isFalse,
         );
       },
@@ -185,22 +198,104 @@ void main() {
   });
 
   testWidgets(
-    'un dossier sans fait professionnel ne montre pas le bouton',
+    'un dossier incomplet reste visible avec une soumission désactivée',
     (tester) async {
+      final submit = _RecordingSubmit();
+      await tester.pumpWidget(
+        _host(ProfileSubmissionNotice(user: _user(), submit: submit.call)),
+      );
+      final button = find.widgetWithText(FilledButton, 'Soumettre mon dossier');
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      expect(find.text('Votre fiche n’est pas encore publiée'), findsOneWidget);
+      await tester.tap(button);
+      expect(submit.calls, 0);
       await tester.pumpWidget(
         _host(
           ProfileSubmissionNotice(
-            user: _user(),
-            submit: _RecordingSubmit().call,
+            user: _user(advancedFacts: _playerAdvancedFact),
+            submit: submit.call,
           ),
         ),
       );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(FilledButton), findsNothing);
-      expect(find.text('Soumettre mon dossier'), findsNothing);
+      expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
     },
   );
+
+  testWidgets('les deux éditeurs restent accessibles sur une fiche vierge', (
+    tester,
+  ) async {
+    for (final role in ['joueur', 'club', 'agent', 'recruteur']) {
+      for (final width in [320.0, 680.0]) {
+        await tester.pumpWidget(
+          _host(
+            SizedBox(
+              width: width,
+              child: ProfileEditorActions(
+                user: _user(role: role),
+                controller: _EditorController(),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('Profil de base'));
+        await tester.pumpAndSettle();
+        expect(find.byType(EditProfileScreen), findsOneWidget);
+        Navigator.of(tester.element(find.byType(EditProfileScreen))).pop();
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.text(role == 'joueur' ? 'Dossier scout' : 'Profil avancé'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(EditAdvancedProfileScreen), findsOneWidget);
+        Navigator.of(tester.element(find.byType(EditAdvancedProfileScreen))).pop();
+        await tester.pumpAndSettle();
+      }
+    }
+  });
+
+  testWidgets('le retrait de certification ne laisse pas un dossier en attente fictive', (tester) async {
+    final date = DateTime.utc(2026, 11, 27);
+    final user = _user(submittedAt: date, advancedFacts: {
+      ..._playerAdvancedFact, 'profileSubmissionRequired':true, 'profileVerificationUpdatedAt':date,
+    });
+    await tester.pumpWidget(_host(ProfileSubmissionNotice(user:user)));
+    expect(find.text('Dossier soumis'), findsNothing);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Soumettre mon dossier')).onPressed, isNotNull);
+    expect(user.needsProfileSubmission, true);
+    final legacy = _user(submittedAt:date);
+    expect(legacy.needsProfileSubmission, false);
+    expect(legacy.isAdultProfilePublishedForFavorites, true);
+    for (final status in ['pending', 'rejected']) {
+      expect(_user(status:status, submittedAt:date).isAdultProfilePublishedForFavorites, false);
+    }
+    final oldApp = _user(submittedAt: date, advancedFacts: {'profileSubmissionRequired':true});
+    expect(oldApp.isAwaitingProfileReview, true);
+    expect(oldApp.isAdultProfilePublishedForFavorites, false);
+  });
+
+  testWidgets('un refus permet de corriger puis de soumettre à nouveau', (
+    tester,
+  ) async {
+    final submit = _RecordingSubmit();
+    await tester.pumpWidget(
+      _host(
+        ProfileSubmissionNotice(
+          user: _user(
+            submittedAt: DateTime.utc(2026, 11, 18),
+            status: 'rejected',
+            advancedFacts: _playerAdvancedFact,
+          ),
+          submit: submit.call,
+        ),
+      ),
+    );
+    expect(find.text('Dossier à corriger'), findsOneWidget);
+    await tester.tap(find.text('Soumettre mon dossier'));
+    await tester.pumpAndSettle();
+    expect(submit.calls, 1);
+    expect(find.text('Dossier soumis'), findsOneWidget);
+  });
 
   group('le rattrapage protege les comptes deja en ligne', () {
     test('l ecran de profil monte la banniere', () {

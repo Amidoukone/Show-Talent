@@ -263,6 +263,7 @@ class AppUser {
   /// Absente des maps embarquees pour la meme raison que l'acceptation des
   /// CGU, voir [acceptedTermsVersion].
   DateTime? profileSubmittedAt;
+  final bool profileSubmissionRequired;
 
   /// La piece qui justifie le statut contractuel publie, pour un joueur.
   ///
@@ -361,6 +362,7 @@ class AppUser {
     this.clubEnrollment = ClubEnrollment.absent,
     this.contractStatusProof = ContractStatusProof.absent,
     this.profileSubmittedAt,
+    this.profileSubmissionRequired = false,
     this.clubAffiliation,
   });
 
@@ -576,6 +578,7 @@ class AppUser {
         map['contractStatusProof'],
       ),
       profileSubmittedAt: _parseNullableDate(map['profileSubmittedAt']),
+      profileSubmissionRequired: map['profileSubmissionRequired'] == true,
       clubAffiliation: ClubAffiliation.fromMap(map['clubAffiliation']),
       profilePublic: _toBool(map['profilePublic'], true),
       allowMessages: _toBool(map['allowMessages'], true),
@@ -749,17 +752,30 @@ class AppUser {
   bool get profileVerificationNeedsReview =>
       !profileVerified && profileVerificationStatus == 'pending';
 
-  /// Miroir de hasSubmittedProfileForReview() dans
-  /// functions/src/public_profile_projection.ts et firestore.rules. Un profil
-  /// qui n'a jamais ete soumis n'a pas de projection publique et n'est
-  /// decouvrable nulle part dans l'app ; tout ecran qui recoit un AppUser
-  /// d'une autre source (favoris, cache) doit refuser ce compte au meme
-  /// titre que l'annuaire.
-  bool get hasSubmittedProfileForReview =>
-      profileSubmittedAt != null ||
-      profileVerified ||
-      profileVerificationStatus == 'pending' ||
-      profileVerificationStatus == 'verified';
+  /// Includes a timestamp-only submission from an older app while the
+  /// backend places it in the review queue.
+  bool get isAwaitingProfileReview =>
+      !isMinorProfile && !profileVerified &&
+      (profileVerificationStatus == 'pending' ||
+          (profileVerificationStatus == 'unverified' &&
+              profileSubmissionRequired && profileSubmittedAt != null &&
+              profileVerificationUpdatedAt == null));
+
+  bool get needsProfileSubmission {
+    if (isMinorProfile || profileVerified || profileVerificationStatus == 'verified' ||
+        isAwaitingProfileReview) {
+      return false;
+    }
+    return profileVerificationStatus == 'rejected' || profileSubmittedAt == null ||
+        profileSubmissionRequired;
+  }
+
+  /// Matches the adult publication gate, including grandfathered profiles.
+  bool get isAdultProfilePublishedForFavorites =>
+      !isMinorProfile && profilePublic &&
+      profileVerificationStatus != 'pending' && profileVerificationStatus != 'rejected' &&
+      (isPublishedProfile || profileVerified || profileVerificationStatus == 'verified' ||
+          (!profileSubmissionRequired && profileSubmittedAt != null));
 
   /// Vrai quand le compte doit porter le badge « joueur agence ».
   ///

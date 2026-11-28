@@ -112,9 +112,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _isSubmittingFeedback = false;
   final Set<String> _pendingMessageDeletes = <String>{};
 
+  void _policyChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    MessagingPolicyService().policyNotifier.addListener(_policyChanged);
     WidgetsBinding.instance.addObserver(this);
 
     _messagesStream = chatController.getMessages(
@@ -143,6 +148,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    MessagingPolicyService().policyNotifier.removeListener(_policyChanged);
     WidgetsBinding.instance.removeObserver(this);
     _stopHeartbeat();
     _leaveActiveConversation();
@@ -289,9 +295,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     return Obx(() {
       final isBlockedPair = _blockController.isBlocked(otherUser.uid);
+      final allowedPair = MessagingPolicyService().cached.canOpenConversationWith(otherUser.uid, senderUid: currentUser.uid);
       final canMessage =
-          currentUser.allowMessages && otherUser.allowMessages && !isBlockedPair;
-      final disabledHint = isBlockedPair
+          allowedPair && currentUser.allowMessages && otherUser.allowMessages && !isBlockedPair;
+      final disabledHint = !allowedPair ? l10n.messagingMediatedMessage : isBlockedPair
           ? l10n.chatComposerBlockedHint
           : (!currentUser.allowMessages && !otherUser.allowMessages)
           ? l10n.profileMessagingDisabledBothMessage

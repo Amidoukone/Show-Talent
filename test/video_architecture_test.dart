@@ -199,10 +199,10 @@ void main() {
     // The first videos of a session are requested before any measurement
     // exists. Assuming `high` there would ask for the heaviest rendition on
     // no evidence at all.
-    test('the bootstrap assumption is medium, never high', () {
+    test('cold start reserves bandwidth for the foreground player', () {
       expect(
         VideoNetworkTuningController.bootstrapProfile.tier,
-        NetworkProfileTier.medium,
+        NetworkProfileTier.low,
       );
     });
   });

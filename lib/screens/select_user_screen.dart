@@ -52,9 +52,15 @@ class _SelectUserScreenState extends State<SelectUserScreen> {
   Timer? _searchDebounce;
   String? _busyConversationUserId;
 
+  void _messagingPolicyChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    MessagingPolicyService().policyNotifier.addListener(_messagingPolicyChanged);
+    unawaited(MessagingPolicyService().fetch());
     _loadDirectory(reset: true);
   }
 
@@ -107,6 +113,7 @@ class _SelectUserScreenState extends State<SelectUserScreen> {
 
   @override
   void dispose() {
+    MessagingPolicyService().policyNotifier.removeListener(_messagingPolicyChanged);
     _directoryRequestVersion++;
     _searchDebounce?.cancel();
     searchController.dispose();
@@ -149,6 +156,7 @@ class _SelectUserScreenState extends State<SelectUserScreen> {
         final messagingPolicy = MessagingPolicyService().cached;
         final users = _directoryUsers.where((user) {
           return user.uid != currentUid &&
+              messagingPolicy.canOpenConversationWith(user.uid, senderUid: currentUid) &&
               (user.canAppearInMessagingDirectory ||
                   messagingPolicy.isSupport(user.uid)) &&
               !blockController.isBlocked(user.uid);

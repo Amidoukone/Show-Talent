@@ -23,7 +23,6 @@ import 'package:adfoot/controller/chat_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/screens/chat_screen.dart';
-import 'package:adfoot/screens/edit_advanced_profile_screen.dart';
 import 'package:adfoot/screens/edit_profil_screen.dart';
 import 'package:adfoot/screens/setting_screen.dart';
 import 'package:adfoot/screens/follow_list_screen.dart';
@@ -46,6 +45,7 @@ import 'package:adfoot/widgets/club_link_pending_notice.dart';
 import 'package:adfoot/widgets/club_active_link_notice.dart';
 import 'package:adfoot/widgets/favorite_player_sheet.dart';
 import 'package:adfoot/widgets/profile_submission_notice.dart';
+import 'package:adfoot/widgets/profile_editor_actions.dart';
 import 'package:adfoot/widgets/club_video_consent_notice.dart';
 
 part 'profile_screen_widgets.dart';
@@ -226,9 +226,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   DateTime? _lastFetchAttemptAt;
   static const Duration _fetchThrottle = Duration(milliseconds: 350);
 
+  void _messagingPolicyChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    MessagingPolicyService().policyNotifier.addListener(_messagingPolicyChanged);
+    unawaited(MessagingPolicyService().fetch());
     _profileController = FeatureControllerRegistry.ensureProfileController(
       widget.uid,
     );
@@ -259,6 +265,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   void dispose() {
+    MessagingPolicyService().policyNotifier.removeListener(_messagingPolicyChanged);
     _scrollController.removeListener(_onScroll);
     final ctx = 'profile:${widget.uid}';
     _profileController.pauseAll();
@@ -411,6 +418,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
+                  // Un club a declare ce joueur et attend sa reponse.
+                  //
+                  // Place avant le reste de la fiche parce que c'est l'action
+                  // qui debloque la publication : la projection refuse un
+                  // profil majeur non soumis, et confirmer vaut soumission.
+                  // Le widget ne rend rien quand il n'y a rien, donc cette
+                  // ligne ne coute rien aux autres profils.
+                  if (isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ClubLinkPendingNotice(playerUid: user.uid),
+                      ),
+                    ),
+
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: _buildAdvancedCtaIfNeededClean(
+                        user,
+                        isOwnProfile: isOwnProfile,
+                      ),
+                    ),
+                  ),
+                  if (isOwnProfile)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ProfileSubmissionNotice(
+                          key: ValueKey((user.uid, user.profileVerificationStatus, user.profileSubmittedAt)),
+                          user: user,
+                          onSubmitted: () =>
+                              Get.find<UserController>().refreshUser(),
+                        ),
+                      ),
+                    ),
+
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
@@ -432,45 +476,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: _buildNetworkStatsCard(user, l10n),
                     ),
                   ),
-
-                  // La decision de publication, quand elle n'est pas prise.
-                  //
-                  // Posee avant la demande de rattachement parce qu'elle vaut
-                  // pour tous les roles, et pas seulement pour un joueur
-                  // declare : sans `profileSubmittedAt`, la projection ne
-                  // publie rien, donc la fiche n'est ni listee, ni
-                  // consultable, ni joignable. Jusqu'ici le seul chemin qui
-                  // ecrivait cette date etait la confirmation d'une
-                  // declaration de club, ce qui laissait invisible, et sans
-                  // recours, tout compte que personne n'avait declare.
-                  //
-                  // Ne rend rien quand le dossier est deja soumis ou verifie.
-                  if (isOwnProfile)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                        child: ProfileSubmissionNotice(
-                          user: user,
-                          onSubmitted: () =>
-                              Get.find<UserController>().refreshUser(),
-                        ),
-                      ),
-                    ),
-
-                  // Un club a declare ce joueur et attend sa reponse.
-                  //
-                  // Place avant le reste de la fiche parce que c'est l'action
-                  // qui debloque la publication : la projection refuse un
-                  // profil majeur non soumis, et confirmer vaut soumission.
-                  // Le widget ne rend rien quand il n'y a rien, donc cette
-                  // ligne ne coute rien aux autres profils.
-                  if (isOwnProfile && user.isPlayer)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                        child: ClubLinkPendingNotice(playerUid: user.uid),
-                      ),
-                    ),
 
                   if (isOwnProfile && user.isPlayer)
                     SliverToBoxAdapter(
@@ -569,16 +574,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
 
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                      child: _buildAdvancedCtaIfNeededClean(
-                        user,
-                        l10n,
-                        isOwnProfile: isOwnProfile,
-                      ),
-                    ),
-                  ),
+
 
                   // 1) Profil public
                   if (!user.isFan)
@@ -1259,114 +1255,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildAdvancedCtaIfNeededClean(
-    AppUser user,
-    AppLocalizations l10n, {
+    AppUser user, {
     required bool isOwnProfile,
   }) {
-    if (!isOwnProfile) return const SizedBox.shrink();
-    if (user.isFan) return const SizedBox.shrink();
-
-    final hasAdvancedProfile = user.hasAdvancedProfile;
-    final message = hasAdvancedProfile
-        ? user.isPlayer
-              ? l10n.profileCtaUpdatePlayerMessage
-              : user.isClub
-              ? l10n.profileCtaUpdateClubMessage
-              : user.isRecruiter
-              ? user.isAgent
-                    ? l10n.profileCtaUpdateAgentMessage
-                    : l10n.profileCtaUpdateRecruiterMessage
-              : l10n.profileCtaUpdateDefaultMessage
-        : user.isPlayer
-        ? l10n.profileCtaCompletePlayerMessage
-        : user.isClub
-        ? l10n.profileCtaCompleteClubMessage
-        : user.isRecruiter
-        ? user.isAgent
-              ? l10n.profileCtaCompleteAgentMessage
-              : l10n.profileCtaCompleteRecruiterMessage
-        : l10n.profileCtaCompleteDefaultMessage;
-
-    Future<void> openAdvancedEditor() async {
-      if (user.isPlayer || user.isClub || user.isRecruiter) {
-        final updated = await Get.to<bool>(
-          () => EditAdvancedProfileScreen(
-            user: user,
-            profileController: _profileController,
-          ),
-        );
-        if (updated == true) {
-          _profileController.update();
-        }
-      }
+    if (!isOwnProfile || !user.shouldShowAdvancedSection) {
+      return const SizedBox.shrink();
     }
-
-    Widget buildActionButton({double? width}) {
-      return SizedBox(
-        width: width,
-        child: AdButton(
-          onPressed: () => openAdvancedEditor(),
-          leading: hasAdvancedProfile
-              ? Icons.edit_outlined
-              : Icons.add_circle_outline_rounded,
-          label: hasAdvancedProfile
-              ? l10n.profileCtaUpdateButton
-              : l10n.profileCtaCompleteButton,
-          expanded: width == null,
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: kPrimary.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(AdRadius.md),
-        border: Border.all(color: kPrimary.withValues(alpha: 0.24)),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final icon = Icon(
-            hasAdvancedProfile
-                ? Icons.manage_search_outlined
-                : Icons.lightbulb_outline_rounded,
-            color: kPrimary,
-          );
-          final text = Text(
-            message,
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          );
-
-          if (constraints.maxWidth < 380) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    icon,
-                    const SizedBox(width: 10),
-                    Expanded(child: text),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                buildActionButton(width: double.infinity),
-              ],
-            );
-          }
-
-          return Row(
-            children: [
-              icon,
-              const SizedBox(width: 10),
-              Expanded(child: text),
-              const SizedBox(width: 10),
-              buildActionButton(),
-            ],
-          );
-        },
-      ),
-    );
+    return ProfileEditorActions(user: user, controller: _profileController);
   }
 
   Widget _buildNetworkStatsCard(AppUser user, AppLocalizations l10n) {

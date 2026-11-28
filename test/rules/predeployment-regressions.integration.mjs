@@ -1785,6 +1785,68 @@ try {
       assert.ok(entry.headers.some((h) => h.key === 'Cache-Control' && h.value.includes('no-store')));
     }
   });
+  await check('R92', 'A club-enrolled adult can submit, be approved, lose the badge and submit again', async () => {
+    const uid = 'review-cycle-player';
+    const address = 'review-cycle@example.invalid';
+    authUsers.set(address, {uid, email: address, emailVerified: true, disabled: false});
+    const user = users.doc(uid);
+    await user.set(base(uid, 'joueur', {createdByAdmin: false, profileSubmissionRequired: true,
+      profileSubmittedAt: null, profileVerified: false, profileVerificationStatus: 'unverified', currentClubName: 'FC Test'}));
+    const client = env.authenticatedContext(uid, {email_verified:true}).firestore();
+    const submit = () => setDoc(doc(client, 'users', uid),
+      {profileSubmittedAt: serverTimestamp(), profileVerificationStatus: 'pending'}, {merge:true});
+    const decide = (verified) => accounts.updateManagedAccountProfile.run(request('audit-admin', {
+      uid, patch: {profileVerified: verified, profileVerificationStatus: verified ? 'verified' : 'unverified'},
+    }, true));
+    const visible = async () => {
+      await projection.syncPublicProfile(uid);
+      return (await db.collection('public_profiles').doc(uid).get()).exists;
+    };
+    await submit();
+    assert.equal(await visible(), false);
+    await decide(true);
+    assert.equal(await visible(), true);
+    await decide(false);
+    assert.equal(await visible(), false);
+    await submit();
+    assert.equal((await user.get()).get('profileVerificationStatus'), 'pending');
+    assert.equal(await visible(), false);
+  });
+  await check('R93', 'The support inbox uses the ordinary password setup invitation', async () => {
+    const uid = 'adfoot-support';
+    const address = 'support@adfoot.org';
+    authUsers.set(address, {uid, email: address, emailVerified: true, disabled: false});
+    await users.doc(uid).set(base(uid, 'fan', {createdByAdmin:false}));
+    const result = await accounts.resendManagedAccountInvite.run(request('audit-admin', {uid}, true));
+    assert.equal(result.data.uid, uid);
+    assert.ok(result.data.passwordSetupLink);
+    assert.ok((await users.doc(uid).get()).get('lastInviteAt'));
+  });
+  await check('R94', 'An admin cannot disable or delete the account that holds mediated messaging', async () => {
+    const uid = 'adfoot-support';
+    const address = 'support@adfoot.org';
+    authUsers.set(address, {uid, email: address, emailVerified: true, disabled: false});
+    await users.doc(uid).set(base(uid, 'fan', {createdByAdmin: false}));
+    await assert.rejects(
+      accounts.disableManagedAccountAuth.run(request('audit-admin', {uid}, true)),
+      (error) => {
+        assert.equal(error.code, 'failed-precondition');
+        return true;
+      },
+    );
+    await assert.rejects(
+      accounts.deleteManagedAccount.run(request('audit-admin', {uid}, true)),
+      (error) => {
+        assert.equal(error.code, 'failed-precondition');
+        return true;
+      },
+    );
+    // The account is untouched -- not merely refused with side effects left
+    // behind.
+    const current = await users.doc(uid).get();
+    assert.equal(current.exists, true);
+    assert.equal(current.get('authDisabled'), false);
+  });
 } finally {
   for (const stub of stubs) stub.mock.restore();
   await env.cleanup();

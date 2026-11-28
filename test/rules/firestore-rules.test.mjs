@@ -873,6 +873,33 @@ await check('en mode mediatise, un joueur ecrit a Adfoot', 'allow', () =>
   }));
 
 // Un compte qui se nommerait Adfoot sans figurer dans la configuration ne
+const newcomerUid = 'new-adult-awaiting-review';
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'users', newcomerUid), {
+    uid: newcomerUid, role: 'joueur', estActif: true, authDisabled: false,
+    isMinorProfile: false, emailVerified: true, allowMessages: true,
+    profileSubmissionRequired: true,
+  });
+});
+const newcomer = env.authenticatedContext(newcomerUid).firestore();
+await check('un adulte sans fiche publique peut ouvrir le support', 'allow', () =>
+  setDoc(doc(newcomer, 'conversations', 'support-newcomer'), {
+    utilisateurIds: [newcomerUid, SUPPORT], readableBy: [newcomerUid, SUPPORT],
+  }));
+await check('le support peut repondre a cet adulte avant publication', 'allow', () =>
+  setDoc(doc(env.authenticatedContext(SUPPORT).firestore(), 'conversations', 'support-newcomer', 'messages', 'reply'), {
+    expediteurId: SUPPORT, destinataireId: newcomerUid, contenu: 'Bienvenue', estLu: false,
+  }));
+await check('soumettre place le dossier en attente de verification', 'allow', () =>
+  updateDoc(doc(newcomer, 'users', newcomerUid), {
+    profileSubmittedAt: serverTimestamp(), profileVerificationStatus: 'pending',
+  }));
+await check('le titulaire ne valide pas son propre dossier', 'deny', () =>
+  updateDoc(doc(newcomer, 'users', newcomerUid), {
+    profileSubmittedAt: serverTimestamp(), profileVerificationStatus: 'verified',
+  }));
+
+// Un compte qui se nommerait Adfoot sans figurer dans la configuration ne
 // l'est pas : la designation vient du document ecrit par le serveur, jamais
 // du champ `role`, qu'une console peut modifier.
 await env.withSecurityRulesDisabled(async (ctx) => {
@@ -1437,7 +1464,7 @@ await check('un recruteur ne peut pas ajouter un joueur jamais soumis en favori'
   }));
 
 for (const [suffix, status, verdict] of [
-  ['pending', ' Pending ', 'allow'],
+  ['pending', ' Pending ', 'deny'],
   ['rejected', ' Rejected ', 'deny'],
 ]) {
   const uid = 'adult_review_' + suffix;

@@ -96,9 +96,10 @@ test('trois etats valent soumission, et le troisieme est une transition', () => 
   // Tolerance de transition : l'etat dans lequel tombe un profil verifie que
   // son proprietaire vient de modifier. Ces comptes avaient soumis avant que
   // le champ existe, et les depublier au deploiement serait gratuit.
-  assert.ok(buildPublicProfileProjection(
+  assert.equal(buildPublicProfileProjection(
     'ok-4', {...base, profileVerificationStatus: 'pending'}, false,
-  ));
+  ), null);
+  assert.equal(buildPublicProfileProjection('managed', {...base, profileSubmissionRequired: true, profileSubmittedAt: new Date()}), null);
 });
 
 test('soumettre un dossier reveille la synchronisation', () => {

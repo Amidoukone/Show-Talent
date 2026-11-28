@@ -10,6 +10,7 @@ import '../l10n/generated/app_localizations.dart';
 import '../models/user.dart';
 import '../services/auth/auth_session_service.dart';
 import '../services/messaging_policy_service.dart';
+import '../services/users/user_repository.dart';
 import '../theme/ad_colors.dart';
 import '../theme/ad_tokens.dart';
 import '../widgets/ad_app_bar.dart';
@@ -42,13 +43,56 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   final Set<String> _requestedUserIds = <String>{};
   final Set<String> _resolvedUserIds = <String>{};
 
+  void _policyChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    MessagingPolicyService().policyNotifier.addListener(_policyChanged);
     // ✅ Synchronisation douce au montage (anti timing issues)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       chatController.refreshConversations();
     });
+  }
+
+  Future<void> _newConversation(AppUser user) async {
+    if (user.isMinorProfile || _isOpeningConversation) return;
+    setState(() => _isOpeningConversation = true);
+    final l10n = AppLocalizations.of(context)!;
+    try {
+      final policy = await MessagingPolicyService().fetch(maxAge: Duration.zero);
+      if (!mounted) return;
+      if (!policy.mediatedOnly || policy.isSupport(user.uid)) {
+        await Get.to(() => const SelectUserScreen());
+        return;
+      }
+      final uid = policy.supportUid;
+      final support = uid == null ? null : await UserRepository().fetchPublicUserById(uid);
+      if (!mounted) return;
+      if (support == null) {
+        AdFeedback.warning(l10n.profileMessagingErrorTitle, l10n.selectUserConversationUnavailableMessage);
+        return;
+      }
+      final id = await chatController.createOrGetConversation(
+        currentUserId: user.uid,
+        otherUserId: support.uid,
+        currentUserName: user.nom,
+        otherUserName: support.nom,
+      );
+      if (mounted) await Get.to(() => ChatScreen(conversationId: id, otherUser: support));
+    } catch (_) {
+      if (mounted) AdFeedback.error(l10n.profileMessagingErrorTitle, l10n.selectUserConversationUnavailableMessage);
+    } finally {
+      if (mounted) setState(() => _isOpeningConversation = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    MessagingPolicyService().policyNotifier.removeListener(_policyChanged);
+    super.dispose();
   }
 
   Future<void> _handleRefresh() async {
@@ -87,12 +131,14 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           return const SizedBox.shrink();
         }
         return FloatingActionButton.extended(
-          onPressed: () => Get.to(() => const SelectUserScreen()),
+          onPressed: () => _newConversation(currentUser),
           backgroundColor: cs.primary,
           foregroundColor: cs.onPrimary,
           icon: const Icon(Icons.chat_bubble_outline),
           label: Text(
-            l10n.conversationsNewButton,
+            MessagingPolicyService().cached.mediatedOnly &&
+                !MessagingPolicyService().cached.isSupport(currentUser.uid)
+                ? 'Adfoot Support' : l10n.conversationsNewButton,
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
           elevation: 0,
@@ -137,8 +183,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                       padding: const EdgeInsets.fromLTRB(16, 22, 16, 80),
                       children: [
                         _EmptyState(
-                          onNewChat: () =>
-                              Get.to(() => const SelectUserScreen()),
+                          onNewChat: currentUser.isMinorProfile ? null : () => _newConversation(currentUser),
                         ),
                       ],
                     ),
@@ -224,7 +269,24 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                         );
                       }
 
-                      final otherUser = usersById[otherUserId];
+                      final otherUser = usersById[otherUserId] ??
+                          (MessagingPolicyService().cached.isSupport(currentUserId) &&
+                              _resolvedUserIds.contains(otherUserId)
+                            ? AppUser.fromMap({
+                                'uid': otherUserId,
+                                // The sender's public_profiles projection does
+                                // not exist until they submit a profile for
+                                // review, which most people writing to
+                                // support for the first time have not done.
+                                // The conversation document carries its own
+                                // name snapshot precisely for this case; only
+                                // fall back to a generic label if that is
+                                // also missing (a conversation created before
+                                // this snapshot existed).
+                                'nom': conversation.participantNames[otherUserId] ??
+                                    l10n.conversationsDefaultUserName,
+                              })
+                            : null);
 
                       // ✅ Placeholder stable tant que l'hydratation est en cours ;
                       // une fois résolu sans profil public (compte supprimé ou
@@ -600,7 +662,7 @@ class _UnreadBadge extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  final VoidCallback onNewChat;
+  final VoidCallback? onNewChat;
 
   const _EmptyState({required this.onNewChat});
 

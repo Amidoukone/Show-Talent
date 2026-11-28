@@ -107,6 +107,16 @@ Gestion de comptes :
 - `setClubEnrollmentRight`
 - `revokeClubEnrollment`
 
+`disableManagedAccountAuth`, `deleteManagedAccount` et `changeManagedAccountRole`
+refusent (`failed-precondition`) de cibler le compte nomme dans
+`config/messaging.supportUids` (aujourd'hui `adfoot-support`) : le desactiver,
+le supprimer ou changer son role fermerait la messagerie mediatisee pour toute
+la plateforme, sans que rien d'autre ne l'annonce. `resendManagedAccountInvite`
+et `updateManagedAccountProfile` restent autorises sur ce compte (voir
+`isSupportInvitationTarget` / `canReviewSubmittedAccount`,
+`functions/src/admin_account_permissions.ts`) : c'est la designation, pas le
+compte entier, qui est protegee.
+
 ### Suppression du compte et finalisation Auth
 
 La suppression administrative et la suppression personnelle utilisent le meme
@@ -147,8 +157,22 @@ Moderation de contenu (appelees depuis `AdminContentService` cote admin) :
 
 ### Certification du profil : `updateManagedAccountProfile`
 
+Pour les comptes gérés portant `profileSubmissionRequired`, la soumission
+enregistre `profileSubmittedAt` et place le dossier adulte en `pending`.
+La validation admin rend la fiche publique selon les préférences du titulaire.
+Après un retrait de certification, un compte soumis à ce circuit peut soumettre
+à nouveau son dossier. Une ancienne date de soumission reste dans l’historique.
+Le mobile utilise le statut en cours pour présenter les actions et les favoris.
+Pour un joueur ou un fan adulte hors des rôles administrés, le portail autorise
+la validation d’un dossier en attente et le retrait d’une certification active.
+Le serveur contrôle le statut dans la transaction qui écrit la décision.
+Les fiches historiques déjà soumises avant ce circuit conservent leur
+visibilité tant qu’aucune décision de réexamen ou de refus ne les masque.
+La validation d’une vidéo concerne le média et reste soumise au consentement
+du joueur, au statut du compte et aux protections d’âge.
+
 Le profil de base d un joueur est complet avec un nom et une valeur non vide
-pour `team` ou `clubActuel`, comme dans les deux clients. L ancien champ
+pour `currentClubName`, `team` ou `clubActuel`, comme dans les deux clients. L ancien champ
 `position` n est plus requis ; les faits sportifs avances utilisent leur
 vocabulaire propre. Le callable relit le compte dans sa transaction : il ne
 recree pas un compte supprime, refuse un role change pendant l operation et

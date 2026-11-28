@@ -65,9 +65,10 @@ service cloud.firestore {
     function hasSubmittedProfileForReview(uid) {
       let data = hasUserDoc(uid) ? userDoc(uid).data : {};
       let reviewStatus = data.get("profileVerificationStatus", "");
-      return data.get("profileSubmittedAt", null) != null ||
-        data.get("profileVerified", false) == true ||
-        (reviewStatus is string && reviewStatus.trim().lower() in ["pending", "verified"]);
+      return !(reviewStatus is string && reviewStatus.trim().lower() in ["rejected", "pending"]) &&
+        (data.get("profileVerified", false) == true ||
+          (reviewStatus is string && reviewStatus.trim().lower() == "verified") ||
+          (data.get("profileSubmissionRequired", false) != true && data.get("profileSubmittedAt", null) != null));
     }
 
     function isSignedInPlayer() {
@@ -79,8 +80,10 @@ service cloud.firestore {
     function canReceiveMessages(uid) {
       let profilePath =
         /databases/$(database)/documents/public_profiles/$(uid);
-      return exists(profilePath) && get(profilePath).data.allowMessages == true &&
-        hasUserDoc(uid) && userDoc(uid).data.isMinorProfile == false;
+      return hasUserDoc(uid) && userDoc(uid).data.isMinorProfile == false &&
+        ((exists(profilePath) && get(profilePath).data.allowMessages == true) ||
+          (mediatedMessagingEnabled() && isAdfootSupportUid(request.auth.uid) &&
+            hasActiveAccount(uid) && userDoc(uid).data.get("allowMessages", true) == true));
     }
 
     function conversationTargetCanReceiveMessages() {
@@ -217,7 +220,12 @@ service cloud.firestore {
     // refus, mais un refus par accident se transforme un jour en autorisation
     // par accident.
     function canSubmitOwnProfileForReview() {
-      return changesOnly(["profileSubmittedAt"]) &&
+      return (changesOnly(["profileSubmittedAt"]) ||
+          (changesOnly(["profileSubmittedAt", "profileVerificationStatus"]) &&
+            request.resource.data.profileVerificationStatus == "pending" &&
+            resource.data.get("profileVerified", false) != true &&
+            resource.data.get("profileVerificationStatus", "") != "verified" &&
+            resource.data.get("isMinorProfile", false) != true)) &&
         "profileSubmittedAt" in request.resource.data &&
         request.resource.data.profileSubmittedAt == request.time;
     }

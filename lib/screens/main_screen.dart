@@ -38,6 +38,7 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   int _selectedIndex = 0;
+  String? _onboardedUid;
   bool _isOnline = true;
   bool _hasHandledArguments = false;
 
@@ -147,11 +148,6 @@ class _MainScreenState extends State<MainScreen> {
     });
     unawaited(userController.ensureCurrentUserHydrated());
     unawaited(_refreshTermsConfig());
-    // La politique de messagerie, lue au meme moment et avec la meme
-    // tolerance : un echec laisse le produit tel qu'il etait, et la regle
-    // Firestore reste l'autorite. Sans cette lecture le cache resterait au
-    // defaut direct, et un utilisateur verrait un bouton d'envoi que le
-    // serveur refuserait sans rien expliquer.
     unawaited(MessagingPolicyService().fetch());
   }
 
@@ -781,6 +777,13 @@ class _MainScreenState extends State<MainScreen> {
         );
       }
 
+      if (_onboardedUid != appUser.uid) {
+        _onboardedUid = appUser.uid;
+        if (_selectedIndex == _homeTab && appUser.shouldShowAdvancedSection &&
+            appUser.needsProfileSubmission) {
+          _selectedIndex = _profileTab;
+        }
+      }
       return Scaffold(
         body: _destination(_selectedIndex, appUser),
         bottomNavigationBar: SafeArea(

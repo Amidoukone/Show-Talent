@@ -34,6 +34,10 @@ export async function checkClubEnrollment(check) {
     setClubEnrollmentRight,
     revokeClubEnrollment,
   } = require('../../functions/lib/admin_account_actions.js');
+  const {updateManagedAccountProfile} =
+    require('../../functions/lib/admin_account_actions.js');
+  const {syncPublicProfile} =
+    require('../../functions/lib/public_profile_projection.js');
   const email = require('../../functions/lib/email_delivery.js');
 
   const CLUB = 'integration_club_1';
@@ -172,6 +176,35 @@ export async function checkClubEnrollment(check) {
       // Confirmer vaut soumission : sans cela la fiche ne se publierait
       // jamais, la projection refusant un profil non soumis.
       assert.ok(player.profileSubmittedAt != null);
+      // Un adulte declare par un club, pas encore certifie, attend desormais
+      // la decision d'un administrateur avant publication : confirmClubLink
+      // pose profileVerificationStatus: "pending" au lieu de laisser la
+      // soumission seule suffire. Le compte reste "managed" (createdByAdmin
+      // est true, voir plus haut) donc updateManagedAccountProfile l'accepte
+      // par assertManagedTarget(), sans meme passer par
+      // canReviewSubmittedAccount() -- c'est hasSubmittedProfileForReview()
+      // qui referme la publication tant que le statut reste "pending".
+      assert.equal(player.profileVerificationStatus, 'pending');
+      await syncPublicProfile(createdUid);
+      assert.equal(
+        (await db.collection('public_profiles').doc(createdUid).get()).exists,
+        false,
+        'un dossier en attente de certification ne doit pas se publier',
+      );
+
+      await updateManagedAccountProfile.run({
+        auth: {uid: 'admin_operator_1', token: {admin: true}},
+        data: {
+          uid: createdUid,
+          patch: {profileVerified: true, profileVerificationStatus: 'verified'},
+        },
+      });
+      await syncPublicProfile(createdUid);
+      assert.equal(
+        (await db.collection('public_profiles').doc(createdUid).get()).exists,
+        true,
+        'la certification admin doit debloquer la publication',
+      );
     });
 
     await check('le joueur clot seul son rattachement', 'allow', async () => {

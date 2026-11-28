@@ -2,6 +2,7 @@ import 'package:adfoot/models/contact_intake.dart';
 import 'package:adfoot/models/message_converstion.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/app_logger.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/users/block_repository.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:get/get.dart';
@@ -79,6 +80,20 @@ class ChatRepository {
     return int.tryParse('$value') ?? 0;
   }
 
+  static Map<String, String> _buildParticipantNames(
+    Map<String, String?> namesByUid,
+  ) {
+    final result = <String, String>{};
+    namesByUid.forEach((uid, name) {
+      final trimmedUid = uid.trim();
+      final trimmedName = name?.trim() ?? '';
+      if (trimmedUid.isNotEmpty && trimmedName.isNotEmpty) {
+        result[trimmedUid] = trimmedName;
+      }
+    });
+    return result;
+  }
+
   static String buildConversationId(String uid1, String uid2) {
     final pair = <String>[uid1, uid2]..sort();
     return "${pair.first}__${pair.last}";
@@ -138,6 +153,8 @@ class ChatRepository {
   Future<String> createOrGetConversation({
     required String currentUserId,
     required String otherUserId,
+    String? currentUserName,
+    String? otherUserName,
   }) async {
     final ids = <String>[currentUserId, otherUserId]..sort();
     final conversationId = buildConversationId(currentUserId, otherUserId);
@@ -155,6 +172,10 @@ class ChatRepository {
       utilisateur2Id: ids[1],
       utilisateurIds: ids,
       unreadCountByUser: <String, int>{ids[0]: 0, ids[1]: 0},
+      participantNames: _buildParticipantNames({
+        currentUserId: currentUserName,
+        otherUserId: otherUserName,
+      }),
     );
 
     await conversationRef.set({...newConversation.toMap(), 'readableBy': ids});
@@ -290,6 +311,10 @@ class ChatRepository {
       utilisateur2Id: ids[1],
       utilisateurIds: ids,
       unreadCountByUser: <String, int>{ids[0]: 0, ids[1]: 0},
+      participantNames: _buildParticipantNames({
+        currentUser.uid: currentUser.nom,
+        otherUser.uid: otherUser.nom,
+      }),
       createdVia: 'guided_first_contact',
       contextType: normalizedContext.normalizedType,
       contextId: normalizedContext.normalizedId,
@@ -541,6 +566,13 @@ class ChatRepository {
     // Concurrent, not sequential: two independent document reads that used
     // to be awaited one after the other, so the check cost two full
     // round-trips before the send could even start.
+    final policy = await MessagingPolicyService().fetch(firestore: _firestore);
+    if (!policy.canOpenConversationWith(recipientId, senderUid: senderId)) return false;
+    if (policy.mediatedOnly) {
+      // The deployed rules check both adults, blocking and recipient preferences.
+      // A support conversation may precede publication of the user's profile.
+      return true;
+    }
     final profiles = await Future.wait(<
       Future<DocumentSnapshot<Map<String, dynamic>>>
     >[

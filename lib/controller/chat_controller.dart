@@ -334,6 +334,8 @@ class ChatController extends GetxController {
   Future<String> createOrGetConversation({
     required String currentUserId,
     required String otherUserId,
+    String? currentUserName,
+    String? otherUserName,
   }) async {
     if (currentUserId.trim().isEmpty || otherUserId.trim().isEmpty) {
       throw ChatFlowException('chatInvalidConversationIdsMessage'.tr);
@@ -359,6 +361,8 @@ class ChatController extends GetxController {
       return await _chatRepository.createOrGetConversation(
         currentUserId: currentUserId,
         otherUserId: otherUserId,
+        currentUserName: currentUserName,
+        otherUserName: otherUserName,
       );
     } on ChatFlowException {
       // Already a message for the user ("vous ne pouvez plus échanger…");

@@ -207,46 +207,23 @@ function copyField(
   }
 }
 
-/**
- * Si le dossier est entre dans le circuit d'examen.
- *
- * C'est la decision de publication, et la seule. Jusqu'ici un compte adulte
- * actif etait projete par defaut (`profilePublic !== false`), ce qui etait
- * sans danger tant que chaque compte existait parce qu'un administrateur
- * l'avait cree : l'invitation etait la decision. Des lors que des clubs
- * enrolent eux-memes leurs joueurs, la decision doit redevenir explicite,
- * faute de quoi chaque fiche declaree devient publique au passage.
- *
- * Trois etats comptent comme soumis, et le troisieme est une tolerance de
- * transition :
- *
- * - `profileSubmittedAt` present : le proprietaire a soumis son dossier. C'est
- *   le chemin normal, et la regle canSubmitOwnProfileForReview() en est la
- *   seule porte d'ecriture.
- * - `profileVerified` vrai, ou le statut « verified » : l'administration a
- *   tranche, ce qui vaut mieux qu'une soumission.
- * - le statut « pending » : l'etat dans lequel tombe un profil verifie que son
- *   proprietaire vient de modifier. Ces comptes avaient soumis avant que ce
- *   champ existe, et les depublier au deploiement serait une regression
- *   gratuite.
- *
- * « rejected » n'est volontairement pas de la liste : un dossier refuse a ete
- * decide, et decide contre. Et un compte « unverified » sans date de
- * soumission n'a jamais rien demande, ce qui est exactement le cas que cette
- * fonction existe pour fermer.
- *
- * @param {FirebaseFirestore.DocumentData} source Document utilisateur interne.
- * @return {boolean} Si le profil peut etre publie.
+/** Eligibility for the adult public projection and its protected documents.
+ * Older already-published records lack profileSubmissionRequired. Retain
+ * those identities until a review decision is recorded.
+ * @param {FirebaseFirestore.DocumentData} source Internal user document.
+ * @return {boolean} Whether the adult profile may be published.
  */
 export function hasSubmittedProfileForReview(
   source: FirebaseFirestore.DocumentData,
 ): boolean {
-  if (source.profileSubmittedAt != null) return true;
-  if (source.profileVerified === true) return true;
   const status = String(source.profileVerificationStatus ?? "")
-    .trim()
-    .toLowerCase();
-  return status === "pending" || status === "verified";
+    .trim().toLowerCase();
+  if (source.isMinorProfile === true && source.minorProfileApproved === true &&
+      source.profileSubmittedAt != null) return true;
+  if (status === "rejected" || status === "pending") return false;
+  if (source.profileVerified === true || status === "verified") return true;
+  return source.profileSubmissionRequired !== true &&
+    source.profileSubmittedAt != null;
 }
 
 /**
@@ -449,6 +426,8 @@ export function publicProfileChanged(
   before: FirebaseFirestore.DocumentData | null,
   after: FirebaseFirestore.DocumentData | null,
 ): boolean {
+  if (!isDeepStrictEqual(before?.profileSubmittedAt,
+    after?.profileSubmittedAt)) return true;
   const oldProjection = before ?
     buildPublicProfileProjection(uid, before, before.isMinorProfile === true) :
     null;
@@ -537,6 +516,15 @@ export async function syncPublicProfile(
     const related = await readProfileAccess(tx, uid);
     // Preserve an existing public/directory identity in the very write that
     // activates the new gate, before any scheduled backfill can run.
+    if (user.exists && userData.profileSubmissionRequired === true &&
+      userData.profileSubmittedAt != null && userData.isMinorProfile !== true &&
+      userData.profileVerified !== true &&
+      (!userData.profileVerificationStatus ||
+        userData.profileVerificationStatus === "unverified") &&
+      !userData.profileVerificationUpdatedAt) {
+      userData.profileVerificationStatus = "pending";
+      tx.update(userRef, {profileVerificationStatus: "pending"});
+    }
     const now = new Date();
     if (user.exists && previousProjection.exists &&
       shouldGrandfatherSubmission(userData, now)) {

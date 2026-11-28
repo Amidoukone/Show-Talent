@@ -7,6 +7,7 @@ import {Timestamp} from "firebase-admin/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
+import {canReviewSubmittedAccount, isSupportInvitationTarget} from "./admin_account_permissions";
 import {auth, db, fieldValue, storage} from "./firebase";
 import {cvObjectPath} from "./cv_view";
 import {deleteAccountAuthOrQueue} from "./account_auth_deletion";
@@ -152,6 +153,28 @@ function assertSafeAdminMutation(
     throw new HttpsError(
       "permission-denied",
       "Les comptes avec claims admin ne peuvent pas etre modifies ici.",
+    );
+  }
+}
+
+/** Blocks disabling, deleting or re-roling the provisioned support inbox.
+ *
+ * Unlike assertSafeAdminMutation, this guard does not run for every managed
+ * mutation: resendManagedAccountInvite and updateManagedAccountProfile must
+ * still be able to target this account (see isSupportInvitationTarget /
+ * canReviewSubmittedAccount). Only the three actions below are irreversible
+ * or silently platform-wide -- mediatedMessagingEnabled() requires one
+ * config/messaging supportUids entry to still resolve to an active, 'fan'
+ * account, and nothing else in the product surfaces that failure.
+ * @param {ManagedTargetContext} target Loaded account the admin is acting on.
+ */
+function assertNotProtectedSupportTarget(target: ManagedTargetContext): void {
+  if (isSupportInvitationTarget(target.uid, target.role, target.userRecord?.email)) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Ce compte tient la messagerie médiatisée (config/messaging). " +
+        "Le désactiver ou le supprimer ici fermerait la messagerie pour " +
+        "tout le monde ; voir le runbook de production pour le procéder.",
     );
   }
 }
@@ -998,6 +1021,7 @@ export const disableManagedAccountAuth = onCall(
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
+    assertNotProtectedSupportTarget(target);
 
     if (!target.userRecord) {
       throw new HttpsError(
@@ -1151,7 +1175,9 @@ export const resendManagedAccountInvite = onCall(
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
-    assertManagedTarget(target);
+    if (!isSupportInvitationTarget(uid, target.role, target.userRecord?.email)) {
+      assertManagedTarget(target);
+    }
 
     const email = target.userRecord?.email;
     if (!email) {
@@ -1346,7 +1372,9 @@ export const updateManagedAccountProfile = onCall(
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
-    assertManagedTarget(target);
+    if (!canReviewSubmittedAccount(target.role, target.userData, rawPatch)) {
+      assertManagedTarget(target);
+    }
 
     const sanitizedPatch = sanitizeManagedProfilePatch(rawPatch);
     if (
@@ -1390,6 +1418,11 @@ export const updateManagedAccountProfile = onCall(
       if (currentRole !== target.role) {
         throw new HttpsError("failed-precondition",
           "Le role a change. Rechargez le profil avant de le modifier.");
+      }
+      if (freshData.createdByAdmin !== true && !isManagedRole(currentRole) &&
+          !canReviewSubmittedAccount(currentRole, freshData, rawPatch)) {
+        throw new HttpsError("failed-precondition",
+          "Cette décision de certification ne correspond plus au dossier.");
       }
       const updates: Record<string, unknown> = {...sanitizedPatch};
       const nextBirthDate = "birthDate" in updates ? updates.birthDate :
@@ -1701,6 +1734,7 @@ export const deleteManagedAccount = onCall(
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
+    assertNotProtectedSupportTarget(target);
 
     logger.info("account deletion started", {
       uid,

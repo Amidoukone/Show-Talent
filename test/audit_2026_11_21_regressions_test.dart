@@ -342,8 +342,8 @@ void main() {
       });
 
       final service = MessagingPolicyService()..reset();
-      final seen = <bool>[];
-      void listener() => seen.add(service.policyNotifier.value.mediatedOnly);
+      final seen = <String?>[];
+      void listener() => seen.add(service.policyNotifier.value.supportUid);
       service.policyNotifier.addListener(listener);
       addTearDown(() {
         service.policyNotifier.removeListener(listener);
@@ -353,7 +353,8 @@ void main() {
       await service.fetch(maxAge: Duration.zero, firestore: firestore);
       service.reset();
 
-      expect(seen, [true, false]);
+      expect(seen, ['support-admin-1', null]);
+      expect(service.cached.canOpenConversationWith('ordinary-user'), isFalse);
     });
   });
 

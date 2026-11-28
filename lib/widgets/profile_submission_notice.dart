@@ -15,20 +15,7 @@ import 'package:adfoot/widgets/ad_feedback.dart';
 /// pour un objet dont on n'utiliserait qu'une méthode.
 typedef ProfileSubmissionSubmit = Future<void> Function({required String uid});
 
-/// Le geste qui publie la fiche de son titulaire, là où son absence se voit.
-///
-/// Sans lui, le lot L2 est une porte sans poignée. La projection publique
-/// refuse de projeter un profil majeur sans `profileSubmittedAt`, donc la
-/// fiche n'est ni listée dans l'annuaire, ni consultable par son identifiant,
-/// ni joignable par messagerie, puisque `canReceiveMessages()` exige
-/// justement l'existence de cette projection. Or le seul chemin qui écrivait
-/// cette date était la confirmation d'une déclaration de club : un joueur que
-/// personne n'a déclaré, un club, un recruteur ou un agent restaient donc
-/// invisibles sans aucun moyen de l'être moins.
-///
-/// Ne rend rien quand il n'y a rien à demander, comme [ClubLinkPendingNotice]
-/// à côté : dossier déjà soumis, profil vérifié, ou fiche de mineur, dont la
-/// publication relève d'une décision d'administration et pas d'une soumission.
+/// État du dossier et action de soumission pour son titulaire.
 class ProfileSubmissionNotice extends StatefulWidget {
   const ProfileSubmissionNotice({
     required this.user,
@@ -45,29 +32,10 @@ class ProfileSubmissionNotice extends StatefulWidget {
   /// Appelé après une soumission acceptée, pour que l'écran se rafraîchisse.
   final Future<void> Function()? onSubmitted;
 
-  /// Si cette fiche attend encore la décision de publication de son titulaire.
-  ///
-  /// Un profil vérifié est traité comme soumis par la projection, parce que
-  /// l'administration a tranché, ce qui vaut mieux qu'une soumission ; lui
-  /// réclamer le geste serait lui demander de prouver ce qui est déjà prouvé.
-  ///
-  /// Pour joueur/club/recruteur/agent, exige en plus [AppUser.hasAdvancedProfile] :
-  /// sans ce garde-fou, le bouton publiait une fiche ne portant que ce que
-  /// l'inscription pose elle-même (le nom, la date de naissance) — rien qu'un
-  /// recruteur puisse lire — et affichait quand même « Profil avancé » dès
-  /// qu'un seul fait professionnel suivait, sans qu'aucune information reelle
-  /// n'ait jamais ete requise avant publication. `shouldShowAdvancedSection`
-  /// borne l'exigence aux roles ou la notion existe : un compte « fan », qui
-  /// n'en a pas, garde le comportement d'avant.
   static bool isPendingSubmission(AppUser user) {
-    if (user.isMinorProfile) return false;
-    if (user.profileSubmittedAt != null) return false;
-    if (user.profileVerified) return false;
-    if (user.shouldShowAdvancedSection && !user.hasAdvancedProfile) {
-      return false;
-    }
-    final status = user.profileVerificationStatus.trim().toLowerCase();
-    return status != 'verified' && status != 'pending';
+    if (!user.needsProfileSubmission) return false;
+    return !user.shouldShowAdvancedSection ||
+        (user.hasAdvancedProfile && user.isMvpProfileComplete);
   }
 
   @override
@@ -125,10 +93,24 @@ class _ProfileSubmissionNoticeState extends State<ProfileSubmissionNotice> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    if (_submitted ||
-        !ProfileSubmissionNotice.isPendingSubmission(widget.user)) {
+    final user = widget.user;
+    if (user.isMinorProfile ||
+        user.profileVerified ||
+        user.profileVerificationStatus == 'verified') {
       return const SizedBox.shrink();
     }
+    final rejected = user.profileVerificationStatus == 'rejected';
+    if (_submitted || user.isAwaitingProfileReview) {
+      return ListTile(
+        leading: const Icon(Icons.hourglass_top),
+        title: Text(l10n.profileSubmissionDoneTitle),
+        subtitle: Text(l10n.profileSubmissionDoneMessage),
+      );
+    }
+    if (!user.needsProfileSubmission) {
+      return const SizedBox.shrink();
+    }
+    final ready = ProfileSubmissionNotice.isPendingSubmission(user);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -147,7 +129,9 @@ class _ProfileSubmissionNoticeState extends State<ProfileSubmissionNotice> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  l10n.profileSubmissionNoticeTitle,
+                  rejected
+                      ? l10n.profileSubmissionRejectedTitle
+                      : l10n.profileSubmissionNoticeTitle,
                   style: const TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 15,
@@ -158,17 +142,23 @@ class _ProfileSubmissionNoticeState extends State<ProfileSubmissionNotice> {
           ),
           const SizedBox(height: 8),
           Text(
-            l10n.profileSubmissionNoticeBody,
+            rejected
+                ? l10n.profileSubmissionRejectedBody
+                : l10n.profileSubmissionNoticeBody,
             style: const TextStyle(
               color: AdColors.onSurfaceMuted,
               fontSize: 13,
             ),
           ),
+          if (!ready) ...[
+            const SizedBox(height: 8),
+            Text(l10n.profileSubmissionIncomplete),
+          ],
           const SizedBox(height: 12),
           Align(
             alignment: Alignment.centerLeft,
             child: FilledButton(
-              onPressed: _submitting ? null : () => _submit(l10n),
+              onPressed: !ready || _submitting ? null : () => _submit(l10n),
               child: Text(
                 _submitting
                     ? l10n.profileSubmissionSendingAction

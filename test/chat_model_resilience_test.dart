@@ -50,5 +50,37 @@ void main() {
       expect(conversation.lastMessage, isNull);
       expect(conversation.lastMessageDate, DateTime(2026, 6, 2, 12));
     });
+
+    test('participantNames round-trips through toMap/fromMap', () {
+      final conversation = Conversation(
+        id: 'conv-1',
+        utilisateur1Id: 'user_a',
+        utilisateur2Id: 'user_b',
+        utilisateurIds: const ['user_a', 'user_b'],
+        participantNames: const {'user_a': 'Awa', 'user_b': 'Adfoot Support'},
+      );
+
+      final roundTripped = Conversation.fromMap(conversation.toMap());
+
+      expect(roundTripped.participantNames, {
+        'user_a': 'Awa',
+        'user_b': 'Adfoot Support',
+      });
+    });
+
+    test('participantNames defaults to empty and ignores blank entries', () {
+      final withoutField = Conversation.fromMap(<String, dynamic>{
+        'id': 'conv-2',
+        'utilisateurIds': ['user_a', 'user_b'],
+      });
+      expect(withoutField.participantNames, isEmpty);
+
+      final withBlankEntry = Conversation.fromMap(<String, dynamic>{
+        'id': 'conv-3',
+        'utilisateurIds': ['user_a', 'user_b'],
+        'participantNames': {'user_a': '  ', 'user_b': 'Adfoot Support'},
+      });
+      expect(withBlankEntry.participantNames, {'user_b': 'Adfoot Support'});
+    });
   });
 }

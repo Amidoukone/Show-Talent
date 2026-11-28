@@ -49,6 +49,7 @@ class MessagingPolicy {
       : canOpenConversationWith(uid, senderUid: senderUid);
 
   static const MessagingPolicy direct = MessagingPolicy();
+  static const MessagingPolicy awaitingConfig = MessagingPolicy(mediatedOnly: true);
 
   factory MessagingPolicy.fromData(Map<String, dynamic> data) {
     final raw = data['supportUids'];
@@ -71,9 +72,8 @@ class MessagingPolicy {
 /// donc refermer ou rouvrir la messagerie médiatisée ne demande pas de
 /// publier un build.
 ///
-/// Le défaut est la messagerie directe. Un échec de lecture ne doit pas
-/// couper la messagerie de tout le monde : il laisse le produit tel qu'il
-/// était, et la règle Firestore reste là pour refuser ce qui doit l'être.
+/// Avant la première lecture serveur, seules les conversations existantes
+/// sont consultables. Un document absent confirmé conserve le mode historique.
 class MessagingPolicyService {
   MessagingPolicyService._internal();
   static final MessagingPolicyService _instance =
@@ -84,16 +84,20 @@ class MessagingPolicyService {
   /// de ce dossier : le singleton se crée avant que Firebase soit prêt.
   FirebaseFirestore get _firestore => FirebaseFirestore.instance;
 
-  MessagingPolicy _cached = MessagingPolicy.direct;
+  MessagingPolicy _cached = MessagingPolicy.awaitingConfig;
+  int _generation = 0;
+  Future<MessagingPolicy>? _inFlight;
   DateTime _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
   final ValueNotifier<MessagingPolicy> policyNotifier =
-      ValueNotifier<MessagingPolicy>(MessagingPolicy.direct);
+      ValueNotifier<MessagingPolicy>(MessagingPolicy.awaitingConfig);
 
   MessagingPolicy get cached => _cached;
 
   /// Remet le cache à zéro. Pour les tests, et pour une déconnexion.
   void reset() {
-    _cached = MessagingPolicy.direct;
+    _generation++;
+    _inFlight = null;
+    _cached = MessagingPolicy.awaitingConfig;
     _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
     policyNotifier.value = _cached;
   }
@@ -105,13 +109,21 @@ class MessagingPolicyService {
     final now = DateTime.now();
     if (now.difference(_lastFetch) < maxAge) return _cached;
 
+    final generation = _generation;
+    return _inFlight ??= _load(firestore, generation).whenComplete(() {
+      if (generation == _generation) _inFlight = null;
+    });
+  }
+
+  Future<MessagingPolicy> _load(FirebaseFirestore? firestore, int generation) async {
     try {
       final doc = await (firestore ?? _firestore)
           .collection('config')
           .doc('messaging')
-          .get();
+          .get(const GetOptions(source: Source.server));
+      if (generation != _generation) return _cached;
       _cached = MessagingPolicy.fromData(doc.data() ?? <String, dynamic>{});
-      _lastFetch = now;
+      _lastFetch = DateTime.now();
       policyNotifier.value = _cached;
     } catch (error, stackTrace) {
       AppLogger.warning(

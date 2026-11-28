@@ -57,9 +57,12 @@ service firebase.storage {
     // decouvrable nulle part dans l'app ; cette porte doit refuser ce
     // compte au meme titre.
     function hasSubmittedProfile(uid) {
-      return userProfileDoc(uid).data.get("profileSubmittedAt", null) != null ||
-        userProfileDoc(uid).data.get("profileVerified", false) == true ||
-        userProfileDoc(uid).data.get("profileVerificationStatus", "") in ["pending", "verified"];
+      let data = userProfileDoc(uid).data;
+      let status = data.get("profileVerificationStatus", "");
+      return (data.get("isMinorProfile", false) == true && data.get("minorProfileApproved", false) == true && data.get("profileSubmittedAt", null) != null) ||
+        !(status in ["pending", "rejected"]) &&
+        (data.get("profileVerified", false) == true || status == "verified" ||
+          (data.get("profileSubmissionRequired", false) != true && data.get("profileSubmittedAt", null) != null));
     }
 
     function isBlockedPair(uidA, uidB) {
@@ -67,12 +70,12 @@ service firebase.storage {
         firestore.exists(/databases/(default)/documents/blocks/$(uidB + "_" + uidA));
     }
 
-    function mayReadPublicMedia(uid) {
+    function mayReadPublicMedia(uid, reviewedVideo) {
       return hasUserProfileDoc(uid) &&
         userProfileDoc(uid).data.get("authDisabled", false) != true &&
         userProfileDoc(uid).data.get("estActif", true) != false &&
         userProfileDoc(uid).data.get("profilePublic", false) == true &&
-        hasSubmittedProfile(uid) &&
+        (hasSubmittedProfile(uid) || (reviewedVideo && userProfileDoc(uid).data.get("isMinorProfile", true) == false)) &&
         (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
           (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
             userProfileDoc(uid).data.get("minorProfileApproved", false) == true &&
@@ -110,7 +113,7 @@ service firebase.storage {
               firestore.get(
                 /databases/(default)/documents/videos/$(videoId)
               ).data.get("playerConsentAt", null) != null) &&
-            mayReadPublicMedia(videoSubjectUid(videoId))));
+            mayReadPublicMedia(videoSubjectUid(videoId), true)));
     }
 
     function thumbnailDocIdFromFileName(fileName) {
@@ -433,7 +436,7 @@ service firebase.storage {
 
     match /profilePhotos/{uid} {
       allow read: if isActiveProfileOwner(uid) || isAdminOperator() ||
-        mayReadPublicMedia(uid);
+        mayReadPublicMedia(uid, false);
       allow create, update: if mayUploadProfilePhoto(uid) &&
         isValidProfilePhotoUpload();
       allow delete: if isActiveProfileOwner(uid);
