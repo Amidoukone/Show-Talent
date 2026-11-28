@@ -77,13 +77,34 @@ service cloud.firestore {
 
     // A missing directory projection is an intentional privacy stop. Chat
     // writes honor it even when a conversation predates that privacy change.
+    //
+    // The mediated branch is checked first, and reads only the already-cached
+    // config/messaging and users/{uid} documents, never public_profiles --
+    // order matters here, not just correctness. A single-document write gets
+    // a hard budget of 10 get()/exists() calls across the whole rule
+    // evaluation. The first message a new user ever sends to Adfoot Support
+    // already spends one call each on both user docs, the conversation,
+    // config/messaging and both directions of isBlockedPair: nine, before
+    // canReceiveMessages runs at all. Checking the public_profiles branch
+    // first -- true for Support, since its own profile is public -- would
+    // still spend the two calls needed to find that out before the OR even
+    // reaches this one, landing on 11 and failing with a service error
+    // instead of a clean allow or deny. Measured empirically against the
+    // rules emulator on 2026-11-28: the support-replies-to-newcomer direction
+    // (no public_profiles lookup needed, same recipient already cached) came
+    // in at exactly 10 and passed; the newcomer-writes-to-support direction
+    // (the one every new conversation actually starts with) came in at 11
+    // and failed. Reordering so this branch resolves Support both ways
+    // before any public_profiles read is attempted brings both directions
+    // back under budget, with a call to spare.
     function canReceiveMessages(uid) {
       let profilePath =
         /databases/$(database)/documents/public_profiles/$(uid);
       return hasUserDoc(uid) && userDoc(uid).data.isMinorProfile == false &&
-        ((exists(profilePath) && get(profilePath).data.allowMessages == true) ||
-          (mediatedMessagingEnabled() && isAdfootSupportUid(request.auth.uid) &&
-            hasActiveAccount(uid) && userDoc(uid).data.get("allowMessages", true) == true));
+        ((mediatedMessagingEnabled() &&
+            (isAdfootSupportUid(uid) || isAdfootSupportUid(request.auth.uid)) &&
+            hasActiveAccount(uid) && userDoc(uid).data.get("allowMessages", true) == true) ||
+          (exists(profilePath) && get(profilePath).data.allowMessages == true));
     }
 
     function conversationTargetCanReceiveMessages() {

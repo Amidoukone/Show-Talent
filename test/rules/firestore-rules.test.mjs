@@ -886,6 +886,21 @@ await check('un adulte sans fiche publique peut ouvrir le support', 'allow', () 
   setDoc(doc(newcomer, 'conversations', 'support-newcomer'), {
     utilisateurIds: [newcomerUid, SUPPORT], readableBy: [newcomerUid, SUPPORT],
   }));
+// Exactly the scenario every mediated conversation starts with. Passing
+// does not just prove canReceiveMessages() is logically true here -- a
+// single-document write only gets a budget of 10 get()/exists() calls
+// across the whole rule evaluation, and this direction (no public_profiles
+// doc to short-circuit on, two fresh user docs, the conversation,
+// config/messaging and isBlockedPair both ways) sits right at that edge.
+// Measured on 2026-11-28 against this exact rule: 11 calls, one over
+// budget, failing with a service error instead of a clean allow -- a
+// newcomer could never send the first message to Adfoot Support at all.
+// Fixed by letting canReceiveMessages() resolve Support, in either role,
+// from already-cached documents before ever touching public_profiles.
+await check('un adulte sans fiche publique peut ecrire le premier a Adfoot', 'allow', () =>
+  setDoc(doc(newcomer, 'conversations', 'support-newcomer', 'messages', 'first'), {
+    expediteurId: newcomerUid, destinataireId: SUPPORT, contenu: 'Bonjour', estLu: false,
+  }));
 await check('le support peut repondre a cet adulte avant publication', 'allow', () =>
   setDoc(doc(env.authenticatedContext(SUPPORT).firestore(), 'conversations', 'support-newcomer', 'messages', 'reply'), {
     expediteurId: SUPPORT, destinataireId: newcomerUid, contenu: 'Bienvenue', estLu: false,
