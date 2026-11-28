@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../theme/ad_colors.dart';
 import '../theme/ad_tokens.dart';
+import 'ad_pitch_touchline.dart';
 
 class AdAppBar extends StatelessWidget implements PreferredSizeWidget {
   final String title;
@@ -84,6 +84,8 @@ class AdAppBar extends StatelessWidget implements PreferredSizeWidget {
       backgroundColor: cs.surface,
       foregroundColor: cs.onSurface,
       elevation: 0,
+      scrolledUnderElevation: 0,
+      surfaceTintColor: Colors.transparent,
       centerTitle: centerTitle,
       leading: leading,
       titleSpacing: AdSpacing.md,
@@ -92,12 +94,9 @@ class AdAppBar extends StatelessWidget implements PreferredSizeWidget {
       bottom:
           bottom ??
           (showBottomDivider
-              ? PreferredSize(
-                  preferredSize: const Size.fromHeight(1),
-                  child: Container(
-                    height: 1,
-                    color: AdColors.divider,
-                  ),
+              ? const PreferredSize(
+                  preferredSize: Size.fromHeight(1.2),
+                  child: AdPitchTouchline(height: 1.2, intensity: 0.78),
                 )
               : null),
     );

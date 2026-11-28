@@ -9,6 +9,9 @@ import '../controller/user_controller.dart';
 import '../l10n/generated/app_localizations.dart';
 import '../models/user.dart';
 import '../services/auth/auth_session_service.dart';
+import '../services/messaging_policy_service.dart';
+import '../theme/ad_colors.dart';
+import '../theme/ad_tokens.dart';
 import '../widgets/ad_app_bar.dart';
 import '../widgets/ad_button.dart';
 import '../widgets/ad_dialogs.dart';
@@ -37,17 +40,75 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
   bool _isOpeningConversation = false;
   final Set<String> _deletingConversationIds = <String>{};
   final Set<String> _requestedUserIds = <String>{};
+  final Set<String> _resolvedUserIds = <String>{};
+
+  void _policyChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
+    MessagingPolicyService().policyNotifier.addListener(_policyChanged);
     // ✅ Synchronisation douce au montage (anti timing issues)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       chatController.refreshConversations();
     });
   }
 
+  Future<void> _newConversation(AppUser user) async {
+    if (user.isMinorProfile || _isOpeningConversation) return;
+    setState(() => _isOpeningConversation = true);
+    final l10n = AppLocalizations.of(context)!;
+    try {
+      // The cached policy is good enough here: it's kept fresh on app start
+      // and the FAB label above already renders off it with no fetch at all.
+      // Forcing a fresh server read on every tap added a full round trip to
+      // a path users described as slow to open.
+      final policy = await MessagingPolicyService().fetch();
+      if (!mounted) return;
+      if (!policy.mediatedOnly || policy.isSupport(user.uid)) {
+        await Get.to(() => const SelectUserScreen());
+        return;
+      }
+      final uid = policy.supportUid;
+      // Support's identity rarely changes, so the directory cache (already
+      // warm after any earlier visit to this screen, see usersById below)
+      // answers most taps with no network call at all.
+      if (uid != null) {
+        await userController.ensurePublicUsers([uid]);
+      }
+      final support = uid == null ? null : userController.usersCache[uid];
+      if (!mounted) return;
+      if (support == null) {
+        AdFeedback.warning(l10n.profileMessagingErrorTitle, l10n.selectUserConversationUnavailableMessage);
+        return;
+      }
+      final id = await chatController.createOrGetConversation(
+        currentUserId: user.uid,
+        otherUserId: support.uid,
+        currentUserName: user.nom,
+        otherUserName: support.nom,
+      );
+      if (mounted) await Get.to(() => ChatScreen(conversationId: id, otherUser: support));
+    } catch (_) {
+      if (mounted) AdFeedback.error(l10n.profileMessagingErrorTitle, l10n.selectUserConversationUnavailableMessage);
+    } finally {
+      if (mounted) setState(() => _isOpeningConversation = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    MessagingPolicyService().policyNotifier.removeListener(_policyChanged);
+    super.dispose();
+  }
+
   Future<void> _handleRefresh() async {
+    setState(() {
+      _requestedUserIds.clear();
+      _resolvedUserIds.clear();
+    });
     chatController.refreshConversations();
     await Future<void>.delayed(const Duration(milliseconds: 180));
   }
@@ -68,22 +129,30 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           // ✅ Refresh manuel (optionnel, non destructif)
           IconButton(
             tooltip: l10n.conversationsRefreshTooltip,
-            onPressed: () => chatController.refreshConversations(),
+            onPressed: _handleRefresh,
             icon: const Icon(Icons.refresh),
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Get.to(() => const SelectUserScreen()),
-        backgroundColor: cs.primary,
-        foregroundColor: cs.onPrimary,
-        icon: const Icon(Icons.chat_bubble_outline),
-        label: Text(
-          l10n.conversationsNewButton,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-        elevation: 0,
-      ),
+      floatingActionButton: Obx(() {
+        final currentUser = userController.user ?? authController.user;
+        if (currentUser == null || currentUser.isMinorProfile) {
+          return const SizedBox.shrink();
+        }
+        return FloatingActionButton.extended(
+          onPressed: () => _newConversation(currentUser),
+          backgroundColor: cs.primary,
+          foregroundColor: cs.onPrimary,
+          icon: const Icon(Icons.chat_bubble_outline),
+          label: Text(
+            MessagingPolicyService().cached.mediatedOnly &&
+                !MessagingPolicyService().cached.isSupport(currentUser.uid)
+                ? 'Adfoot Support' : l10n.conversationsNewButton,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          elevation: 0,
+        );
+      }),
       body: DecoratedBox(
         decoration: BoxDecoration(color: cs.surface),
         child: SafeArea(
@@ -123,8 +192,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                       padding: const EdgeInsets.fromLTRB(16, 22, 16, 80),
                       children: [
                         _EmptyState(
-                          onNewChat: () =>
-                              Get.to(() => const SelectUserScreen()),
+                          onNewChat: currentUser.isMinorProfile ? null : () => _newConversation(currentUser),
                         ),
                       ],
                     ),
@@ -154,8 +222,18 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                 .where(_requestedUserIds.add)
                 .toSet();
             if (missingUserIds.isNotEmpty) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                userController.ensurePublicUsers(missingUserIds);
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
+                final ok = await userController.ensurePublicUsers(
+                  missingUserIds,
+                );
+                if (!mounted) return;
+                setState(() {
+                  if (ok) {
+                    _resolvedUserIds.addAll(missingUserIds);
+                  } else {
+                    _requestedUserIds.removeAll(missingUserIds);
+                  }
+                });
               });
             }
 
@@ -200,19 +278,55 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
                         );
                       }
 
-                      final otherUser = usersById[otherUserId];
+                      final otherUser = usersById[otherUserId] ??
+                          (MessagingPolicyService().cached.isSupport(currentUserId) &&
+                              _resolvedUserIds.contains(otherUserId)
+                            ? AppUser.fromMap({
+                                'uid': otherUserId,
+                                // The sender's public_profiles projection does
+                                // not exist until they submit a profile for
+                                // review, which most people writing to
+                                // support for the first time have not done.
+                                // The conversation document carries its own
+                                // name snapshot precisely for this case; only
+                                // fall back to a generic label if that is
+                                // also missing (a conversation created before
+                                // this snapshot existed).
+                                'nom': conversation.participantNames[otherUserId] ??
+                                    l10n.conversationsDefaultUserName,
+                              })
+                            : null);
 
-                      // ✅ Placeholder stable si la liste users n’est pas encore prête
+                      // ✅ Placeholder stable tant que l'hydratation est en cours ;
+                      // une fois résolu sans profil public (compte supprimé ou
+                      // restreint), afficher la carte inactive avec suppression.
                       if (otherUser == null) {
-                        return const _SkeletonConversationTile();
+                        if (!_resolvedUserIds.contains(otherUserId)) {
+                          return const _SkeletonConversationTile();
+                        }
+                        return GestureDetector(
+                          onLongPress: () => _confirmDelete(conversation.id),
+                          child: _InfoCard(
+                            title: l10n.conversationsInactiveUserTitle,
+                            subtitle: l10n.conversationsInactiveUserMessage,
+                            icon: Icons.lock_outline,
+                          ),
+                        );
                       }
 
-                      // ✅ On conserve la logique de filtrage
-                      if (!otherUser.canAppearInMessagingDirectory) {
-                        return _InfoCard(
-                          title: l10n.conversationsInactiveUserTitle,
-                          subtitle: l10n.conversationsInactiveUserMessage,
-                          icon: Icons.lock_outline,
+                      // ✅ On conserve la logique de filtrage, tout en laissant
+                      // accessibles les comptes support nommés dans config/messaging.
+                      if (!otherUser.canAppearInMessagingDirectory &&
+                          !MessagingPolicyService().cached.isSupport(
+                            otherUser.uid,
+                          )) {
+                        return GestureDetector(
+                          onLongPress: () => _confirmDelete(conversation.id),
+                          child: _InfoCard(
+                            title: l10n.conversationsInactiveUserTitle,
+                            subtitle: l10n.conversationsInactiveUserMessage,
+                            icon: Icons.lock_outline,
+                          ),
                         );
                       }
 
@@ -287,7 +401,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
       cancelLabel: l10n.commonCancel,
       danger: true,
     );
-    if (!confirmed) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _deletingConversationIds.add(conversationId));
     try {
@@ -310,7 +424,12 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
 
   String _formatDateOrTime(DateTime? dateTime) {
     if (dateTime == null) {
-      return AppLocalizations.of(context)!.conversationsUnknownDate;
+      // No message has been sent yet -- the conversation document exists
+      // but genuinely has no date to report. "Inconnue" read as broken, not
+      // as "not sent yet"; showing nothing here reads as "not sent yet",
+      // and the moment it is, this becomes a real time (lastMessageDate is
+      // set in the same write as the first message).
+      return '';
     }
 
     final now = DateTime.now();
@@ -382,24 +501,24 @@ class _ConversationCard extends StatelessWidget {
       duration: const Duration(milliseconds: 180),
       curve: Curves.easeInOut,
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(8),
+        color: AdColors.surfaceCard,
+        borderRadius: BorderRadius.circular(AdRadius.lg),
         border: Border.all(
           color: isUnread
-              ? theme.colorScheme.primary.withValues(alpha: 0.5)
-              : theme.dividerColor.withValues(alpha: 0.8),
-          width: 1.1,
+              ? theme.colorScheme.primary.withValues(alpha: 0.55)
+              : AdColors.cardHairline,
+          width: isUnread ? 1.2 : 1.0,
         ),
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.lg),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
           onTap: onTap,
           onLongPress: onLongPress,
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(14),
             child: Row(
               children: [
                 _Avatar(
@@ -470,7 +589,7 @@ class _ConversationCard extends StatelessWidget {
         padding: const EdgeInsets.only(right: 18),
         decoration: BoxDecoration(
           color: theme.colorScheme.error.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
         ),
         child: const Icon(Icons.delete_outline, color: Colors.white),
       ),
@@ -539,15 +658,15 @@ class _UnreadBadge extends StatelessWidget {
     final shown = count > 99 ? "99+" : "$count";
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
         color: theme.colorScheme.primary,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
       ),
       child: Text(
         shown,
         style: const TextStyle(
-          color: Colors.white,
+          color: AdColors.brandOn,
           fontSize: 11,
           fontWeight: FontWeight.w900,
         ),
@@ -557,7 +676,7 @@ class _UnreadBadge extends StatelessWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  final VoidCallback onNewChat;
+  final VoidCallback? onNewChat;
 
   const _EmptyState({required this.onNewChat});
 
@@ -597,13 +716,13 @@ class _InfoCard extends StatelessWidget {
     final theme = Theme.of(context);
 
     return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(8),
+      color: AdColors.surfaceCard,
+      borderRadius: BorderRadius.circular(AdRadius.lg),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: theme.dividerColor.withValues(alpha: 0.6)),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
+          border: Border.all(color: AdColors.cardHairline),
         ),
         child: Row(
           children: [
@@ -661,13 +780,13 @@ class _SkeletonConversationTile extends StatelessWidget {
     );
 
     return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(8),
+      color: AdColors.surfaceCard,
+      borderRadius: BorderRadius.circular(AdRadius.lg),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: theme.dividerColor.withValues(alpha: 0.6)),
+          borderRadius: BorderRadius.circular(AdRadius.lg),
+          border: Border.all(color: AdColors.cardHairline),
         ),
         child: Row(
           children: [

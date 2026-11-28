@@ -4,11 +4,12 @@
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
-import {auth, db, fieldValue} from "./firebase";
+import {auth, db} from "./firebase";
+import {deleteAccountAuthOrQueue} from "./account_auth_deletion";
 import {MOBILE_CALLABLE_OPTIONS, logAppCheckState} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {purgeAccountData} from "./admin_account_actions";
-import {normalizeRole} from "./admin_account_support";
+import {isUserNotFound, normalizeRole} from "./admin_account_support";
 
 // Mirrors adminPortalOnlyRoles in the mobile app's account_role_policy.dart.
 const ADMIN_PORTAL_ONLY_ROLES = new Set(["admin"]);
@@ -92,9 +93,8 @@ export const deleteOwnAccount = onCall(
     }
 
     const userSnap = await db.collection("users").doc(uid).get();
-    const role = userSnap.exists ?
-      normalizeRole(String(userSnap.data()?.["role"] ?? "")) :
-      "";
+    const userData = userSnap.exists ? userSnap.data() ?? {} : {};
+    const role = normalizeRole(String(userData["role"] ?? ""));
     if (ADMIN_PORTAL_ONLY_ROLES.has(role)) {
       throw new HttpsError(
         "permission-denied",
@@ -102,24 +102,32 @@ export const deleteOwnAccount = onCall(
       );
     }
 
+    let authDisabledInAuth = false;
+    try {
+      const authRecord = await auth.getUser(uid);
+      authDisabledInAuth = authRecord.disabled === true;
+    } catch (error) {
+      if (!isUserNotFound(error)) {
+        logger.error("self-service deletion auth lookup failed", {uid, error});
+        throw new HttpsError(
+          "unavailable",
+          "Verification du compte impossible pour le moment.",
+        );
+      }
+    }
+    if (userData["authDisabled"] === true || authDisabledInAuth) {
+      throw new HttpsError(
+        "permission-denied",
+        "Ce compte est desactive et ne peut pas etre supprime depuis l'application.",
+      );
+    }
+
     logger.info("self-service account deletion started", {uid, role});
 
     await purgeAccountData(uid);
 
-    try {
-      await auth.deleteUser(uid);
-    } catch (error) {
-      // Verified Auth users are deliberately skipped by cleanupUnverifiedUsers.
-      // Record a durable retry after the data purge so this failure cannot
-      // leave a verified Auth identity behind indefinitely.
-      logger.error("self-service auth deletion failed after data purge", {
-        uid,
-        error,
-      });
-      await db.collection("account_deletion_pending").doc(uid).set({
-        createdAt: fieldValue.serverTimestamp(),
-        lastErrorAt: fieldValue.serverTimestamp(),
-      }, {merge: true});
+    const authDeleted = await deleteAccountAuthOrQueue(uid);
+    if (!authDeleted) {
       return {
         success: true,
         code: "account_data_deleted_auth_pending",

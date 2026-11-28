@@ -15,6 +15,7 @@ class FollowController extends GetxController {
   StreamSubscription<AppUser?>? _userSubscription;
   StreamSubscription<Set<String>>? _followingSubscription;
   String? _watchedUid;
+  Set<String>? _latestFollowingIds;
 
   @override
   void onInit() {
@@ -26,8 +27,17 @@ class FollowController extends GetxController {
 
   void _bindFollowingStream(AppUser? user) {
     final uid = user?.uid;
-    if (_watchedUid == uid) return;
+    if (_watchedUid == uid && _followingSubscription != null) {
+      final cached = _latestFollowingIds;
+      if (user != null && cached != null) {
+        final sortedIds = cached.toList()..sort();
+        user.followingsList = sortedIds;
+        Get.find<UserController>().update();
+      }
+      return;
+    }
     _watchedUid = uid;
+    _latestFollowingIds = null;
     unawaited(_followingSubscription?.cancel());
     _followingSubscription = null;
     if (uid == null || uid.isEmpty) return;
@@ -35,6 +45,7 @@ class FollowController extends GetxController {
         .watchFollowingIds(uid)
         .listen(
           (ids) {
+            _latestFollowingIds = Set<String>.from(ids);
             final current = Get.find<UserController>().user;
             if (current == null || current.uid != uid) return;
             final sortedIds = ids.toList()..sort();
@@ -42,6 +53,8 @@ class FollowController extends GetxController {
             Get.find<UserController>().update();
           },
           onError: (Object error, StackTrace stackTrace) {
+            _followingSubscription = null;
+            _watchedUid = null;
             AppLogger.warning(
               'watchFollowingIds error: $error',
               source: 'FollowController._bindFollowingStream',

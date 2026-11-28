@@ -23,9 +23,17 @@ class _HeaderCard extends StatelessWidget {
       children: [
         Container(
           decoration: BoxDecoration(
-            color: AdColors.surfaceCard,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AdColors.divider),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: <Color>[
+                AdColors.brand.withValues(alpha: 0.08),
+                AdColors.surfaceCard,
+                AdColors.surfaceCardDeep,
+              ],
+            ),
+            borderRadius: BorderRadius.circular(AdRadius.lg),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.075)),
           ),
           padding: const EdgeInsets.all(16),
           child: Row(
@@ -196,25 +204,39 @@ class _StatChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        constraints: const BoxConstraints(minWidth: 126),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: AdColors.surfaceCardAlt,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AdColors.divider),
-        ),
-        child: Column(
-          children: [
-            Text(
-              '$value',
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 4),
-            Text(label, style: const TextStyle(color: AdColors.onSurfaceMuted)),
-          ],
+    return Material(
+      color: AdColors.surfaceCardAlt,
+      borderRadius: BorderRadius.circular(AdRadius.md),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AdRadius.md),
+            border: Border.all(color: AdColors.divider),
+          ),
+          child: Column(
+            children: [
+              Text(
+                '$value',
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: AdColors.onSurfaceMuted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -257,6 +279,12 @@ class _VideoStateBadge {
           icon: Icons.visibility_off_outlined,
           color: AdColors.error,
         );
+      case VideoLifecycle.consentRefused:
+        return _VideoStateBadge(
+          label: VideoUiStrings.videoStateConsentRefused,
+          icon: Icons.block_outlined,
+          color: AdColors.error,
+        );
       case VideoLifecycle.failed:
         return _VideoStateBadge(
           label: VideoUiStrings.videoStateFailed,
@@ -271,7 +299,19 @@ class _VideoTile extends StatelessWidget {
   final Video video;
   final VoidCallback onTap;
 
-  const _VideoTile({required this.video, required this.onTap});
+  /// Si cette vidéo a été déposée par le club du joueur, et non par lui.
+  ///
+  /// La provenance se dit, comme pour une déclaration de faits : la fiche
+  /// porte désormais les vidéos que le club a publiées sur son joueur, et un
+  /// recruteur doit pouvoir distinguer ce que le joueur a filmé lui-même de ce
+  /// que son club a publié de lui.
+  final bool depositedByClub;
+
+  const _VideoTile({
+    required this.video,
+    required this.onTap,
+    this.depositedByClub = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -360,11 +400,41 @@ class _VideoTile extends StatelessWidget {
       );
     }
 
+    if (depositedByClub) {
+      thumbnail = Stack(
+        fit: StackFit.expand,
+        children: [
+          thumbnail,
+          Positioned(
+            left: 4,
+            top: 4,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+              decoration: BoxDecoration(
+                color: AdColors.black.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: const Icon(
+                Icons.groups_rounded,
+                size: 12,
+                color: AdColors.white,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     return GestureDetector(
       onTap: onTap,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: thumbnail,
+        borderRadius: BorderRadius.circular(AdRadius.sm),
+        child: Semantics(
+          label: depositedByClub
+              ? AppLocalizations.of(context)!.profileVideoFromClubLabel
+              : null,
+          child: thumbnail,
+        ),
       ),
     );
   }
@@ -382,10 +452,10 @@ class _InfoPill extends StatelessWidget {
     final resolvedStyle = style;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: resolvedStyle?.backgroundColor ?? AdColors.surfaceCard,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
         border: Border.all(
           color: resolvedStyle?.borderColor ?? AdColors.divider,
         ),
@@ -395,7 +465,7 @@ class _InfoPill extends StatelessWidget {
         children: [
           Icon(
             resolvedStyle?.icon ?? icon,
-            size: 18,
+            size: 16,
             color: resolvedStyle?.foregroundColor ?? AdColors.brand,
           ),
           const SizedBox(width: 6),
@@ -418,6 +488,7 @@ class _InfoPill extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
+                fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: resolvedStyle?.foregroundColor,
               ),
@@ -439,11 +510,25 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon),
-        const SizedBox(width: 6),
-        Text(
-          title,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        Container(
+          width: 30,
+          height: 30,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: AdColors.brand.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(AdRadius.sm),
+            border: Border.all(color: AdColors.brand.withValues(alpha: 0.24)),
+          ),
+          child: Icon(icon, color: AdColors.brand, size: 17),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
       ],
     );
@@ -499,10 +584,12 @@ class _MissingScoutRequirements extends StatelessWidget {
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AdColors.surfaceCard,
-        borderRadius: BorderRadius.circular(8),
+        color: AdColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(AdRadius.md),
         border: Border.all(
-          color: blocking.isEmpty ? AdColors.divider : AdColors.warning,
+          color: blocking.isEmpty
+              ? AdColors.divider
+              : AdColors.warning.withValues(alpha: 0.7),
         ),
       ),
       child: Column(

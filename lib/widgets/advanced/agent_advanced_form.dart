@@ -5,6 +5,7 @@ import '../../controller/profile_controller.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/org_football_profile.dart';
 import '../../models/user.dart';
+import '../../utils/contact_redaction.dart';
 import '../../utils/country_codes.dart';
 import '../ad_button.dart';
 import '../ad_feedback.dart';
@@ -73,13 +74,29 @@ class AgentAdvancedFormState extends State<AgentAdvancedForm> {
   }
 
   Map<String, dynamic> buildPatch() {
-    return AgentFootballProfile(
+    final raw = AgentFootballProfile(
       licenceNumber: _licenceController.text.trim().isEmpty
           ? null
           : _licenceController.text.trim(),
       licenceCountry: _licenceCountry,
       countries: _countries,
     ).toPatch();
+    final initial = widget.user.agent.toPatch();
+    final patch = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final value = entry.value;
+      final isCleared = value == null || (value is List && value.isEmpty);
+      if (isCleared) {
+        final prev = initial[entry.key];
+        final hadValue = prev != null && (prev is! List || prev.isNotEmpty);
+        if (hadValue) {
+          patch[entry.key] = ProfileController.deleteField;
+        }
+      } else {
+        patch[entry.key] = value;
+      }
+    }
+    return patch;
   }
 
   bool validate() => _formKey.currentState?.validate() ?? false;
@@ -191,6 +208,15 @@ class AgentAdvancedFormState extends State<AgentAdvancedForm> {
                 helperText: l10n.advancedFormAgentLicenseHelper,
                 helperMaxLines: 2,
               ),
+              // Ce champ ecrit `agentLicenceNumber`, que la projection
+              // expurge sans avertir avant publication (scanDigitRuns:
+              // false : sa raison d'etre est de porter des chiffres). Sans
+              // ce refus a la saisie, l'agent voyait son numero de licence
+              // disparaitre de sa fiche publique sans un mot.
+              validator: (value) =>
+                  containsContactDetails(value, scanDigitRuns: false)
+                  ? l10n.editProfileContactDetailsValidator
+                  : null,
             ),
             const SizedBox(height: 12),
 

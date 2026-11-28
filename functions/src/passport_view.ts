@@ -22,6 +22,8 @@ import * as logger from "firebase-functions/logger";
 import {auth, db, fieldValue, storage} from "./firebase";
 import {resolveCallableAuth} from "./callable_auth";
 import {LOW_CPU_REGION_OPTIONS, MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
+import {hasSubmittedProfileForReview} from "./public_profile_projection";
+import {isBlockedPair} from "./admin_account_support";
 
 const PASSPORT_TICKET_LIFETIME_MS = 5 * 60_000;
 const MAX_PASSPORT_BYTES = 8 * 1024 * 1024;
@@ -77,15 +79,36 @@ async function authorizedPassportPath(
   viewerUid: string,
   claims: Record<string, unknown> | null | undefined,
 ): Promise<string | null> {
-  const [owner, viewer] = await Promise.all([
+  const [owner, viewer, blocked] = await Promise.all([
     db.collection("users").doc(ownerUid).get(),
     db.collection("users").doc(viewerUid).get(),
+    isBlockedPair(ownerUid, viewerUid),
   ]);
   const ownerData = owner.data();
+  if (!ownerData || ownerData.role !== "joueur") return null;
+
+  if (hasAdminClaim(claims)) {
+    return passportObjectPath(
+      ownerData.passportPhotoUrl,
+      ownerUid,
+      storage.bucket().name,
+    );
+  }
+
   const viewerData = viewer.data();
-  if (!ownerData || !viewerData ||
-      viewerData.authDisabled === true || viewerData.estActif === false ||
-      ownerData.role !== "joueur") return null;
+  if (!viewerData || viewerData.authDisabled === true) return null;
+
+  if (viewerUid === ownerUid) {
+    return passportObjectPath(
+      ownerData.passportPhotoUrl,
+      ownerUid,
+      storage.bucket().name,
+    );
+  }
+
+  if (blocked) return null;
+  if (viewerData.estActif === false) return null;
+
   const isVerifiedRecruiter =
     (viewerData.role === "recruteur" || viewerData.role === "club") &&
     (viewerData.profileVerified === true ||
@@ -93,16 +116,19 @@ async function authorizedPassportPath(
   const ownerIsMinor = ownerData.isMinorProfile === true;
   const mayReadPublishedProfile = ownerData.profilePublic === true &&
     ownerData.authDisabled !== true && ownerData.estActif !== false &&
+    hasSubmittedProfileForReview(ownerData) &&
     isVerifiedRecruiter &&
     (ownerIsMinor ?
       ownerData.minorProfileApproved === true &&
         ownerData.minorMediaPurgePending !== true &&
         ownerData.minorMediaConsentApproved === true :
       ownerData.isMinorProfile === false);
-  const mayRead = viewerUid === ownerUid || hasAdminClaim(claims) ||
-    mayReadPublishedProfile;
-  if (!mayRead) return null;
-  return passportObjectPath(ownerData.passportPhotoUrl, ownerUid, storage.bucket().name);
+  if (!mayReadPublishedProfile) return null;
+  return passportObjectPath(
+    ownerData.passportPhotoUrl,
+    ownerUid,
+    storage.bucket().name,
+  );
 }
 
 function passportBaseUrl(): string {
@@ -189,7 +215,16 @@ export const createPassportViewLink = onCall(
       const [metadata] = await file.getMetadata();
       const size = Number(metadata.size);
       const expectedType = contentTypeForFileName(path);
-      if ((metadata.contentType !== expectedType && metadata.contentType !== "image/jpg") ||
+      const normalizedType = String(metadata.contentType ?? "")
+        .trim()
+        .toLowerCase()
+        .split(";")[0]
+        .trim();
+      const validContentType = expectedType === "image/jpeg" ?
+        (normalizedType === "image/jpeg" ||
+          normalizedType === "image/jpg") :
+        normalizedType === expectedType;
+      if (!validContentType ||
           !Number.isFinite(size) || size < 1 || size > MAX_PASSPORT_BYTES) {
         throw new Error("invalid passport metadata");
       }

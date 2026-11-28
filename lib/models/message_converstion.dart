@@ -48,6 +48,13 @@ class Conversation {
   final String utilisateur2Id;
   final List<String> utilisateurIds;
   Map<String, int> unreadCountByUser;
+  // Snapshot of each participant's display name at the moment they joined
+  // the conversation, captured once because `public_profiles/{uid}` only
+  // exists for accounts that have submitted a profile for review -- most
+  // people writing to Adfoot Support for the first time have not. Without
+  // this, the support inbox falls back to a generic placeholder name for
+  // anyone whose profile isn't public yet, with no way to tell them apart.
+  Map<String, String> participantNames;
   String? lastMessage;
   DateTime? lastMessageDate;
   String? createdVia;
@@ -74,6 +81,7 @@ class Conversation {
     required this.utilisateur2Id,
     required this.utilisateurIds,
     this.unreadCountByUser = const {},
+    this.participantNames = const {},
     this.lastMessage,
     this.lastMessageDate,
     this.createdVia,
@@ -102,6 +110,7 @@ class Conversation {
       'utilisateur2Id': utilisateur2Id,
       'utilisateurIds': utilisateurIds,
       'unreadCountByUser': unreadCountByUser,
+      if (participantNames.isNotEmpty) 'participantNames': participantNames,
       'lastMessage': lastMessage,
       'lastMessageDate':
           lastMessageDate != null ? Timestamp.fromDate(lastMessageDate!) : null,
@@ -140,6 +149,14 @@ class Conversation {
         (participantIds.isNotEmpty ? participantIds.first : '');
     final utilisateur2Id = _normalizeNullableString(map['utilisateur2Id']) ??
         (participantIds.length > 1 ? participantIds[1] : '');
+    final rawParticipantNames = map['participantNames'];
+    final participantNames = <String, String>{};
+    if (rawParticipantNames is Map) {
+      rawParticipantNames.forEach((key, value) {
+        final name = _normalizeNullableString(value);
+        if (name != null) participantNames[key.toString()] = name;
+      });
+    }
 
     return Conversation(
       id: map['id']?.toString() ?? '',
@@ -147,6 +164,7 @@ class Conversation {
       utilisateur2Id: utilisateur2Id,
       utilisateurIds: participantIds,
       unreadCountByUser: unreadMap,
+      participantNames: participantNames,
       lastMessage: _normalizeNullableString(map['lastMessage']),
       lastMessageDate: _parseNullableDate(map['lastMessageDate']),
       createdVia: _normalizeNullableString(map['createdVia']),

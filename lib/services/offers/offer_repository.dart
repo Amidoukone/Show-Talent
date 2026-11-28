@@ -264,6 +264,16 @@ class OfferRepository {
       }
 
       final data = snap.data() ?? <String, dynamic>{};
+      final status = Offre.normalizeStatus(
+        data['statut']?.toString() ?? offer.statut,
+      );
+      if (!_isOpenStatus(status)) {
+        throw OfferRepositoryException(
+          code: 'offer_closed',
+          message: 'offreClosedWithdrawMessage'.tr,
+        );
+      }
+
       final candidates = _extractCandidateMaps(data['candidats']);
       final isCandidate = candidates.any(
         (candidate) => candidate['uid']?.toString() == player.uid,

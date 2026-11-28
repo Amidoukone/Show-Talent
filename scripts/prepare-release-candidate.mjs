@@ -9,8 +9,10 @@ const args = process.argv.slice(2);
 let credentials;
 let environment;
 let apply = false;
+let reconcileReviews = false;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--apply') apply = true;
+  else if (args[i] === '--reconcile-reviews') reconcileReviews = true;
   else if (args[i] === '--credentials' && args[i + 1]) credentials = resolve(args[++i]);
   else if (args[i] === '--environment' && args[i + 1]) environment = args[++i];
   else throw new Error(`Unknown or incomplete argument: ${args[i]}`);
@@ -29,7 +31,8 @@ process.env.FIREBASE_CONFIG = JSON.stringify({projectId, storageBucket: `${proje
 process.env.ENABLE_LEGACY_FOLLOW_FIELD_CLEANUP = 'false';
 const require = createRequire(import.meta.url);
 const {db} = require('../functions/lib/firebase.js');
-const {buildPublicProfileProjection} = require('../functions/lib/public_profile_projection.js');
+const {buildPublicProfileProjection, syncPublicProfile} = require('../functions/lib/public_profile_projection.js');
+const {publicVideoAudience, videoSubjectUid} = require('../functions/lib/profile_access_sync.js');
 const {deriveBirthYearAndMinorStatus} = require('../functions/lib/user_search_fields.js');
 const migrationId = 'public_profiles_and_follows_v5';
 
@@ -58,18 +61,31 @@ const [users, profiles, videos, conversations] = await Promise.all(
 );
 const issues = {};
 const note = (kind) => { issues[kind] = (issues[kind] ?? 0) + 1; };
+let reviewsReconciled = 0;
 for (const [uid, data] of users) {
   const contact = (await db.collection('users').doc(uid).collection('private').doc('contact').get()).data();
   const age = deriveBirthYearAndMinorStatus(contact?.birthDate);
   const isMinor = age?.isMinor === true || (age == null &&
     (contact?.birthDate != null || data.isMinorProfile === true || data.minorProtectionRequired === true));
   if (data.isMinorProfile !== isMinor) note('ageMarker');
-  if (!isDeepStrictEqual(profiles.get(uid) ?? null, buildPublicProfileProjection(uid, data, isMinor))) note('projection');
+  const projectionMatches = isDeepStrictEqual(profiles.get(uid) ?? null, buildPublicProfileProjection(uid, data, isMinor));
+  const needsQueue = !isMinor && data.profileSubmissionRequired === true && data.profileSubmittedAt != null &&
+    data.profileVerified !== true && (!data.profileVerificationStatus || data.profileVerificationStatus === 'unverified') &&
+    !data.profileVerificationUpdatedAt;
+  if (reconcileReviews && (needsQueue || (!projectionMatches && !isMinor &&
+      (data.profileSubmissionRequired === true || ['pending', 'rejected'].includes(data.profileVerificationStatus))))) {
+    await syncPublicProfile(uid);
+    reviewsReconciled++;
+  } else {
+    if (!projectionMatches) note('projection');
+    if (needsQueue) note('reviewQueue');
+  }
   if (data.minorMediaPurgePending === true) note('pendingMediaPurge');
 }
 for (const uid of profiles.keys()) if (!users.has(uid)) note('orphanProjection');
 for (const data of videos.values()) {
-  if (data.publicFeedVisible !== (users.get(data.uid)?.isMinorProfile === false)) note('videoAudience');
+  const subjectUid = videoSubjectUid(data);
+  if (data.publicFeedVisible !== publicVideoAudience(subjectUid ? users.get(subjectUid) : undefined, data)) note('videoAudience');
 }
 for (const data of conversations.values()) {
   const ids = data.utilisateurIds;
@@ -79,7 +95,7 @@ for (const data of conversations.values()) {
   if (!Object.hasOwn(data, 'lastMessageDate')) note('conversationSortDate');
 }
 const migration = (await db.collection('migration_state').doc(migrationId).get()).data();
-console.log(JSON.stringify({projectId, mode: apply ? 'apply-and-verify' : 'read-only',
+console.log(JSON.stringify({projectId, mode: reconcileReviews ? 'reconcile-reviews' : apply ? 'apply-and-verify' : 'read-only', reviewsReconciled,
   counts: {users: users.size, profiles: profiles.size, videos: videos.size, conversations: conversations.size},
   migrationId, migrationComplete: migration?.completed === true, issues}, null, 2));
 if (Object.keys(issues).length || migration?.completed !== true) process.exitCode = 1;

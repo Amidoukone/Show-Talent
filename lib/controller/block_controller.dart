@@ -124,7 +124,9 @@ class BlockController extends GetxController {
   }
 
   void _bindFor(String uid) {
-    if (_boundUid == uid && _blockedByMeSub != null) {
+    if (_boundUid == uid &&
+        _blockedByMeSub != null &&
+        _blockingMeSub != null) {
       return;
     }
 
@@ -142,6 +144,10 @@ class BlockController extends GetxController {
             _recomputeUnion();
           },
           onError: (Object error) {
+            if (myEpoch == _bindEpoch) {
+              _blockedByMeSub = null;
+              _boundUid = null;
+            }
             AppLogger.warning(
               'watchBlockedByMe failed: $error',
               source: 'BlockController._bindFor',
@@ -162,6 +168,10 @@ class BlockController extends GetxController {
             _recomputeUnion();
           },
           onError: (Object error) {
+            if (myEpoch == _bindEpoch) {
+              _blockingMeSub = null;
+              _boundUid = null;
+            }
             AppLogger.warning(
               'watchBlockingMe failed: $error',
               source: 'BlockController._bindFor',

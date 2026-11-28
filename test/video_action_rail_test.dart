@@ -180,4 +180,47 @@ void main() {
 
     expect(follows, 1);
   });
+
+  testWidgets('favorite action renders and triggers callback only when enabled', (
+    tester,
+  ) async {
+    var favoriteTaps = 0;
+
+    await tester.pumpWidget(
+      host(
+        VideoActionRail(
+          video: buildVideo(),
+          currentUser: buildUser(uid: 'agent_1', role: 'agent'),
+          publisher: buildUser(uid: 'author', role: 'joueur'),
+          bottomOffset: 24,
+          safeRightInset: 0,
+          actionSpacing: 16,
+          sectionSpacing: 20,
+          showDeleteAction: false,
+          showProfileAction: true,
+          isLikeLoading: false,
+          isShareLoading: false,
+          isReportLoading: false,
+          isDeleteLoading: false,
+          isAddVideoLoading: false,
+          isFollowLoading: false,
+          showFavoriteAction: true,
+          isFavorited: false,
+          onToggleFavorite: () async => favoriteTaps++,
+          onDelete: null,
+          onLike: null,
+          onShare: null,
+          onReport: null,
+          onAddVideo: null,
+          onOpenProfile: null,
+          onFollowPublisher: null,
+        ),
+      ),
+    );
+
+    expect(find.byIcon(Icons.bookmark_border_rounded), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.bookmark_border_rounded));
+    await tester.pump();
+    expect(favoriteTaps, 1);
+  });
 }

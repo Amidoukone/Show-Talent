@@ -1,14 +1,20 @@
 /* eslint-disable linebreak-style */
 /* eslint-disable max-len */
 
+import {onDocumentDeleted} from "firebase-functions/v2/firestore";
 import {onSchedule} from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
 import {FieldPath} from "firebase-admin/firestore";
 
 import {auth, db, fieldValue} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
+import {cascadeClubEnrollmentRevocation} from "./club_links";
 import {pushTokenRef} from "./push_delivery";
-import {syncPublicProfile} from "./public_profile_projection";
+import {processPendingAuthDeletion} from "./account_auth_deletion";
+import {
+  shouldGrandfatherSubmission,
+  syncPublicProfile,
+} from "./public_profile_projection";
 import {refreshUserSearchFields} from "./user_search_fields";
 const DEFAULT_RETENTION_DAYS = 3;
 const MANAGED_ROLES = new Set(["admin", "club", "recruteur", "agent"]);
@@ -169,6 +175,31 @@ export const migrateLegacyFcmTokens = onSchedule(
   },
 );
 
+export const retryPendingClubEnrollmentRevocations = onSchedule(
+  {...LOW_CPU_REGION_OPTIONS, schedule: "every 15 minutes", timeZone: "UTC"},
+  async () => {
+    const pending = await db.collection("users")
+      .orderBy("clubEnrollmentRevocationPendingAt").limit(25).get();
+    for (const club of pending.docs) {
+      const id = club.get("clubEnrollmentRevocation.id");
+      try {
+        await cascadeClubEnrollmentRevocation(club.id, id);
+      } catch (error) {
+        logger.error("pending club revocation retry failed", {uid: club.id, error});
+        // Rotate this job behind other clubs without touching a newer decision.
+        await db.runTransaction(async (tx) => {
+          const current = await tx.get(club.ref);
+          if (current.get("clubEnrollmentRevocation.id") === id &&
+            current.get("clubEnrollmentRevocation.state") === "pending") {
+            tx.update(club.ref, {clubEnrollmentRevocationPendingAt:
+              fieldValue.serverTimestamp()});
+          }
+        });
+      }
+    }
+  },
+);
+
 // An account whose data was purged but whose Auth deletion failed needs its
 // own retry queue. The unverified-account cleanup below skips verified users.
 export const retryPendingAccountDeletions = onSchedule(
@@ -179,24 +210,24 @@ export const retryPendingAccountDeletions = onSchedule(
     memory: "256MiB",
   },
   async () => {
-    const pending = await db.collection("account_deletion_pending")
-      .orderBy("lastErrorAt")
-      .limit(100)
-      .get();
-    for (const marker of pending.docs) {
+    const queue = db.collection("account_deletion_pending");
+    // Older versions of this job only query lastErrorAt. An active
+    // reservation must stay out of that query during a rolling deployment.
+    const [pending, abandoned] = await Promise.all([
+      queue.orderBy("lastErrorAt").limit(100).get(),
+      queue.where("provisioningExpiresAt", "<=", new Date()).limit(100).get(),
+    ]);
+    for (const marker of [...pending.docs, ...abandoned.docs]) {
       try {
-        await auth.deleteUser(marker.id);
-        await marker.ref.delete();
-        logger.info("pending account Auth deletion completed", {uid: marker.id});
+        const completed = await processPendingAuthDeletion(marker.id);
+        logger.info("pending account Auth deletion processed", {
+          uid: marker.id, completed,
+        });
       } catch (error) {
-        if (isAuthUserNotFound(error)) {
-          await marker.ref.delete();
-          continue;
-        }
         await marker.ref.update({
           lastErrorAt: fieldValue.serverTimestamp(),
           attemptCount: fieldValue.increment(1),
-        });
+        }).catch(() => {});
         logger.error("pending account Auth deletion retry failed", {
           uid: marker.id,
           error,
@@ -472,7 +503,11 @@ export const cleanupUnverifiedUsers = onSchedule(
             stats.authMissing += 1;
           }
 
-          await userRef.delete();
+          await Promise.all([
+            db.recursiveDelete(userRef),
+            db.collection("user_push_tokens").doc(user.uid).delete(),
+            db.collection("public_profiles").doc(user.uid).delete(),
+          ]);
           stats.firestoreDeleted += 1;
           processedUids.add(user.uid);
         }
@@ -516,12 +551,20 @@ export const cleanupUnverifiedUsers = onSchedule(
 
           await auth.deleteUser(uid);
           stats.authDeleted += 1;
-          await doc.ref.delete();
+          await Promise.all([
+            db.recursiveDelete(doc.ref),
+            db.collection("user_push_tokens").doc(uid).delete(),
+            db.collection("public_profiles").doc(uid).delete(),
+          ]);
           stats.firestoreDeleted += 1;
           processedUids.add(uid);
         } catch (error) {
           if (isAuthUserNotFound(error)) {
-            await doc.ref.delete();
+            await Promise.all([
+              db.recursiveDelete(doc.ref),
+              db.collection("user_push_tokens").doc(uid).delete(),
+              db.collection("public_profiles").doc(uid).delete(),
+            ]);
             stats.orphanFirestoreDeleted += 1;
             continue;
           }
@@ -582,13 +625,22 @@ export const reapAbandonedUploadSessions = onSchedule(
 
       for (const doc of stale.docs) {
         try {
-          await doc.ref.set({
-            status: "error",
-            optimized: false,
-            optimizationError: "abandoned_upload_timeout",
-            updatedAt: fieldValue.serverTimestamp(),
-          }, {merge: true});
-          reaped += 1;
+          const didReap = await db.runTransaction(async (tx) => {
+            const fresh = await tx.get(doc.ref);
+            if (!fresh.exists) return false;
+            const current = fresh.data() ?? {};
+            if (current.status !== "processing" || current.optimized === true) {
+              return false;
+            }
+            tx.update(doc.ref, {
+              status: "error",
+              optimized: false,
+              optimizationError: "abandoned_upload_timeout",
+              updatedAt: fieldValue.serverTimestamp(),
+            });
+            return true;
+          });
+          if (didReap) reaped += 1;
         } catch (error) {
           errors += 1;
           logger.error("Abandoned upload session reap failed", {
@@ -609,4 +661,224 @@ export const reapAbandonedUploadSessions = onSchedule(
       throw err;
     }
   }
+);
+
+/**
+ * Reprojette les fiches deja publiees apres la fermeture du statut
+ * contractuel.
+ *
+ * Sans ce passage, le lot L7 ne s'appliquerait qu'aux comptes qui ecrivent
+ * quelque chose. `syncPublicProfileOnUserWrite` ne se declenche que sur une
+ * ecriture, et une fiche publiee il y a trois mois garderait indefiniment le
+ * statut que son titulaire avait declare sans piece : exactement ce que ce lot
+ * existe pour retirer, et sur la population la plus visible, celle qui est
+ * deja en ligne.
+ *
+ * La projection est reecrite en entier par `syncPublicProfile` -- `tx.set`, et
+ * non une fusion -- donc les deux champs disparaissent du document public des
+ * le premier passage, et ne reviennent que sur piece approuvee.
+ *
+ * Point de reprise a part des rattrapages precedents : `backfillPublicProfiles`
+ * porte deja `completed: true` sur les projets deployes, et reutiliser son
+ * marqueur ferait croire ce travail fait avant d'avoir commence.
+ */
+export const backfillContractStatusVisibility = onSchedule(
+  {
+    ...LOW_CPU_REGION_OPTIONS,
+    schedule: "every 1 hours",
+    timeZone: "UTC",
+    memory: "256MiB",
+  },
+  async () => {
+    const stateRef = db.collection("migration_state")
+      .doc("public_profiles_contract_status_v1");
+    const state = await stateRef.get();
+    if (state.data()?.completed === true) return;
+
+    let query = db.collection("users")
+      .orderBy(FieldPath.documentId())
+      .limit(200);
+    const cursor = state.data()?.cursor;
+    if (typeof cursor === "string" && cursor) {
+      query = query.startAfter(cursor);
+    }
+
+    const users = await query.get();
+    let reprojected = 0;
+    let errors = 0;
+    for (const user of users.docs) {
+      try {
+        await syncPublicProfile(user.id);
+        reprojected += 1;
+      } catch (error) {
+        errors++;
+        logger.error("contract status reprojection failed", {
+          uid: user.id,
+          error,
+        });
+      }
+    }
+    if (errors > 0) {
+      throw new Error(`Contract reprojection incomplete: ${errors} failures.`);
+    }
+
+    if (users.empty || users.size < 200) {
+      await stateRef.set({
+        completed: true,
+        completedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+      logger.info("contract status visibility backfill completed", {
+        reprojected,
+      });
+      return;
+    }
+
+    await stateRef.set({
+      cursor: users.docs[users.docs.length - 1].id,
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+    logger.info("contract status visibility backfill page done", {
+      reprojected,
+    });
+  },
+);
+
+/**
+ * Maintient publiees les fiches qui l'etaient avant que la soumission existe.
+ *
+ * Le lot L2 a fait de `profileSubmittedAt` la seule porte de publication. Sans
+ * ce rattrapage, le deploiement depublierait d'un coup tout compte qui n'est
+ * ni verifie ni « pending » : la fiche quitterait l'annuaire, deviendrait
+ * inconsultable par son identifiant, et son titulaire cesserait d'etre
+ * joignable, `canReceiveMessages()` exigeant justement l'existence de cette
+ * projection. Sur une application deja en production, c'est une disparition
+ * pure et simple, et le titulaire n'a rien fait pour la provoquer.
+ *
+ * La regle appliquee est celle que le lot L2 enonce lui-meme : jusqu'ici
+ * chaque compte existait parce qu'un administrateur l'avait cree, donc
+ * l'invitation etait la decision de publication. Ce rattrapage ne fait que
+ * l'ecrire, en datant la soumission du jour de l'inscription.
+ *
+ * Il n'accorde aucune visibilite nouvelle. `authDisabled`, `estActif` et la
+ * branche mineur sont evalues avant la soumission dans
+ * `buildPublicProfileProjection`, donc un compte desactive, inactif ou mineur
+ * reste exactement ou il etait. Un dossier « rejected » est volontairement
+ * laisse dehors : il a ete decide, et decide contre.
+ *
+ * L'instant du premier passage est enregistre, et les comptes crees apres lui
+ * ne sont pas rattrapes : la porte se referme derriere ce rattrapage, ce qui
+ * est tout l'objet du lot. Un compte declare par un club apres ce passage
+ * attend donc bien la confirmation de son joueur.
+ */
+export const backfillGrandfatheredProfileSubmissions = onSchedule(
+  {
+    ...LOW_CPU_REGION_OPTIONS,
+    schedule: "every 1 hours",
+    timeZone: "UTC",
+    memory: "256MiB",
+  },
+  async () => {
+    const stateRef = db.collection("migration_state")
+      .doc("profile_submission_grandfather_v1");
+    const state = await stateRef.get();
+    if (state.data()?.completed === true) return;
+
+    // L'instant de reference est pose au premier passage et jamais recalcule :
+    // recalcule a chaque page, il rattraperait des comptes crees pendant le
+    // rattrapage lui-meme, c'est-a-dire apres que la porte s'est refermee.
+    const startedAtRaw = state.data()?.startedAt;
+    const startedAt = startedAtRaw != null &&
+      typeof (startedAtRaw as {toDate?: unknown}).toDate === "function" ?
+      (startedAtRaw as {toDate: () => Date}).toDate() :
+      new Date();
+    if (startedAtRaw == null) {
+      await stateRef.set({startedAt}, {merge: true});
+    }
+
+    let query = db.collection("users")
+      .orderBy(FieldPath.documentId())
+      .limit(200);
+    const cursor = state.data()?.cursor;
+    if (typeof cursor === "string" && cursor) {
+      query = query.startAfter(cursor);
+    }
+
+    const users = await query.get();
+    let stamped = 0;
+    let errors = 0;
+    for (const user of users.docs) {
+      const data = user.data() ?? {};
+      // La regle elle-meme vit a cote de la porte qu'elle transitionne, dans
+      // public_profile_projection.ts, et elle est testee comme fonction pure.
+      if (!shouldGrandfatherSubmission(data, startedAt)) continue;
+
+      const createdAt = data.dateInscription;
+      const created = createdAt != null &&
+        typeof (createdAt as {toDate?: unknown}).toDate === "function" ?
+        (createdAt as {toDate: () => Date}).toDate() :
+        null;
+
+      try {
+        await db.runTransaction(async (tx) => {
+          const current = await tx.get(user.ref);
+          if (!current.exists ||
+            !shouldGrandfatherSubmission(current.data() ?? {}, startedAt)) {
+            return;
+          }
+          tx.update(user.ref, {
+            profileSubmittedAt: created ?? startedAt,
+            // Marqueur d'audit : cette soumission n'a pas ete faite par son
+            // titulaire, elle a ete deduite de son invitation.
+            profileSubmissionGrandfathered: true,
+          });
+        });
+        stamped += 1;
+      } catch (error) {
+        errors++;
+        logger.error("profile submission grandfather failed", {
+          uid: user.id,
+          error,
+        });
+      }
+    }
+    if (errors > 0) {
+      throw new Error(`Submission backfill incomplete: ${errors} failures.`);
+    }
+
+    if (users.empty || users.size < 200) {
+      await stateRef.set({
+        completed: true,
+        completedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+      logger.info("profile submission grandfather completed", {stamped});
+      return;
+    }
+
+    await stateRef.set({
+      cursor: users.docs[users.docs.length - 1].id,
+      updatedAt: fieldValue.serverTimestamp(),
+    }, {merge: true});
+    logger.info("profile submission grandfather page done", {stamped});
+  },
+);
+
+/**
+ * Purges subcollection messages when a participant deletes a conversation.
+ *
+ * Security rules intentionally forbid a client from deleting messages authored
+ * by the other participant; cleaning the subcollection server-side keeps
+ * conversation deletion working without relaxing message immutability.
+ */
+export const cleanupDeletedConversationMessages = onDocumentDeleted(
+  {
+    ...LOW_CPU_REGION_OPTIONS,
+    document: "conversations/{conversationId}",
+  },
+  async (event) => {
+    const conversationId = event.params.conversationId;
+    if (!conversationId) return;
+    await db.recursiveDelete(
+      db.collection("conversations").doc(conversationId).collection("messages"),
+    );
+  },
 );

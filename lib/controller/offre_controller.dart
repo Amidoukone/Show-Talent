@@ -183,9 +183,6 @@ class OffreController extends GetxController {
         .watchOffers(limit: _offerPageSize, filter: _activeFilter)
         .listen(
           (batch) {
-            _lastCursor = batch.cursor;
-            _hasMoreOffres.value =
-                batch.cursor != null && batch.fetchedCount >= _offerPageSize;
             if (_hasLoadedAdditionalPages) {
               final mergedById = <String, Offre>{
                 for (final offer in _offres.value) offer.id: offer,
@@ -195,6 +192,9 @@ class OffreController extends GetxController {
               }
               _offres.value = _sortOffers(mergedById.values);
             } else {
+              _lastCursor = batch.cursor;
+              _hasMoreOffres.value =
+                  batch.cursor != null && batch.fetchedCount >= _offerPageSize;
               _offres.value = _sortOffers(batch.offers);
             }
             update();
@@ -593,7 +593,7 @@ class OffreController extends GetxController {
   }
 
   Future<ActionResponse> postulerOffre(AppUser joueur, Offre offre) async {
-    if (joueur.role != 'joueur') {
+    if (joueur.role != 'joueur' || joueur.isMinorProfile) {
       return ActionResponse.failure(
         code: 'permission-denied',
         message: 'offreApplyPlayersOnlyMessage'.tr,
@@ -656,7 +656,7 @@ class OffreController extends GetxController {
   }
 
   Future<ActionResponse> seDesinscrireOffre(AppUser joueur, Offre offre) async {
-    if (joueur.role != 'joueur') {
+    if (joueur.role != 'joueur' || joueur.isMinorProfile) {
       return ActionResponse.failure(
         code: 'permission-denied',
         message: 'offreWithdrawPlayersOnlyMessage'.tr,

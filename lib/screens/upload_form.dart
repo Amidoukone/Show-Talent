@@ -20,11 +20,13 @@ import 'package:adfoot/widgets/ad_surface_card.dart';
 class UploadForm extends StatefulWidget {
   final File videoFile;
   final String videoPath;
+  final String? declaredPlayerUid;
 
   const UploadForm({
     super.key,
     required this.videoFile,
     required this.videoPath,
+    this.declaredPlayerUid,
   });
 
   @override
@@ -50,6 +52,11 @@ class _UploadFormState extends State<UploadForm> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     uploadVideoController =
         FeatureControllerRegistry.ensureUploadVideoController();
+    _initPreviewController();
+  }
+
+  void _initPreviewController() {
+    if (_videoPlayerController != null) return;
     final controller = VideoPlayerController.file(widget.videoFile);
     _videoPlayerController = controller;
     unawaited(controller.setLooping(true).catchError((_) {}));
@@ -163,16 +170,31 @@ class _UploadFormState extends State<UploadForm> with WidgetsBindingObserver {
     await _releasePreviewController();
 
     try {
+      uploadVideoController.declaredPlayerUid = widget.declaredPlayerUid;
       final isReady = await uploadVideoController.prepareUpload(
         description: descriptionController.text.trim(),
         cap: captionController.text.trim(),
         videoPath: widget.videoPath,
       );
 
-      if (!isReady) return;
+      if (!isReady) {
+        if (mounted) {
+          _initPreviewController();
+          setState(() {});
+        }
+        return;
+      }
 
       await uploadVideoController.uploadDirectly();
+      if (mounted && !uploadVideoController.isOptimizing.value) {
+        _initPreviewController();
+        setState(() {});
+      }
     } catch (e) {
+      if (mounted && !uploadVideoController.isOptimizing.value) {
+        _initPreviewController();
+        setState(() {});
+      }
       AdFeedback.error(
         VideoUiStrings.uploadUnexpectedErrorTitle,
         VideoUiStrings.unexpectedUploadError(e),

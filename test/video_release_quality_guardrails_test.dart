@@ -342,7 +342,10 @@ void main() {
         isTrue,
         reason: 'the homepage hero must still show an image',
       );
-      expect(androidDownloadPage, contains("Application en accès contrôlé"));
+      for (final page in [publicIndex, androidDownloadPage]) {
+        expect(page, contains('href="https://play.google.com/store/apps/details?id=org.adfoot.app"'));
+        expect(page, contains('href="https://apps.apple.com/app/adfoot/id6811051563"'));
+      }
       expect(linkHandler, contains('VideoShareLinks.extractVideoId(link)'));
       expect(linkHandler, contains("'videoId': videoId"));
       expect(loginScreen, contains('_postLoginRouteArguments'));

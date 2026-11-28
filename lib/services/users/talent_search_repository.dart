@@ -194,7 +194,7 @@ class TalentSearchRepository {
       final candidates = snapshot.docs
           .map((doc) {
             final data = doc.data();
-            return AppUser.fromMap(<String, dynamic>{
+            return AppUser.fromPublicProfile(<String, dynamic>{
               ...data,
               'uid': data['uid'] ?? doc.id,
             });

@@ -7,6 +7,7 @@ const {
   buildPublicProfileProjection,
   publicProfileChanged,
   requiresMinorProtection,
+  shouldGrandfatherSubmission,
 } = require('../../functions/lib/public_profile_projection.js');
 
 test('minor birth dates cannot produce any public directory projection', () => {
@@ -48,8 +49,65 @@ test('adult birth date remains eligible for the existing projection', () => {
   birthday.setUTCFullYear(birthday.getUTCFullYear() - 18);
   assert.equal(requiresMinorProtection(birthday), false);
   assert.ok(buildPublicProfileProjection('adult-1', {
-    nom: 'Joueur adulte', role: 'joueur',
+    nom: 'Joueur adulte', role: 'joueur', profileSubmittedAt: new Date(),
   }, false));
+});
+
+test('aucune projection avant soumission du dossier', () => {
+  // Le cas que ce controle existe pour fermer : un compte cree, actif, jamais
+  // soumis. Il etait projete par defaut, donc liste dans l'annuaire de
+  // contact des sa creation. Inoffensif tant qu'un administrateur decidait de
+  // chaque compte ; intenable des que des clubs enrolent leurs joueurs.
+  const neuf = {nom: 'Joueur neuf', role: 'joueur', profilePublic: true};
+  assert.equal(buildPublicProfileProjection('new-1', neuf, false), null);
+
+  // Demander la visibilite ne l'accorde pas. profilePublic reste une
+  // preference ecrite par l'ecran de reglages, et la soumission est la porte.
+  assert.equal(
+    buildPublicProfileProjection('new-2', {...neuf, allowMessages: true}, false),
+    null,
+  );
+
+  // Un dossier refuse a ete decide, et decide contre.
+  assert.equal(
+    buildPublicProfileProjection(
+      'new-3', {...neuf, profileVerificationStatus: 'rejected'}, false,
+    ),
+    null,
+  );
+});
+
+test('trois etats valent soumission, et le troisieme est une transition', () => {
+  const base = {nom: 'Joueur', role: 'joueur'};
+
+  // Le chemin normal.
+  assert.ok(buildPublicProfileProjection(
+    'ok-1', {...base, profileSubmittedAt: new Date()}, false,
+  ));
+
+  // L'administration a tranche, ce qui vaut mieux qu'une soumission.
+  assert.ok(buildPublicProfileProjection(
+    'ok-2', {...base, profileVerified: true}, false,
+  ));
+  assert.ok(buildPublicProfileProjection(
+    'ok-3', {...base, profileVerificationStatus: 'verified'}, false,
+  ));
+
+  // Tolerance de transition : l'etat dans lequel tombe un profil verifie que
+  // son proprietaire vient de modifier. Ces comptes avaient soumis avant que
+  // le champ existe, et les depublier au deploiement serait gratuit.
+  assert.equal(buildPublicProfileProjection(
+    'ok-4', {...base, profileVerificationStatus: 'pending'}, false,
+  ), null);
+  assert.equal(buildPublicProfileProjection('managed', {...base, profileSubmissionRequired: true, profileSubmittedAt: new Date()}), null);
+});
+
+test('soumettre un dossier reveille la synchronisation', () => {
+  // Sans cela la soumission n'aurait aucun effet visible : le declencheur ne
+  // se reveille que lorsque publicProfileChanged repond vrai.
+  const avant = {nom: 'Awa', role: 'joueur'};
+  const apres = {...avant, profileSubmittedAt: new Date()};
+  assert.equal(publicProfileChanged('player-9', avant, apres), true);
 });
 
 test('search index retains complete football terms after a long name and bio', () => {
@@ -64,6 +122,7 @@ test('search index retains complete football terms after a long name and bio', (
     nationalities: ['BF', 'CI'],
     bio: Array.from({length: 50}, (_, i) => `performance${i}`).join(' '),
     isSearchable: true,
+    profileSubmittedAt: new Date(),
   });
 
   assert.ok(profile);
@@ -74,9 +133,159 @@ test('search index retains complete football terms after a long name and bio', (
 });
 
 test('chat presence does not rewrite the public profile', () => {
-  const before = {nom: 'Awa', role: 'joueur', activeAt: 1};
+  // Le dossier est soumis : sans cela les deux projections seraient nulles et
+  // ce test comparerait deux absences, ce qui ne dit rien de la presence.
+  const before = {
+    nom: 'Awa', role: 'joueur', activeAt: 1, profileSubmittedAt: new Date(),
+  };
   const after = {...before, activeAt: 2, activeConversationId: 'chat-1'};
   assert.equal(publicProfileChanged('player-1', before, after), false);
   assert.equal(publicProfileChanged('player-1', before, {...after, city: 'Bamako'}), true);
   assert.equal(publicProfileChanged('player-1', before, null), true);
+});
+
+
+const asTimestamp = (iso) => ({toDate: () => new Date(iso)});
+
+test('une fiche publiee avant la porte le reste', () => {
+  // Le cas de production : l application tourne, les comptes ont ete crees par
+  // l administration, et aucun ne porte `profileSubmittedAt` puisque le champ
+  // n existait pas. Sans ce rattrapage, le deploiement les depublie tous d un
+  // coup -- hors annuaire, inconsultables, injoignables.
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+
+  assert.equal(shouldGrandfatherSubmission({
+    nom: 'Compte existant',
+    role: 'joueur',
+    dateInscription: asTimestamp('2026-10-01T09:00:00Z'),
+  }, startedAt), true);
+
+  // Un compte sans date d inscription lisible est ancien par construction :
+  // les deux chemins de creation l ecrivent depuis toujours.
+  assert.equal(shouldGrandfatherSubmission({role: 'club'}, startedAt), true);
+});
+
+test('le rattrapage ne redate pas une soumission reelle', () => {
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+  assert.equal(shouldGrandfatherSubmission({
+    profileSubmittedAt: asTimestamp('2026-11-18T08:00:00Z'),
+  }, startedAt), false);
+});
+
+test('un dossier refuse reste dehors, il a ete decide contre', () => {
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+  assert.equal(shouldGrandfatherSubmission({
+    profileVerificationStatus: 'rejected',
+    dateInscription: asTimestamp('2026-10-01T09:00:00Z'),
+  }, startedAt), false);
+});
+
+test('la porte se referme derriere le rattrapage', () => {
+  // Un joueur declare par un club apres ce passage attend sa confirmation :
+  // c est tout l objet du lot, et le rattrapage ne doit pas le court-circuiter.
+  const startedAt = new Date('2026-11-19T12:00:00Z');
+  assert.equal(shouldGrandfatherSubmission({
+    role: 'joueur',
+    dateInscription: asTimestamp('2026-11-20T10:00:00Z'),
+  }, startedAt), false);
+});
+
+test('rattraper la soumission republie exactement ce qui etait publie', () => {
+  // Et rien de plus : un compte desactive ou inactif reste invisible, la
+  // soumission etant evaluee apres ces deux controles.
+  const base = {
+    nom: 'Compte existant', role: 'joueur', profilePublic: true,
+    dateInscription: asTimestamp('2026-10-01T09:00:00Z'),
+  };
+
+  assert.equal(buildPublicProfileProjection('u1', base), null);
+  assert.ok(buildPublicProfileProjection('u1', {
+    ...base, profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
+  }));
+  assert.equal(buildPublicProfileProjection('u1', {
+    ...base,
+    profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
+    authDisabled: true,
+  }), null);
+  assert.equal(buildPublicProfileProjection('u1', {
+    ...base,
+    profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
+    estActif: false,
+  }), null);
+});
+
+
+test('la provenance du club declarant est publiee, et son retrait aussi', () => {
+  // Une declaration fausse doit etre attribuable publiquement : sans ce
+  // champ, la fiche portait le nom du club sans dire qui l avait declare.
+  const base = {
+    nom: 'Moussa Diarra', role: 'joueur', profilePublic: true,
+    profileSubmittedAt: new Date('2026-11-10T10:00:00Z'),
+    currentClubName: 'AS Bamako',
+    clubAffiliation: {
+      linkId: 'link-1', clubUid: 'club-1', clubName: 'AS Bamako',
+      status: 'confirmed',
+    },
+  };
+
+  const publie = buildPublicProfileProjection('joueur-1', base);
+  assert.equal(publie.clubAffiliation.clubUid, 'club-1');
+
+  // Le retrait de l habilitation du club doit atteindre la fiche, donc
+  // changer la projection, donc reveiller la synchronisation.
+  const revoque = {
+    ...base,
+    clubAffiliation: {...base.clubAffiliation, provenanceRevoked: true},
+  };
+  assert.equal(
+    buildPublicProfileProjection('joueur-1', revoque)
+      .clubAffiliation.provenanceRevoked,
+    true,
+  );
+  assert.equal(publicProfileChanged('joueur-1', base, revoque), true);
+
+  // La fiche d un mineur reste reduite aux faits sportifs.
+  const mineur = buildPublicProfileProjection('mineur-1', {
+    nom: 'Jeune joueur', role: 'joueur', profilePublic: true,
+    minorProfileApproved: true,
+    clubAffiliation: base.clubAffiliation,
+  }, true);
+  assert.equal('clubAffiliation' in mineur, false);
+});
+
+test('emailVerified est projete sur le profil public adulte', () => {
+  const verified = buildPublicProfileProjection('adult-v', {
+    nom: 'Awa Traore', role: 'joueur', profilePublic: true,
+    profileSubmittedAt: new Date(), emailVerified: true, profileVerified: true,
+  }, false);
+  assert.equal(verified.emailVerified, true);
+
+  const unverified = buildPublicProfileProjection('adult-u', {
+    nom: 'Awa Traore', role: 'joueur', profilePublic: true,
+    profileSubmittedAt: new Date(), emailVerified: false, profileVerified: true,
+  }, false);
+  assert.equal(unverified.emailVerified, false);
+});
+
+test('publicProfileChanged detecte les modifications d un mineur approuve non soumis', () => {
+  const before = {
+    nom: 'Jeune Attaquant',
+    role: 'joueur',
+    isMinorProfile: true,
+    minorProfileApproved: true,
+    minorMediaConsentApproved: false,
+    profilePublic: true,
+    profileSubmissionRequired: true,
+    positionCodes: ['ST'],
+    currentClubLevel: 'academy',
+  };
+  const after = {
+    ...before,
+    positionCodes: ['ST', 'RW'],
+    currentClubLevel: 'regional',
+  };
+  assert.equal(publicProfileChanged('minor-approved', before, after), true);
+  const projected = buildPublicProfileProjection('minor-approved', after, true);
+  assert.equal(projected.currentClubLevel, 'regional');
+  assert.equal(projected.minorMediaConsentApproved, false);
 });

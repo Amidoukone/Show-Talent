@@ -6,10 +6,12 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/football_vocabulary.dart';
 import '../../models/player_football_profile.dart';
 import '../../models/user.dart';
+import '../../utils/contact_redaction.dart';
 import '../../utils/country_codes.dart';
 import '../../utils/football_vocabulary_labels.dart';
 import '../ad_button.dart';
 import '../country_picker_sheet.dart';
+import 'contract_status_proof_panel.dart';
 import '../ad_feedback.dart';
 
 /// L'identité footballistique du joueur, en listes fermées.
@@ -168,7 +170,30 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
     // toutes les surfaces lisent maintenant `currentClubName` en premier. Il
     // ne recopiait le club que pour une seule des deux sources concurrentes,
     // et l'en-tete, qui preferait `team`, continuait d'afficher l'ancien club.
-    return _currentProfile().toPatch();
+    //
+    // `currentSeason` et `seasonHistory` appartiennent a
+    // `PlayerStatsAvailabilityForm` : on ne les efface jamais ici, tout en
+    // convertissant en `deleteField` les champs effectivement vides par cet
+    // onglet.
+    final raw = _currentProfile().toPatch()
+      ..remove('currentSeason')
+      ..remove('seasonHistory');
+    final initial = widget.user.football.toPatch();
+    final patch = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final value = entry.value;
+      final isCleared = value == null || (value is List && value.isEmpty);
+      if (isCleared) {
+        final prev = initial[entry.key];
+        final hadValue = prev != null && (prev is! List || prev.isNotEmpty);
+        if (hadValue) {
+          patch[entry.key] = ProfileController.deleteField;
+        }
+      } else {
+        patch[entry.key] = value;
+      }
+    }
+    return patch;
   }
 
   bool validate() => _formKey.currentState?.validate() ?? false;
@@ -241,7 +266,13 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
     );
     if (picked == null) return;
 
-    setState(() => _contractEndDate = picked);
+    setState(
+      () => _contractEndDate = DateTime.utc(
+        picked.year,
+        picked.month,
+        picked.day,
+      ),
+    );
     _markDirty();
   }
 
@@ -431,6 +462,14 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
                 labelText: l10n.profileCurrentClubLabel,
               ),
               textCapitalization: TextCapitalization.words,
+              // Ce champ ecrit `currentClubName`, que la projection expurge
+              // avant publication. Sans ce refus, un numero glisse ici
+              // disparaissait de la fiche publique sans un mot, et c'est le
+              // seul champ libre de ce formulaire qui parte dans une surface
+              // publique.
+              validator: (value) => containsContactDetails(value)
+                  ? l10n.editProfileContactDetailsValidator
+                  : null,
             ),
             const SizedBox(height: 12),
 
@@ -504,6 +543,21 @@ class PlayerAdvancedFormState extends State<PlayerAdvancedForm> {
                     ),
                   ],
                 ),
+              ),
+            ],
+
+            // La regle de publication, dite la ou le statut se choisit.
+            //
+            // Un formulaire qui enregistre « libre » sans rien dire laisse le
+            // joueur croire que sa fiche l'annonce aux clubs, alors que la
+            // projection publique ne publie ce champ que sur piece verifiee.
+            if (_contractStatus != null) ...[
+              const SizedBox(height: 12),
+              ContractStatusProofPanel(
+                user: widget.user,
+                profileController: widget.profileController,
+                selectedStatus: _contractStatus,
+                selectedEndDate: _contractEndDate,
               ),
             ],
 

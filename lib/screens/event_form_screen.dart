@@ -8,6 +8,7 @@ import 'package:adfoot/services/app_logger.dart';
 import 'package:adfoot/models/event.dart';
 import 'package:adfoot/models/football_vocabulary.dart';
 import 'package:adfoot/models/user.dart';
+import 'package:adfoot/utils/contact_redaction.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
@@ -418,6 +419,7 @@ class _EventFormScreenState extends State<EventFormScreen> {
                           // decouper le document (meme limite que
                           // `profilePublic`, documentee dans firestore.rules).
                           SwitchListTile(
+                            tileColor: Colors.transparent,
                             contentPadding: EdgeInsets.zero,
                             title: Text(l10n.eventFormOpenRegistrationLabel),
                             subtitle: Text(
@@ -910,7 +912,20 @@ class _EventFormScreenState extends State<EventFormScreen> {
     if (normalized.length > _maxTitleLength) {
       return l10n.eventFormTitleMaxLengthValidator(_maxTitleLength);
     }
-    return null;
+    return _validateNoContactDetails(l10n, normalized);
+  }
+
+  /// Refus a la saisie, miroir du retrait serveur.
+  ///
+  /// Le declencheur `redactEventContactDetails` retire ces coordonnees avant
+  /// que quiconque lise l'annonce. Sans ce refus, l'organisateur les ecrit,
+  /// voit son evenement publie, et le texte disparait sans un mot : une
+  /// disparition silencieuse passe pour un bogue. Le client explique, le
+  /// serveur decide.
+  String? _validateNoContactDetails(AppLocalizations l10n, String? value) {
+    return containsContactDetails(value)
+        ? l10n.opportunityContactDetailsValidator
+        : null;
   }
 
   String? _validateDescription(AppLocalizations l10n, String? value) {
@@ -922,13 +937,13 @@ class _EventFormScreenState extends State<EventFormScreen> {
     if (normalized.length > _maxDescriptionLength) {
       return l10n.eventFormDescriptionMaxLengthValidator(_maxDescriptionLength);
     }
-    return null;
+    return _validateNoContactDetails(l10n, normalized);
   }
 
   String? _validateRequiredLocation(AppLocalizations l10n, String? value) {
     final normalized = value?.trim() ?? '';
     if (normalized.isEmpty) return l10n.eventFormLocationRequiredValidator;
-    return null;
+    return _validateNoContactDetails(l10n, normalized);
   }
 
   String? _validateOptionalCapacity(AppLocalizations l10n, String? value) {

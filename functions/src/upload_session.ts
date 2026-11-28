@@ -5,11 +5,18 @@
 
 import {createHash, randomUUID} from "crypto";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
+import {videoSubjectUid} from "./profile_access_sync";
 import * as logger from "firebase-functions/logger";
 import {db, fieldValue, storage} from "./firebase";
 import {UPLOAD_CALLABLE_OPTIONS, logAppCheckState} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {resolveThumbnailDownloadUrl} from "./storage_download_url";
+import {
+  CLUB_LINKS_COLLECTION,
+  ENROLLER_ROLE,
+  LINK_STATUS,
+  readClubEnrollmentRight,
+} from "./club_enrollment";
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png"] as const;
 type AllowedImageType = (typeof ALLOWED_IMAGE_TYPES)[number];
 const VIDEO_UPLOADS_ENABLED = process.env.VIDEO_UPLOADS_ENABLED !== "false";
@@ -37,7 +44,39 @@ const MAX_VIDEO_UPLOAD_DURATION_SECONDS = parsePositiveIntEnv(
   process.env.MAX_VIDEO_UPLOAD_DURATION_SECONDS,
   180,
 );
+// Un depot qui n a jamais atteint finalizeUpload (reseau coupe, appli tuee en
+// cours de transfert) reste sur status "processing" pour toujours : rien ne
+// le fait plus avancer. Sans ce plafond, ce fantome occupe indefiniment le
+// jeton "upload en cours" du sujet -- avec MAX_CONCURRENT_VIDEO_UPLOADS=1 en
+// recette, un seul depot avorte et plus personne, ni le joueur ni son club,
+// ne peut plus jamais deposer de video pour lui. Le chemin reussi observe en
+// recette finalise en 35 secondes ; 15 minutes laisse une marge large meme
+// sur le pire cas releve ailleurs (optimiseur a froid, ~4 min) sans jamais
+// confondre un depot encore legitimement en cours avec un fantome.
+export const ABANDONED_PROCESSING_MINUTES = parsePositiveIntEnv(
+  process.env.ABANDONED_VIDEO_PROCESSING_MINUTES,
+  15,
+);
 const VIDEO_UPLOAD_ROLE = "joueur";
+
+/**
+ * Plafond journalier propre au compte club qui depose.
+ *
+ * Le quota principal compte les videos du joueur concerne, ce qui est le
+ * bon denominateur : un club de quarante joueurs ne doit pas partager dix
+ * depots par jour entre eux. Mais ce choix retire au passage la borne que
+ * le quota par compte posait sur le cout : optimizeMp4Video encode chaque
+ * video avec deux vCPU, et quarante joueurs a dix videos font quatre cents
+ * encodages par jour.
+ *
+ * Ce plafond-ci est donc une borne de cout, pas une regle de produit. Il
+ * est volontairement large : il ne doit jamais gener un club qui filme son
+ * week-end, seulement arreter un script.
+ */
+const MAX_CLUB_VIDEO_UPLOADS_PER_DAY = parsePositiveIntEnv(
+  process.env.MAX_CLUB_VIDEO_UPLOADS_PER_DAY,
+  40,
+);
 
 /* -------------------------------------------------------------------------- */
 /* TYPES                                                                       */
@@ -52,6 +91,7 @@ interface ThumbnailGuard {
 
 interface VideoDoc {
   uid?: string;
+  playerUid?: string;
   storagePath?: string;
   thumbnailPath?: string;
   // Download URL of the still, once one exists. See resolveThumbnailDownloadUrl.
@@ -147,16 +187,40 @@ function parsePositiveIntEnv(
   return Math.round(parsed);
 }
 
-function timestampToMillis(value: unknown): number {
+export function timestampToMillis(value: unknown): number {
   if (!value || typeof value !== "object") return 0;
   const candidate = value as {toMillis?: () => number};
   return typeof candidate.toMillis === "function" ? candidate.toMillis() : 0;
+}
+
+const VALID_SESSION_ID_REGEX = /^[A-Za-z0-9_-]{6,80}$/;
+
+function assertValidSessionId(raw: string): string {
+  if (!VALID_SESSION_ID_REGEX.test(raw)) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Identifiant de session upload invalide.",
+    );
+  }
+  return raw;
+}
+
+function isModeratedClosedVideoDoc(doc: VideoDoc | undefined): boolean {
+  const status = typeof doc?.status === "string" ? doc.status : "";
+  const moderationStatus =
+    typeof doc?.moderationStatus === "string" ? doc.moderationStatus : "";
+  return ["hidden", "removed", "rejected"].includes(status) ||
+    ["hidden", "removed", "rejected"].includes(moderationStatus);
 }
 
 function resolveUploadLifecycleState(
   doc: VideoDoc | undefined,
 ): {status: string; optimized: boolean} {
   const status = typeof doc?.status === "string" ? doc.status : "";
+
+  if (["hidden", "removed", "rejected"].includes(status)) {
+    return {status, optimized: doc?.optimized === true};
+  }
 
   // Both of the optimizer's terminal states, not just "ready".
   //
@@ -235,8 +299,30 @@ function isLiveVideoDoc(doc: VideoDoc | undefined): boolean {
     doc?.isPublic === true;
 }
 
-function isPendingReviewVideo(data: VideoDoc): boolean {
+/**
+ * Un depot sur "processing" dont la fenetre de traitement normale est depuis
+ * longtemps depassee : la session a ete abandonnee avant finalizeUpload (ou
+ * l optimiseur), et plus rien ne la fera jamais avancer.
+ *
+ * @param {VideoDoc} data Document video.
+ * @return {boolean} Vrai si ce depot ne doit plus compter comme actif.
+ */
+export function isAbandonedProcessingSession(data: VideoDoc): boolean {
+  if (data.status !== "processing") return false;
+  const createdAtMs = timestampToMillis(data.createdAt);
+  return Date.now() - createdAtMs >= ABANDONED_PROCESSING_MINUTES * 60 * 1000;
+}
+
+export function isPendingReviewVideo(data: VideoDoc): boolean {
   if (["removed", "rejected", "hidden", "error", "failed", "failure"].includes(data.status ?? "")) {
+    return false;
+  }
+
+  if ((data as Record<string, unknown>)["playerConsentDecision"] === "refused") {
+    return false;
+  }
+
+  if (isAbandonedProcessingSession(data)) {
     return false;
   }
 
@@ -259,9 +345,76 @@ function isPublicPlayerVideo(data: VideoDoc): boolean {
     data.isPublic === true;
 }
 
+/** Qui depose, et sur qui. */
+type UploadSubject = {
+  /** Compte dont la fiche portera la video. */
+  subjectUid: string;
+  /** uid du club deposant, null quand le joueur depose lui-meme. */
+  clubUid: string | null;
+};
+
+/**
+ * Determine sur qui porte le depot, et refuse ce qui ne tient pas.
+ *
+ * Deux chemins seulement. Un joueur depose sur lui-meme, ce qui est le cas
+ * majoritaire et reste inchange. Ou un club habilite depose sur un joueur
+ * dont le rattachement est **confirme** : declare ne suffit pas, le joueur
+ * ne s etant pas encore prononce sur son rattachement, et publier une video
+ * de lui avant qu il ait accepte d etre dans ce club prendrait les choses
+ * exactement a l envers.
+ *
+ * @param {string} callerUid Compte qui appelle.
+ * @param {unknown} data Charge utile du callable.
+ * @return {Promise<UploadSubject>} Sujet du depot.
+ */
+async function resolveUploadSubject(
+  callerUid: string,
+  data: unknown,
+): Promise<UploadSubject> {
+  const raw = (data as Record<string, unknown> | undefined)?.["playerUid"];
+  const playerUid = typeof raw === "string" ? raw.trim() : "";
+  if (!playerUid || playerUid === callerUid) {
+    return {subjectUid: callerUid, clubUid: null};
+  }
+
+  const clubSnap = await db.collection("users").doc(callerUid).get();
+  const clubData = clubSnap.data() ?? {};
+  if (clubData["role"] !== ENROLLER_ROLE) {
+    throw new HttpsError(
+      "permission-denied",
+      "Seul un compte club peut deposer une video sur un autre joueur.",
+    );
+  }
+
+  if (!readClubEnrollmentRight(clubData).active) {
+    throw new HttpsError(
+      "permission-denied",
+      "Votre club n est pas habilite, ou son habilitation a expire.",
+    );
+  }
+
+  const link = await db
+    .collection(CLUB_LINKS_COLLECTION)
+    .where("clubUid", "==", callerUid)
+    .where("playerUid", "==", playerUid)
+    .where("status", "==", LINK_STATUS.confirmed)
+    .limit(1)
+    .get();
+
+  if (link.empty) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Ce joueur n a pas confirme son rattachement a votre club.",
+    );
+  }
+
+  return {subjectUid: playerUid, clubUid: callerUid};
+}
+
 async function assertUploadCallerEligible(
   uid: string,
   authToken: Record<string, unknown> | undefined,
+  subjectUid: string,
 ): Promise<void> {
   if (!VIDEO_UPLOADS_ENABLED) {
     throw new HttpsError(
@@ -279,7 +432,11 @@ async function assertUploadCallerEligible(
   }
 
   const userData = (userSnap.data() ?? {}) as CallerProfile;
-  if (userData.role !== VIDEO_UPLOAD_ROLE) {
+  const byClub = subjectUid !== uid;
+  // Le role exige depend du chemin : un joueur depose sur lui-meme, un
+  // club sur un de ses joueurs confirmes. resolveUploadSubject a deja
+  // verifie l habilitation et le rattachement dans le second cas.
+  if (!byClub && userData.role !== VIDEO_UPLOAD_ROLE) {
     throw new HttpsError(
       "permission-denied",
       "Upload réservé aux comptes joueur.",
@@ -293,11 +450,25 @@ async function assertUploadCallerEligible(
     );
   }
 
+  // Les controles de protection portent sur le **sujet** de la video, pas
+  // sur le compte qui depose. Les lire sur le deposant donnerait la
+  // protection du club a une video de mineur, c est-a-dire aucune, et
+  // c est precisement le piege que ce lot ferme.
+  const subjectData = byClub ?
+    ((await db.collection("users").doc(subjectUid).get()).data() ??
+      {}) as CallerProfile :
+    userData;
+
+  if (subjectData.role !== VIDEO_UPLOAD_ROLE ||
+    subjectData.authDisabled === true) {
+    throw new HttpsError("permission-denied", "Profil joueur inactif.");
+  }
+
   if (
-    userData.isMinorProfile === true &&
-    (userData.minorProfileApproved !== true ||
-      userData.minorMediaPurgePending === true ||
-      userData.minorMediaConsentApproved !== true)
+    subjectData.isMinorProfile === true &&
+    (subjectData.minorProfileApproved !== true ||
+      subjectData.minorMediaPurgePending === true ||
+      subjectData.minorMediaConsentApproved !== true)
   ) {
     throw new HttpsError(
       "failed-precondition",
@@ -324,6 +495,36 @@ async function assertUploadCallerEligible(
   }
 }
 
+// Read eligibility again at commit time, after any Storage I/O. Both
+// reservation and finalization must honor concurrent revocations/deletions.
+async function assertTransactionalUploadEligibility(
+  transaction: FirebaseFirestore.Transaction,
+  subjectUid: string,
+  clubUid: string | null,
+): Promise<void> {
+  const subject = await transaction.get(db.collection("users").doc(subjectUid));
+  if (!subject.exists || subject.get("role") !== VIDEO_UPLOAD_ROLE ||
+    subject.get("authDisabled") === true ||
+    (subject.get("isMinorProfile") === true &&
+      (subject.get("minorProfileApproved") !== true ||
+        subject.get("minorMediaConsentApproved") !== true ||
+        subject.get("minorMediaPurgePending") === true))) {
+    throw new HttpsError("permission-denied", "Profil joueur indisponible.");
+  }
+  if (clubUid) {
+    const club = await transaction.get(db.collection("users").doc(clubUid));
+    const links = await transaction.get(db.collection(CLUB_LINKS_COLLECTION)
+      .where("clubUid", "==", clubUid)
+      .where("playerUid", "==", subjectUid)
+      .where("status", "==", LINK_STATUS.confirmed).limit(1));
+    if (!club.exists || club.get("role") !== ENROLLER_ROLE ||
+      club.get("authDisabled") === true ||
+      !readClubEnrollmentRight(club.data()).active || links.empty) {
+      throw new HttpsError("failed-precondition", "Rattachement inactif.");
+    }
+  }
+}
+
 // Runs inside the same transaction as the video doc write in
 // createUploadSession, so the count-then-write can't race: two concurrent
 // createUploadSession calls for the same user used to both read the same
@@ -331,12 +532,29 @@ async function assertUploadCallerEligible(
 // concurrentUploads/publicVideos checks, exceeding the configured caps.
 async function assertUploadRateLimits(
   transaction: FirebaseFirestore.Transaction,
-  uid: string,
+  subjectUid: string,
+  clubUid: string | null,
   currentSessionId: string,
 ): Promise<void> {
-  const snapshot = await transaction.get(
-    db.collection("videos").where("uid", "==", uid),
-  );
+  // Les quotas comptent les videos **du sujet**, pas celles du compte
+  // deposant. Compter sur le deposant partagerait dix depots par jour
+  // entre tous les joueurs d un club, ce qui l etrangle, et laisserait
+  // un joueur depasser son propre plafond des lors que son club depose
+  // pour lui.
+  //
+  // Deux requetes et une deduplication : une video du sujet peut avoir ete
+  // deposee par lui (`uid`) ou par son club (`playerUid`).
+  const [authored, featured] = await Promise.all([
+    transaction.get(db.collection("videos").where("uid", "==", subjectUid)),
+    transaction.get(
+      db.collection("videos").where("playerUid", "==", subjectUid),
+    ),
+  ]);
+  const byId = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
+  for (const doc of [...authored.docs, ...featured.docs]) {
+    byId.set(doc.id, doc);
+  }
+  const snapshot = {docs: [...byId.values()]};
   const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
 
   let recentUploads = 0;
@@ -350,7 +568,15 @@ async function assertUploadRateLimits(
     }
 
     const data = (doc.data() ?? {}) as VideoDoc;
-    if (data.status === "processing") {
+    // Un depot que le joueur a deja refuse, ou que personne n a jamais
+    // finalise, n occupe plus le jeton "upload en cours" : voir
+    // isAbandonedProcessingSession et le commentaire sur
+    // ABANDONED_PROCESSING_MINUTES.
+    if (
+      data.status === "processing" &&
+      (data as Record<string, unknown>)["playerConsentDecision"] !== "refused" &&
+      !isAbandonedProcessingSession(data)
+    ) {
       concurrentUploads += 1;
     }
 
@@ -386,6 +612,30 @@ async function assertUploadRateLimits(
       "resource-exhausted",
       `Vous avez deja ${MAX_PENDING_VIDEO_REVIEWS} videos en revue admin.`,
     );
+  }
+
+  // Borne de cout, et non regle de produit : l encodage se paie par video,
+  // et le quota par sujet ne le borne plus des lors qu un club depose pour
+  // quarante joueurs. Large par construction, pour ne jamais gener un club
+  // qui filme son week-end.
+  if (clubUid) {
+    const clubRecent = await transaction.get(
+      db.collection("videos").where("uid", "==", clubUid),
+    );
+    let clubUploadsToday = 0;
+    for (const doc of clubRecent.docs) {
+      if (doc.id === currentSessionId) continue;
+      const data = (doc.data() ?? {}) as VideoDoc;
+      if (timestampToMillis(data.createdAt) >= cutoffMs) {
+        clubUploadsToday += 1;
+      }
+    }
+    if (clubUploadsToday >= MAX_CLUB_VIDEO_UPLOADS_PER_DAY) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "Limite quotidienne de depots atteinte pour ce club.",
+      );
+    }
   }
 
   if (publicVideos >= MAX_PUBLIC_PLAYER_VIDEOS) {
@@ -465,6 +715,29 @@ function normalizeThumbnailStoragePath(
   return normalized;
 }
 
+const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;
+
+function hasValidThumbnailMagicBytes(
+  buffer: Buffer,
+  contentType: string,
+): boolean {
+  if (contentType === "image/png") {
+    return buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a;
+  }
+  return buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff;
+}
+
 async function validateThumbnail(
   path: string | undefined,
   guard: ThumbnailGuard | undefined,
@@ -483,8 +756,12 @@ async function validateThumbnail(
   const actualSize = Number(meta.size ?? 0);
   const actualContentType =
     typeof meta.contentType === "string" ?
-      meta.contentType.toLowerCase() :
+      meta.contentType.toLowerCase().split(";")[0].trim() :
       "";
+
+  if (!Number.isFinite(actualSize) || actualSize < 1 || actualSize > MAX_THUMBNAIL_BYTES) {
+    throw new HttpsError("failed-precondition", "Taille miniature invalide.");
+  }
 
   if (guard.size && actualSize !== guard.size) {
     throw new HttpsError("failed-precondition", "Taille miniature invalide.");
@@ -495,6 +772,11 @@ async function validateThumbnail(
   }
 
   const [buffer] = await file.download();
+  const expectedType = guard.contentType || actualContentType;
+  if (!hasValidThumbnailMagicBytes(buffer, expectedType)) {
+    throw new HttpsError("failed-precondition", "Contenu miniature invalide.");
+  }
+
   const computedHash = createHash("md5").update(buffer).digest("hex");
 
   if (guard.hash && computedHash !== guard.hash) {
@@ -595,12 +877,15 @@ export const createUploadSession = onCall(
   async (request): Promise<Record<string, unknown>> => {
     const {uid, token} = await resolveCallableAuth(request);
     logAppCheckState("createUploadSession", request, uid);
+    const data = (request.data as Record<string, unknown>) ?? {};
+    // Le sujet se resout avant l eligibilite : les controles de protection
+    // portent sur lui, pas sur le compte qui depose.
+    const {subjectUid, clubUid} = await resolveUploadSubject(uid, data);
     await assertUploadCallerEligible(
       uid,
       token ?? undefined,
+      subjectUid,
     );
-
-    const data = (request.data as Record<string, unknown>) ?? {};
     const providedSessionId =
       typeof data.sessionId === "string" ? data.sessionId.trim() : "";
 
@@ -632,39 +917,74 @@ export const createUploadSession = onCall(
       );
     }
 
-    const sessionId = providedSessionId || randomUUID();
+    const sessionId = providedSessionId ?
+      assertValidSessionId(providedSessionId) :
+      randomUUID();
     const videoRef = db.collection("videos").doc(sessionId);
 
     let storagePath = `videos/${sessionId}.mp4`;
     let thumbnailPath = `thumbnails/thumbnail_${sessionId}.jpg`;
     let lifecycle = resolveUploadLifecycleState(undefined);
 
-    const existing = await videoRef.get();
-    const isExistingSession = existing.exists;
-    if (existing.exists) {
-      const doc = existing.data() as VideoDoc | undefined;
-      if (doc?.uid && doc.uid !== uid) {
-        throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
-      }
-      if (isFinalizedUploadSession(doc)) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Session upload deja finalisee.",
-        );
-      }
-      storagePath = normalizeVideoStoragePath(sessionId, doc?.storagePath);
-      thumbnailPath = normalizeThumbnailStoragePath(sessionId, doc?.thumbnailPath);
-      lifecycle = resolveUploadLifecycleState(doc);
-    }
-
     await db.runTransaction(async (transaction) => {
-      await assertUploadRateLimits(transaction, uid, sessionId);
+      const existing = await transaction.get(videoRef);
+      const isExistingSession = existing.exists;
+      if (existing.exists) {
+        const doc = existing.data() as VideoDoc | undefined;
+        if (doc?.uid && doc.uid !== uid) {
+          throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
+        }
+        const existingSubject = typeof doc?.playerUid === "string" ?
+          doc.playerUid : doc?.uid;
+        if (existingSubject !== subjectUid) {
+          throw new HttpsError("failed-precondition",
+            "Cette session concerne un autre joueur. Creez une nouvelle session.");
+        }
+        if (
+          isFinalizedUploadSession(doc) ||
+          isLiveVideoDoc(doc) ||
+          isModeratedClosedVideoDoc(doc) ||
+          doc?.optimized === true
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Session upload deja finalisee.",
+          );
+        }
+        storagePath = normalizeVideoStoragePath(sessionId, doc?.storagePath);
+        thumbnailPath = normalizeThumbnailStoragePath(sessionId, doc?.thumbnailPath);
+        lifecycle = resolveUploadLifecycleState(doc);
+      }
+
+      await assertTransactionalUploadEligibility(transaction, subjectUid, clubUid);
+      await assertUploadRateLimits(
+        transaction,
+        subjectUid,
+        clubUid,
+        sessionId,
+      );
 
       transaction.set(
         videoRef,
         {
           id: sessionId,
           uid,
+          // Le joueur concerne, ecrit seulement quand un club depose. Absent
+          // du cas majoritaire ou le joueur depose sur lui-meme, pour que la
+          // forme du document ne change pas sous les lecteurs existants.
+          //
+          // C est ce champ qui decide de l audience de la video
+          // (videoSubjectUid dans profile_access_sync.ts) et de la fiche sur
+          // laquelle elle apparait.
+          ...(clubUid ? {
+            playerUid: subjectUid,
+            uploadedByClubUid: clubUid,
+            // Une video deposee par un club ne vaut pas consentement du
+            // joueur. Elle attend le sien avant toute publication, et
+            // adminSetVideoStatus refuse de la publier sans.
+            playerConsentRequired: true,
+            playerConsentAt: null,
+          } : {}),
           storagePath,
           thumbnailPath,
           status: lifecycle.status,
@@ -722,10 +1042,6 @@ export const requestThumbnailUploadUrl = onCall(
   async (request): Promise<Record<string, unknown>> => {
     const {uid, token} = await resolveCallableAuth(request);
     logAppCheckState("requestThumbnailUploadUrl", request, uid);
-    await assertUploadCallerEligible(
-      uid,
-      token ?? undefined,
-    );
 
     const data = (request.data as Record<string, unknown>) ?? {};
     const sessionId = typeof data.sessionId === "string" ? data.sessionId.trim() : "";
@@ -733,9 +1049,10 @@ export const requestThumbnailUploadUrl = onCall(
     const size = typeof data.size === "number" ? Math.round(data.size) : 0;
     const contentType = parseImageContentType(data.contentType);
 
-    if (!sessionId || !hash || size <= 0) {
+    if (!sessionId || !hash || size <= 0 || size > MAX_THUMBNAIL_BYTES) {
       throw new HttpsError("invalid-argument", "Métadonnées miniature invalides.");
     }
+    assertValidSessionId(sessionId);
 
     if (!/^[a-f0-9]{32}$/i.test(hash)) {
       throw new HttpsError("invalid-argument", "Hash miniature invalide.");
@@ -749,6 +1066,18 @@ export const requestThumbnailUploadUrl = onCall(
     if (doc?.uid !== uid) {
       throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
     }
+    if (
+      isFinalizedUploadSession(doc) ||
+      isLiveVideoDoc(doc) ||
+      isModeratedClosedVideoDoc(doc)
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Session upload deja finalisee.",
+      );
+    }
+    const {subjectUid} = await resolveUploadSubject(uid, doc);
+    await assertUploadCallerEligible(uid, token ?? undefined, subjectUid);
 
     const thumbnailPath = sanitizeThumbnailPath(
       sessionId,
@@ -770,8 +1099,32 @@ export const requestThumbnailUploadUrl = onCall(
       },
     });
 
-    await videoRef.set(
-      {
+    await db.runTransaction(async (transaction) => {
+      const current = await transaction.get(videoRef);
+      if (!current.exists) {
+        throw new HttpsError("not-found", "Session upload introuvable.");
+      }
+      const currentDoc = current.data() as VideoDoc | undefined;
+      if (currentDoc?.uid !== uid) {
+        throw new HttpsError("permission-denied", "Session appartenant a un autre utilisateur.");
+      }
+      if (
+        isFinalizedUploadSession(currentDoc) ||
+        isLiveVideoDoc(currentDoc) ||
+        isModeratedClosedVideoDoc(currentDoc)
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Session upload deja finalisee.",
+        );
+      }
+      if (videoSubjectUid(currentDoc) !== subjectUid) {
+        throw new HttpsError("failed-precondition", "Le joueur de la session a change.");
+      }
+      await assertTransactionalUploadEligibility(
+        transaction, subjectUid, subjectUid === uid ? null : uid,
+      );
+      transaction.update(videoRef, {
         thumbnailPath,
         thumbnailGuard: {
           hash,
@@ -780,9 +1133,8 @@ export const requestThumbnailUploadUrl = onCall(
           contentType,
         },
         updatedAt: fieldValue.serverTimestamp(),
-      },
-      {merge: true},
-    );
+      });
+    });
 
     return {
       uploadUrl,
@@ -801,14 +1153,11 @@ export const finalizeUpload = onCall(
   async (request): Promise<Record<string, unknown>> => {
     const {uid, token} = await resolveCallableAuth(request);
     logAppCheckState("finalizeUpload", request, uid);
-    await assertUploadCallerEligible(
-      uid,
-      token ?? undefined,
-    );
 
     const data = (request.data as Record<string, unknown>) ?? {};
     const sessionId = typeof data.sessionId === "string" ? data.sessionId.trim() : "";
     if (!sessionId) throw new HttpsError("invalid-argument", "sessionId manquant.");
+    assertValidSessionId(sessionId);
 
     const videoRef = db.collection("videos").doc(sessionId);
     const snap = await videoRef.get();
@@ -818,6 +1167,8 @@ export const finalizeUpload = onCall(
     if (doc?.uid !== uid) {
       throw new HttpsError("permission-denied", "Session appartenant à un autre utilisateur.");
     }
+    const {subjectUid} = await resolveUploadSubject(uid, doc);
+    await assertUploadCallerEligible(uid, token ?? undefined, subjectUid);
 
     // Idempotent, not an error.
     //
@@ -837,6 +1188,9 @@ export const finalizeUpload = onCall(
     // already enforced above, so the caller is the owner in every case that
     // reaches this point.
     if (isFinalizedUploadSession(doc)) {
+      return {ok: true, alreadyFinalized: true};
+    }
+    if (isLiveVideoDoc(doc)) {
       return {ok: true, alreadyFinalized: true};
     }
 
@@ -970,12 +1324,31 @@ export const finalizeUpload = onCall(
     await db.runTransaction(async (transaction) => {
       const currentSnap = await transaction.get(videoRef);
       const currentDoc = currentSnap.data() as VideoDoc | undefined;
+      if (!currentSnap.exists) {
+        throw new HttpsError("not-found", "Session upload introuvable.");
+      }
+      if (currentDoc?.uid !== uid) {
+        throw new HttpsError("permission-denied", "Session appartenant a un autre utilisateur.");
+      }
+      if (videoSubjectUid(currentDoc) !== subjectUid) {
+        throw new HttpsError("failed-precondition", "Le joueur de la session a change.");
+      }
+      await assertTransactionalUploadEligibility(
+        transaction, subjectUid, subjectUid === uid ? null : uid,
+      );
 
       // Re-checked here for the same reason: a retry whose first attempt
       // committed while this one was validating must still write nothing.
-      if (isFinalizedUploadSession(currentDoc)) {
+      if (isFinalizedUploadSession(currentDoc) || isLiveVideoDoc(currentDoc)) {
         alreadyFinalized = true;
         return;
+      }
+
+      if (isModeratedClosedVideoDoc(currentDoc)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Cette video a ete moderee et ne peut plus etre finalisee.",
+        );
       }
 
       const alreadyLive = isLiveVideoDoc(currentDoc);
@@ -987,8 +1360,8 @@ export const finalizeUpload = onCall(
           uid,
           status: lifecycle.status,
           // Submission state, but never a downgrade: a legacy document carries
-          // no `finalizedAt`, so an already-approved video can now reach this
-          // write, and sending it back to pending/private would unpublish it.
+          // no `finalizedAt`, so an already-approved video can reach this write,
+          // and sending it back to pending/private would unpublish it.
           ...(alreadyLive ? {} : {
             moderationStatus: "pending",
             visibility: "private",

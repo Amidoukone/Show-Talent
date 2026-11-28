@@ -9,6 +9,7 @@ import * as logger from "firebase-functions/logger";
 import {db} from "./firebase";
 import {MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
+import {isBlockedPair, isSafeDocumentId} from "./admin_account_support";
 
 type SuccessResponse<T> = {
   success: true;
@@ -96,12 +97,15 @@ async function mutateFollowState(
     if (!targetSnap.exists || !isActiveUser(targetSnap.data() ?? {})) {
       throw new HttpsError("not-found", "Profil cible introuvable.");
     }
-    if (firstBlock.exists || secondBlock.exists) {
+    if (shouldFollow && (firstBlock.exists || secondBlock.exists)) {
       throw new HttpsError("permission-denied", "Abonnement indisponible entre ces profils.");
     }
 
     const currentData = currentSnap.data() ?? {};
     const targetData = targetSnap.data() ?? {};
+    if (shouldFollow && targetData.profilePublic === false) {
+      throw new HttpsError("permission-denied", "Ce profil est prive.");
+    }
     if (
       shouldFollow &&
       (currentData.isMinorProfile !== false ||
@@ -208,82 +212,117 @@ export const listUserFollows = onCall(
     const uid = getString(request.data, "uid");
     const listType = getString(request.data, "listType");
     const cursor = getString(request.data, "cursor");
-    if (!uid || (listType !== "followers" && listType !== "followings")) {
+    if (
+      !isSafeDocumentId(uid) ||
+      cursor.length > 128 ||
+      cursor.includes("/") ||
+      (listType !== "followers" && listType !== "followings")
+    ) {
       throw new HttpsError("invalid-argument", "Liste d abonnements invalide.");
     }
 
-    const [requesterSnap, profileSnap] = await Promise.all([
-      db.collection("users").doc(requesterUid).get(),
-      db.collection("public_profiles").doc(uid).get(),
-    ]);
-    if (!requesterSnap.exists || !isActiveUser(requesterSnap.data() ?? {})) {
-      throw new HttpsError("permission-denied", "Compte appelant indisponible.");
-    }
-    if (!profileSnap.exists) {
-      throw new HttpsError("not-found", "Profil introuvable.");
-    }
-    if (
-      uid !== requesterUid &&
-      profileSnap.data()?.isMinorProfile === true
-    ) {
+    try {
+      const [requesterSnap, profileSnap, blocked] = await Promise.all([
+        db.collection("users").doc(requesterUid).get(),
+        db.collection("public_profiles").doc(uid).get(),
+        isBlockedPair(requesterUid, uid),
+      ]);
+      if (!requesterSnap.exists || !isActiveUser(requesterSnap.data() ?? {})) {
+        throw new HttpsError("permission-denied", "Compte appelant indisponible.");
+      }
+      if (blocked) {
+        throw new HttpsError(
+          "permission-denied",
+          "Liste d abonnements indisponible entre ces profils.",
+        );
+      }
+      if (uid !== requesterUid && !profileSnap.exists) {
+        throw new HttpsError("not-found", "Profil introuvable.");
+      }
+
       const requester = requesterSnap.data() ?? {};
       const verifiedScout =
         (requester.role === "recruteur" || requester.role === "club") &&
         (requester.profileVerified === true ||
           requester.profileVerificationStatus === "verified");
-      if (!verifiedScout) {
+
+      if (
+        uid !== requesterUid &&
+        profileSnap.data()?.isMinorProfile === true &&
+        !verifiedScout
+      ) {
         throw new HttpsError(
           "permission-denied",
           "La liste de relations de ce profil est réservée aux recruteurs vérifiés.",
         );
       }
-    }
-    if (uid !== requesterUid && profileSnap.data()?.profilePublic === false) {
-      throw new HttpsError("permission-denied", "Ce profil est prive.");
-    }
+      if (uid !== requesterUid && profileSnap.data()?.profilePublic === false) {
+        throw new HttpsError("permission-denied", "Ce profil est prive.");
+      }
 
-    let relationQuery: FirebaseFirestore.Query = db.collection("users")
-      .doc(uid)
-      .collection(listType)
-      .where("active", "==", true)
-      .orderBy(FieldPath.documentId())
-      .limit(FOLLOW_PAGE_SIZE + 1);
-    if (cursor) relationQuery = relationQuery.startAfter(cursor);
-    const relationSnap = await relationQuery.get();
-    const visibleRelations = relationSnap.docs.slice(0, FOLLOW_PAGE_SIZE);
-    const ids = visibleRelations.map((document) => document.id);
-    const profileRefs = ids.map((id) =>
-      db.collection("public_profiles").doc(id));
-    const followingRefs = ids.map((id) => db.collection("users")
-      .doc(requesterUid).collection("following").doc(id));
-    const [profiles, requesterRelations] = await Promise.all([
-      profileRefs.length > 0 ? db.getAll(...profileRefs) : Promise.resolve([]),
-      followingRefs.length > 0 ? db.getAll(...followingRefs) : Promise.resolve([]),
-    ]);
-    const followsById = new Map(
-      requesterRelations.map((snapshot) => [
-        snapshot.id,
-        snapshot.data()?.active === true,
-      ]),
-    );
-    const items: FollowListItem[] = profiles
-      .filter((snapshot) => snapshot.exists)
-      .map((snapshot) => {
-        const data = snapshot.data() ?? {};
-        return {
-          uid: snapshot.id,
-          nom: String(data.nom ?? ""),
-          photoProfil: String(data.photoProfil ?? ""),
-          role: String(data.role ?? ""),
-          isFollowing: followsById.get(snapshot.id) === true,
-        };
+      const relationCollection =
+        listType === "followings" ? "following" : "followers";
+      let relationQuery: FirebaseFirestore.Query = db.collection("users")
+        .doc(uid)
+        .collection(relationCollection)
+        .where("active", "==", true)
+        .orderBy(FieldPath.documentId())
+        .limit(FOLLOW_PAGE_SIZE + 1);
+      if (cursor) relationQuery = relationQuery.startAfter(cursor);
+      const relationSnap = await relationQuery.get();
+      const visibleRelations = relationSnap.docs.slice(0, FOLLOW_PAGE_SIZE);
+      const ids = visibleRelations.map((document) => document.id);
+      const profileRefs = ids.map((id) =>
+        db.collection("public_profiles").doc(id));
+      const followingRefs = ids.map((id) => db.collection("users")
+        .doc(requesterUid).collection("following").doc(id));
+      const [profiles, requesterRelations] = await Promise.all([
+        profileRefs.length > 0 ? db.getAll(...profileRefs) : Promise.resolve([]),
+        followingRefs.length > 0 ? db.getAll(...followingRefs) : Promise.resolve([]),
+      ]);
+      const followsById = new Map(
+        requesterRelations.map((snapshot) => [
+          snapshot.id,
+          snapshot.data()?.active === true,
+        ]),
+      );
+      const items: FollowListItem[] = profiles
+        .filter((snapshot) => {
+          if (!snapshot.exists) return false;
+          const data = snapshot.data() ?? {};
+          if (
+            data.isMinorProfile === true &&
+            snapshot.id !== requesterUid &&
+            !verifiedScout
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((snapshot) => {
+          const data = snapshot.data() ?? {};
+          return {
+            uid: snapshot.id,
+            nom: String(data.nom ?? ""),
+            photoProfil: String(data.photoProfil ?? ""),
+            role: String(data.role ?? ""),
+            isFollowing: followsById.get(snapshot.id) === true,
+          };
+        });
+      const hasMore = relationSnap.docs.length > FOLLOW_PAGE_SIZE;
+      return ok("follow_list", "Liste chargee.", {
+        items,
+        nextCursor: hasMore && visibleRelations.length > 0 ?
+          visibleRelations[visibleRelations.length - 1].id : null,
+        hasMore,
       });
-    const hasMore = relationSnap.docs.length > FOLLOW_PAGE_SIZE;
-    return ok("follow_list", "Liste chargee.", {
-      items,
-      nextCursor: hasMore && visibleRelations.length > 0 ?
-        visibleRelations[visibleRelations.length - 1].id : null,
-      hasMore,
-    });
+    } catch (error) {
+      logger.error("listUserFollows error", {error});
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError(
+        "internal",
+        "Impossible de charger la liste d abonnements pour le moment.",
+      );
+    }
   },
 );

@@ -277,6 +277,32 @@ class NotificationService {
     return true;
   }
 
+  /// Clears server-side and/or local FCM registration on sign-out or deletion.
+  ///
+  /// Best-effort: never throws so sign-out cannot be blocked by network or
+  /// platform messaging errors.
+  static Future<void> clearCurrentUserToken({bool clearServer = true}) async {
+    _pendingRoute = null;
+    String? token;
+    try {
+      token = await FirebaseMessaging.instance
+          .getToken()
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+
+    // Telling the server which token to detach and deleting the local token
+    // are independent of each other -- only the lookup above feeds both.
+    await Future.wait<void>([
+      if (clearServer)
+        UserRepository().clearFcmToken(token: token).catchError((_) {}),
+      if (!kIsWeb)
+        FirebaseMessaging.instance
+            .deleteToken()
+            .timeout(const Duration(seconds: 3))
+            .catchError((_) {}),
+    ]);
+  }
+
   static String? _encodePayload(Map<String, dynamic> data) {
     if (data.isEmpty) return null;
     try {

@@ -144,12 +144,17 @@ class _TermsAcceptanceScreenState extends State<TermsAcceptanceScreen> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    config.effectiveOn.isEmpty
-                        ? l10n.termsVersionLabel(config.requiredVersion)
-                        : l10n.termsVersionWithDateLabel(
-                            config.requiredVersion,
-                            config.effectiveOn,
-                          ),
+                    () {
+                      final effectiveOn = config.effectiveOnForLanguage(
+                        l10n.localeName,
+                      );
+                      return effectiveOn.isEmpty
+                          ? l10n.termsVersionLabel(config.requiredVersion)
+                          : l10n.termsVersionWithDateLabel(
+                              config.requiredVersion,
+                              effectiveOn,
+                            );
+                    }(),
                     style: const TextStyle(
                       fontSize: 13,
                       color: AdColors.onSurfaceMuted,

@@ -67,12 +67,35 @@ const INVISIBLE_CHARACTERS = new RegExp(
     charRange(0x00, 0x08) +
     charRange(0x0e, 0x1f) +
     charRange(0x7f, 0x9f) +
+    String.fromCharCode(0x00ad) +
     charRange(0x200b, 0x200f) +
     charRange(0x202a, 0x202e) +
+    String.fromCharCode(0x2060) +
     charRange(0x2066, 0x2069) +
+    String.fromCharCode(0xfeff) +
     "]",
   "g",
 );
+
+/**
+ * Retire les caracteres invisibles, sans toucher au reste.
+ *
+ * Extrait de normalizeNotificationText pour que la detection des coordonnees
+ * (contact_redaction.ts) s'appuie sur la meme definition de « invisible ».
+ * Elle en a besoin et ne veut rien du reste : ni les corrections de mojibake,
+ * ni surtout la troncature, qui raccourcirait une biographie en silence.
+ *
+ * Sans ce passage, « 7<largeur nulle>6<largeur nulle>123456 » traverse la
+ * detection : chaque chiffre est separe par un caractere qui n'appartient a
+ * aucune classe de separateurs admise, donc la suite n'est jamais vue comme
+ * un numero, alors qu'elle s'affiche comme tel.
+ *
+ * @param {string} value Texte brut.
+ * @return {string} Texte sans caractere invisible.
+ */
+export function stripInvisibleCharacters(value: string): string {
+  return value.replace(INVISIBLE_CHARACTERS, "");
+}
 
 export function normalizeNotificationText(
   value: string,
@@ -83,8 +106,7 @@ export function normalizeNotificationText(
     text = text.split(needle).join(replacement);
   }
 
-  return text
-    .replace(INVISIBLE_CHARACTERS, "")
+  return stripInvisibleCharacters(text)
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLength);

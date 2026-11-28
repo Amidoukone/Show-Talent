@@ -44,11 +44,15 @@ export async function enqueueFanoutCampaign(params: CampaignParams): Promise<voi
   });
 }
 
+const MAX_CAMPAIGN_RETRIES = 5;
+
 async function claimCampaign(ref: FirebaseFirestore.DocumentReference): Promise<boolean> {
   return db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
     const data = snapshot.data();
-    if (!data || data.status === "completed") return false;
+    if (!data || data.status === "completed" || data.status === "failed") {
+      return false;
+    }
     const leaseUntil = data.leaseUntil instanceof Timestamp ?
       data.leaseUntil.toMillis() : 0;
     if (data.status === "processing" && leaseUntil > Date.now()) return false;
@@ -63,18 +67,23 @@ async function claimCampaign(ref: FirebaseFirestore.DocumentReference): Promise<
 
 async function processCampaign(ref: FirebaseFirestore.DocumentReference): Promise<void> {
   if (!await claimCampaign(ref)) return;
+  let currentRetryCount = 0;
   try {
     const snapshot = await ref.get();
     const data = snapshot.data() ?? {};
+    currentRetryCount = Number(data.retryCount ?? 0);
     let playersQuery: FirebaseFirestore.Query = db.collection("public_profiles")
       .where("isSearchable", "==", true)
+      .where("isMinorProfile", "==", false)
       .orderBy(FieldPath.documentId())
       .limit(400);
     if (typeof data.cursor === "string" && data.cursor) {
       playersQuery = playersQuery.startAfter(data.cursor);
     }
     const players = await playersQuery.get();
-    const eligible = players.docs.filter((player) => player.id !== data.senderUid);
+    const eligible = players.docs.filter((player) =>
+      player.id !== data.senderUid && player.data()?.isMinorProfile === false,
+    );
     const tokenSnapshots = eligible.length > 0 ? await db.getAll(
       ...eligible.map((player) => pushTokenRef(player.id)),
     ) : [];
@@ -149,12 +158,20 @@ async function processCampaign(ref: FirebaseFirestore.DocumentReference): Promis
       ...(completed ? {completedAt: fieldValue.serverTimestamp()} : {}),
     });
   } catch (error) {
-    logger.error("push campaign page failed", {campaignId: ref.id, error});
+    const nextRetry = currentRetryCount + 1;
+    const exhausted = nextRetry >= MAX_CAMPAIGN_RETRIES;
+    logger.error("push campaign page failed", {
+      campaignId: ref.id,
+      retryCount: nextRetry,
+      exhausted,
+      error,
+    });
     await ref.set({
-      status: "queued",
+      status: exhausted ? "failed" : "queued",
       retryCount: fieldValue.increment(1),
       leaseUntil: fieldValue.delete(),
       lastErrorAt: fieldValue.serverTimestamp(),
+      ...(exhausted ? {failedAt: fieldValue.serverTimestamp()} : {}),
     }, {merge: true});
   }
 }

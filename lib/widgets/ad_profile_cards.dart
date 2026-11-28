@@ -25,53 +25,79 @@ class AdSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final borderRadius = BorderRadius.circular(AdRadius.lg);
     return Container(
       decoration: BoxDecoration(
-        color: AdColors.surfaceCard,
-        borderRadius: BorderRadius.circular(AdRadius.lg),
-        border: Border.all(color: AdColors.divider),
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[AdColors.surfaceCard, AdColors.surfaceCardDeep],
+        ),
+        borderRadius: borderRadius,
+        border: Border.all(color: AdColors.cardHairline),
       ),
-      padding: const EdgeInsets.all(AdSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: borderRadius,
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(AdSpacing.md),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(icon, color: AdColors.brand),
-              const SizedBox(width: AdSpacing.xs),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        subtitle!,
-                        style: const TextStyle(
-                          color: AdColors.onSurfaceMuted,
-                          height: 1.35,
-                        ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: AdColors.brand.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AdRadius.sm),
+                      border: Border.all(
+                        color: AdColors.brand.withValues(alpha: 0.22),
                       ),
-                    ],
+                    ),
+                    child: Icon(icon, color: AdColors.brand, size: 18),
+                  ),
+                  const SizedBox(width: AdSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        if (subtitle != null) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            subtitle!,
+                            style: const TextStyle(
+                              color: AdColors.onSurfaceMuted,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (trailing != null) ...[
+                    const SizedBox(width: AdSpacing.xs),
+                    trailing!,
                   ],
-                ),
+                ],
               ),
-              if (trailing != null) ...[
-                const SizedBox(width: AdSpacing.xs),
-                trailing!,
-              ],
+              const SizedBox(height: AdSpacing.sm),
+              child,
             ],
           ),
-          const SizedBox(height: AdSpacing.sm),
-          child,
-        ],
+        ),
       ),
     );
   }
@@ -98,9 +124,16 @@ class AdFormHeaderCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(AdSpacing.md),
       decoration: BoxDecoration(
-        color: AdColors.surfaceCard,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[
+            AdColors.brand.withValues(alpha: 0.08),
+            AdColors.surfaceCard,
+          ],
+        ),
         borderRadius: BorderRadius.circular(AdRadius.lg),
-        border: Border.all(color: AdColors.divider),
+        border: Border.all(color: AdColors.brand.withValues(alpha: 0.22)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -111,22 +144,28 @@ class AdFormHeaderCard extends StatelessWidget {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: AdColors.brand.withValues(alpha: 0.12),
+              color: AdColors.brand.withValues(alpha: 0.14),
+              border: Border.all(color: AdColors.brand.withValues(alpha: 0.3)),
             ),
-            child: Icon(icon, color: AdColors.brand),
+            child: Icon(icon, color: AdColors.brand, size: 22),
           ),
           const SizedBox(width: AdSpacing.sm),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 6),
+                Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 5),
                 Text(
                   subtitle,
                   style: const TextStyle(
                     color: AdColors.onSurfaceMuted,
-                    height: 1.35,
+                    height: 1.38,
                   ),
                 ),
               ],

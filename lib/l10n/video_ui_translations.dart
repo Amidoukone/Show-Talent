@@ -158,6 +158,14 @@ class VideoUiTranslations extends Translations {
     'likeVideo': 'Aimer la vidéo',
     'unlikeVideo': 'Retirer la mention J’aime',
     'shareVideo': 'Partager la vidéo',
+    'favoritesVideoRailLabel': 'Favori',
+    'favoritesVideoRailSavedLabel': 'Suivi',
+    'favoritesVideoRailAddSemantic': 'Ajouter ce joueur aux favoris',
+    'favoritesVideoRailManageSemantic': 'Gérer ce joueur dans mes favoris',
+    'favoritesPlayerListLimitReached':
+        'Ce joueur appartient déjà au maximum de 20 listes.',
+    'chatGuidedContactCooldownMessage':
+        'Veuillez patienter une minute avant d’envoyer une nouvelle demande de contact.',
     'reportVideoTitle': 'Signaler la vidéo',
     'reportVideoSemantic': 'Signaler la vidéo',
     'reportedVideoSemantic': 'Vidéo déjà signalée',
@@ -222,6 +230,7 @@ class VideoUiTranslations extends Translations {
     'videoStateUnderReview': 'En validation',
     'videoStateModerated': 'Retirée',
     'videoStateFailed': 'Échec',
+    'videoStateConsentRefused': 'Refusée',
     'videoNotPlayableProcessing':
         'Cette vidéo est encore en cours de traitement.',
     'videoNotPlayableUnderReview':
@@ -232,6 +241,9 @@ class VideoUiTranslations extends Translations {
         'le support si vous pensez qu’il s’agit d’une erreur.',
     'videoNotPlayableFailed':
         'Le traitement de cette vidéo a échoué. Supprimez-la et réessayez.',
+    'videoNotPlayableConsentRefused':
+        'Vous avez refusé cette vidéo déposée par votre club. Elle ne sera '
+        'jamais publiée.',
 
     'uploadMissingRequiredFields':
         'Merci de renseigner une description et une légende.',
@@ -372,6 +384,15 @@ class VideoUiTranslations extends Translations {
 
     'sessionClosedReconnectMessage':
         'Votre session a été fermée. Veuillez vous reconnecter.',
+    // Miroir GetX de messagingMediatedTitle/messagingMediatedMessage
+    // (app_fr.arb) : ChatController n'a pas de BuildContext pour resoudre
+    // AppLocalizations quand il reclasse un permission-denied du cache de
+    // politique de messagerie.
+    'messagingMediatedTitle': 'Les échanges passent par Adfoot',
+    'messagingMediatedMessage':
+        'Pour protéger les joueurs, les messages directs entre comptes sont '
+        'fermés. Écrivez à Adfoot : nous transmettons aux personnes '
+        'concernées et vous recontactons.',
     'chatInvalidConversationIdsMessage':
         'Identifiants de conversation invalides.',
     'chatCannotChatWithSelfMessage':
@@ -530,6 +551,20 @@ class VideoUiTranslations extends Translations {
         'puis réessayez.',
     'profileCvDeleteFailedTitle': 'Suppression impossible',
     'profileCvDeleteUnavailableMessage': 'Impossible de supprimer le CV.',
+    'profileContractProofSavedTitle': 'Pièce envoyée',
+    'profileContractProofSavedMessage':
+        'Adfoot va la vérifier. Votre statut apparaîtra sur votre fiche une '
+        'fois la vérification faite.',
+    'profileContractProofRejectedTitle': 'Pièce non acceptée',
+    'profileContractProofErrorUnsupportedFormat':
+        'Ce format n’est pas pris en charge. Déposez un PDF, un JPEG ou un '
+        'PNG.',
+    'profileContractProofErrorTooLarge':
+        'La pièce doit faire 8 Mo maximum.',
+    'profileContractProofAddFailedTitle': 'Envoi impossible',
+    'profileContractProofAddUnavailableMessage':
+        'Impossible d’envoyer cette pièce pour le moment. Réessayez dans un '
+        'instant.',
     'profilePassportSavedTitle': 'Passeport enregistré',
     'profilePassportSavedMessage':
         'Votre photo de passeport a été ajoutée ou mise à jour.',
@@ -612,6 +647,8 @@ class VideoUiTranslations extends Translations {
     'eventNotRegisteredMessage': 'Vous n’êtes pas inscrit à cet événement.',
     'offreNotFoundMessage': 'Offre introuvable.',
     'offreClosedApplyMessage': 'Vous ne pouvez pas postuler à cette offre.',
+    'offreClosedWithdrawMessage':
+        'Cette offre est fermée, vous ne pouvez plus vous désinscrire.',
     'offreAlreadyAppliedMessage': 'Vous avez déjà postulé à cette offre.',
     'offreNotAppliedMessage': 'Vous n’êtes pas inscrit à cette offre.',
     'userRepositoryMissingProfileMessage':
@@ -700,6 +737,15 @@ class VideoUiTranslations extends Translations {
     'emailLinkResetOpenFailedMessage':
         'Impossible d’ouvrir ce lien de réinitialisation. Demandez-en un '
         'nouveau depuis la page de connexion.',
+    'verifyEmailVerifiedNoticeTitle': 'E-mail vérifié',
+    'verifyEmailVerifiedNoticeMessage':
+        'Votre adresse e-mail est vérifiée. Vous pouvez maintenant vous '
+        'connecter.',
+    'verifyEmailLinkRefusedTitle': 'Lien de vérification refusé',
+    'offreCandidatesSourceLabel': 'Candidats',
+    'settingsAccountDeletionPendingMessage':
+        'Vos données ont été supprimées. La fermeture technique du compte '
+        'est en cours.',
     'requirementBirthDateLabel': 'Date de naissance',
     'requirementNationalityLabel': 'Nationalité',
     'requirementPositionLabel': 'Poste',
@@ -842,6 +888,14 @@ class VideoUiTranslations extends Translations {
     'likeVideo': 'Like the video',
     'unlikeVideo': 'Remove the like',
     'shareVideo': 'Share the video',
+    'favoritesVideoRailLabel': 'Save',
+    'favoritesVideoRailSavedLabel': 'Saved',
+    'favoritesVideoRailAddSemantic': 'Add this player to favorites',
+    'favoritesVideoRailManageSemantic': 'Manage this player in favorites',
+    'favoritesPlayerListLimitReached':
+        'This player is already in the maximum of 20 lists.',
+    'chatGuidedContactCooldownMessage':
+        'Please wait one minute before sending another contact request.',
     'reportVideoTitle': 'Report the video',
     'reportVideoSemantic': 'Report the video',
     'reportedVideoSemantic': 'Video already reported',
@@ -905,6 +959,7 @@ class VideoUiTranslations extends Translations {
     'videoStateUnderReview': 'Under review',
     'videoStateModerated': 'Removed',
     'videoStateFailed': 'Failed',
+    'videoStateConsentRefused': 'Refused',
     'videoNotPlayableProcessing': 'This video is still being processed.',
     'videoNotPlayableUnderReview':
         'This video is awaiting admin review. You will be notified once it '
@@ -914,6 +969,9 @@ class VideoUiTranslations extends Translations {
         'support if you think this is a mistake.',
     'videoNotPlayableFailed':
         'Processing this video failed. Delete it and try again.',
+    'videoNotPlayableConsentRefused':
+        'You refused this video submitted by your club. It will never be '
+        'published.',
 
     'uploadMissingRequiredFields':
         'Please fill in a description and a caption.',
@@ -1049,6 +1107,11 @@ class VideoUiTranslations extends Translations {
 
     'sessionClosedReconnectMessage':
         'Your session was closed. Please sign in again.',
+    'messagingMediatedTitle': 'Messages go through Adfoot',
+    'messagingMediatedMessage':
+        'To protect players, direct messages between accounts are closed. '
+        'Write to Adfoot: we pass it on to the people concerned and get '
+        'back to you.',
     'chatInvalidConversationIdsMessage': 'Invalid conversation identifiers.',
     'chatCannotChatWithSelfMessage':
         'You cannot start a conversation with yourself.',
@@ -1188,6 +1251,18 @@ class VideoUiTranslations extends Translations {
         'again and try again.',
     'profileCvDeleteFailedTitle': 'Unable to delete',
     'profileCvDeleteUnavailableMessage': 'Unable to delete the CV.',
+    'profileContractProofSavedTitle': 'Document sent',
+    'profileContractProofSavedMessage':
+        'Adfoot will check it. Your status will appear on your profile once '
+        'the check is done.',
+    'profileContractProofRejectedTitle': 'Document not accepted',
+    'profileContractProofErrorUnsupportedFormat':
+        'This format is not supported. Submit a PDF, a JPEG or a PNG.',
+    'profileContractProofErrorTooLarge':
+        'The document must be 8 MB or smaller.',
+    'profileContractProofAddFailedTitle': 'Unable to send',
+    'profileContractProofAddUnavailableMessage':
+        'Unable to send this document right now. Try again in a moment.',
     'profilePassportSavedTitle': 'Passport saved',
     'profilePassportSavedMessage':
         'Your passport photo has been added or updated.',
@@ -1265,6 +1340,8 @@ class VideoUiTranslations extends Translations {
     'eventNotRegisteredMessage': 'You are not registered for this event.',
     'offreNotFoundMessage': 'Offer not found.',
     'offreClosedApplyMessage': 'You cannot apply to this offer.',
+    'offreClosedWithdrawMessage':
+        'This offer is closed, you can no longer withdraw.',
     'offreAlreadyAppliedMessage': 'You have already applied to this offer.',
     'offreNotAppliedMessage': 'You are not applied to this offer.',
     'userRepositoryMissingProfileMessage':
@@ -1347,6 +1424,14 @@ class VideoUiTranslations extends Translations {
     'emailLinkResetOpenFailedMessage':
         'Unable to open this reset link. Request a new one from the sign '
         'in page.',
+    'verifyEmailVerifiedNoticeTitle': 'Email verified',
+    'verifyEmailVerifiedNoticeMessage':
+        'Your email address is verified. You can now sign in.',
+    'verifyEmailLinkRefusedTitle': 'Verification link refused',
+    'offreCandidatesSourceLabel': 'Candidates',
+    'settingsAccountDeletionPendingMessage':
+        'Your data has been deleted. Technical account closure is still in '
+        'progress.',
     'requirementBirthDateLabel': 'Date of birth',
     'requirementNationalityLabel': 'Nationality',
     'requirementPositionLabel': 'Position',

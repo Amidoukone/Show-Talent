@@ -19,14 +19,7 @@ void main() {
       'lib/l10n/video_ui_translations.dart',
     ).readAsStringSync();
 
-    expect(
-      profile,
-      contains('final hasAdvancedProfile = user.hasAdvancedProfile;'),
-    );
-    expect(profile, contains('l10n.profileCtaUpdatePlayerMessage'));
-    expect(profile, contains('l10n.profileCtaUpdateButton'));
-    expect(profile, contains('l10n.profileCtaCompleteButton'));
-    expect(profile, contains('constraints.maxWidth < 380'));
+    expect(profile, contains('ProfileEditorActions('));
     expect(profileSurface, contains('maxLines: 2'));
     expect(profileSurface, contains('overflow: TextOverflow.ellipsis'));
     expect(profileSurface, contains('user.isProfileTrusted'));

@@ -238,6 +238,21 @@ void main() {
       expect(user.profileLevelLabel, 'Profil basique');
     });
 
+    test(
+      'birthYear alone does not count as an advanced profile',
+      () {
+        // birthYear is stamped on every account at creation (club or admin
+        // provisioning), never a fact the player chose to add. Counting it
+        // made a brand-new, otherwise empty account read as "Profil avancé"
+        // the moment it existed, with nothing yet reviewable by an admin.
+        final user = _player(football: const {'birthYear': 2007});
+
+        expect(user.football.isEmpty, isTrue);
+        expect(user.hasAdvancedProfile, isFalse);
+        expect(user.profileLevelLabel, 'Profil basique');
+      },
+    );
+
     test('a legacy playerProfile document reads as empty', () {
       // The two advanced files in production hold `playerProfile.positions` as
       // free text ("Défense", "Attaquant"). The redesign does not read that

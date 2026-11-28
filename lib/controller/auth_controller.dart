@@ -199,7 +199,14 @@ class AuthController extends GetxController {
       );
     }
 
+    await NotificationService.clearCurrentUserToken();
     await _authSessionService.signOut();
+    resetSessionState();
+  }
+
+  /// Resets in-memory session state when another owner (e.g. UserController or
+  /// AccountCleanupService) signs out or deletes the account.
+  void resetSessionState() {
     // Invalidate any retry still in flight, so a slow read cannot land a
     // profile back into a signed-out session.
     _rehydrateSerial++;

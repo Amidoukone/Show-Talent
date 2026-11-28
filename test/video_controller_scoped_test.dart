@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:adfoot/services/videos/video_repository.dart';
 import 'package:adfoot/controller/video_controller.dart';
 import 'package:adfoot/models/video.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -9,6 +11,12 @@ Future<void> flushMicrotasks([int times = 3]) async {
   for (int i = 0; i < times; i++) {
     await Future<void>.delayed(Duration.zero);
   }
+}
+
+class _DelayedFeed extends VideoRepository {
+  final page = Completer<VideoFeedPage>();
+  @override
+  Future<VideoFeedPage> fetchReadyVideosPage({required int limit, VideoFeedCursor? startAfter}) => page.future;
 }
 
 void main() {
@@ -43,6 +51,39 @@ void main() {
       uid: 'user-$id',
     );
   }
+
+  test('a complete server window removes hidden videos and clears an empty feed', () {
+    final controller = VideoController(contextKey: 'home', enableLiveStream: false);
+    controller.replaceVideos([buildVideo('hidden'), buildVideo('ready')], selectedIndex: 1);
+    controller.applyLiveWindowForTests([buildVideo('ready')], complete: true);
+    expect(controller.videoList.single.id, 'ready');
+    expect(controller.currentIndex.value, 0);
+    controller.applyLiveWindowForTests([], complete: true);
+    expect(controller.videoList, isEmpty);
+    expect(controller.currentIndex.value, -1);
+  });
+
+  test('a full moving window reopens pagination for displaced public videos', () {
+    final controller = VideoController(contextKey:'home', enableLiveStream:false);
+    controller.applyLiveWindowForTests([buildVideo('first'), buildVideo('last')]);
+    controller.hasMoreVideos.value = false;
+    controller.applyLiveWindowForTests([buildVideo('new'), buildVideo('first')]);
+    expect(controller.hasMoreVideos.value, true);
+    expect(controller.videoList.map((v) => v.id), isNot(contains('last')));
+  });
+
+  test('a delayed page cannot reintroduce a video removed by the server', () async {
+    final repo = _DelayedFeed();
+    final controller = VideoController(contextKey: 'home', enableLiveStream: false,
+        enableFeedFetch: true, videoRepository: repo);
+    final video = buildVideo('removed');
+    controller.replaceVideos([video]);
+    final page = controller.fetchPaginatedVideos();
+    controller.applyLiveWindowForTests([], complete: true);
+    repo.page.complete(VideoFeedPage(videos: [video], cursor: null, fetchedCount: 1));
+    expect(await page, false);
+    expect(controller.videoList, isEmpty);
+  });
 
   test('scoped controller does not fetch or refresh global feed', () async {
     final controller = VideoController(

@@ -1,8 +1,28 @@
 import 'package:adfoot/l10n/video_ui_translations.dart';
 import 'package:adfoot/services/users/user_repository.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:mocktail/mocktail.dart';
+
+class _MockFirebaseFunctions extends Mock implements FirebaseFunctions {}
+
+class _MockFirestore extends Mock implements FirebaseFirestore {}
+
+// ignore: subtype_of_sealed_class
+class _MockCollection extends Mock
+    implements CollectionReference<Map<String, dynamic>> {}
+
+// ignore: subtype_of_sealed_class
+class _MockDocumentReference extends Mock
+    implements DocumentReference<Map<String, dynamic>> {}
+
+// ignore: subtype_of_sealed_class
+class _MockDocumentSnapshot extends Mock
+    implements DocumentSnapshot<Map<String, dynamic>> {}
 
 void main() {
   // UserRepository's titles/messages resolve through GetX's `.tr`, which
@@ -121,5 +141,77 @@ void main() {
       ),
       throwsA(isA<StateError>()),
     );
+  });
+
+  group('UserRepository.fetchPublicUsersByIds', () {
+    test('returns published adults while skipping missing and minor profiles', () async {
+      final db = FakeFirebaseFirestore();
+      await db.collection('public_profiles').doc('adult_1').set({
+        'nom': 'Adult One',
+        'role': 'joueur',
+        'isMinorProfile': false,
+        'profilePublic': true,
+      });
+      await db.collection('public_profiles').doc('minor_1').set({
+        'nom': 'Minor One',
+        'role': 'joueur',
+        'isMinorProfile': true,
+        'profilePublic': true,
+      });
+
+      final repo = UserRepository(
+        firestore: db,
+        functions: _MockFirebaseFunctions(),
+      );
+      final users = await repo.fetchPublicUsersByIds(const [
+        'adult_1',
+        'minor_1',
+        'deleted_user',
+      ]);
+
+      expect(users.map((u) => u.uid), const ['adult_1']);
+      expect(users.single.isPublishedProfile, isTrue);
+    });
+
+    test('isolates per-document permission-denied without failing the batch', () async {
+      final mockFirestore = _MockFirestore();
+      final mockCollection = _MockCollection();
+      final adultRef = _MockDocumentReference();
+      final deniedRef = _MockDocumentReference();
+      final adultSnap = _MockDocumentSnapshot();
+
+      when(
+        () => mockFirestore.collection('public_profiles'),
+      ).thenReturn(mockCollection);
+      when(() => mockCollection.doc('adult_ok')).thenReturn(adultRef);
+      when(() => mockCollection.doc('minor_denied')).thenReturn(deniedRef);
+      when(() => adultSnap.exists).thenReturn(true);
+      when(() => adultSnap.id).thenReturn('adult_ok');
+      when(() => adultSnap.data()).thenReturn(<String, dynamic>{
+        'nom': 'Adult Ok',
+        'role': 'joueur',
+        'isMinorProfile': false,
+        'profilePublic': true,
+      });
+      when(() => adultRef.get()).thenAnswer((_) async => adultSnap);
+      when(() => deniedRef.get()).thenThrow(
+        FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'permission-denied',
+        ),
+      );
+
+      final repo = UserRepository(
+        firestore: mockFirestore,
+        functions: _MockFirebaseFunctions(),
+      );
+      final users = await repo.fetchPublicUsersByIds(const [
+        'adult_ok',
+        'minor_denied',
+      ]);
+
+      expect(users.map((u) => u.uid), const ['adult_ok']);
+      expect(users.single.isPublishedProfile, isTrue);
+    });
   });
 }

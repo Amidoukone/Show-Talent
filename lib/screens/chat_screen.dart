@@ -13,6 +13,7 @@ import 'package:adfoot/models/contact_intake.dart';
 import 'package:adfoot/models/message_converstion.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/contact_intake_feedback_service.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import '../controller/chat_controller.dart';
 import '../models/user.dart';
 import '../theme/ad_colors.dart';
@@ -20,6 +21,7 @@ import '../widgets/ad_app_bar.dart';
 import '../widgets/ad_button.dart';
 import '../widgets/ad_dialogs.dart';
 import '../widgets/ad_feedback.dart';
+import '../widgets/ad_pitch_touchline.dart';
 import '../widgets/ad_state_panel.dart';
 import 'package:adfoot/services/app_logger.dart';
 
@@ -110,9 +112,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _isSubmittingFeedback = false;
   final Set<String> _pendingMessageDeletes = <String>{};
 
+  void _policyChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    MessagingPolicyService().policyNotifier.addListener(_policyChanged);
     WidgetsBinding.instance.addObserver(this);
 
     _messagesStream = chatController.getMessages(
@@ -141,6 +148,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    MessagingPolicyService().policyNotifier.removeListener(_policyChanged);
     WidgetsBinding.instance.removeObserver(this);
     _stopHeartbeat();
     _leaveActiveConversation();
@@ -258,14 +266,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final currentUser = _resolvedCurrentUser;
     if (currentUser == null && _authSessionService.currentUser != null) {
       return Scaffold(
-        appBar: AdAppBar(title: l10n.chatLoadingTitle),
+        appBar: AdAppBar(
+          title: l10n.chatLoadingTitle,
+          showBottomDivider: true,
+        ),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
 
     if (currentUser == null) {
       return Scaffold(
-        appBar: AdAppBar(title: l10n.profileActionErrorTitle),
+        appBar: AdAppBar(
+          title: l10n.profileActionErrorTitle,
+          showBottomDivider: true,
+        ),
         body: Center(
           child: AdStatePanel.error(
             title: l10n.profileInvalidSessionTitle,
@@ -278,18 +292,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final otherUser = _otherUser;
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final isBlockedPair = _blockController.isBlocked(otherUser.uid);
-    final canMessage =
-        currentUser.allowMessages && otherUser.allowMessages && !isBlockedPair;
-    final disabledHint = isBlockedPair
-        ? l10n.chatComposerBlockedHint
-        : (!currentUser.allowMessages && !otherUser.allowMessages)
-        ? l10n.profileMessagingDisabledBothMessage
-        : currentUser.allowMessages
-        ? l10n.profileMessagingDisabledRecipientMessage
-        : l10n.profileMessagingDisabledSenderMessage;
 
-    return PopScope(
+    return Obx(() {
+      final isBlockedPair = _blockController.isBlocked(otherUser.uid);
+      final allowedPair = MessagingPolicyService().cached.canOpenConversationWith(otherUser.uid, senderUid: currentUser.uid);
+      final canMessage =
+          allowedPair && currentUser.allowMessages && otherUser.allowMessages && !isBlockedPair;
+      final disabledHint = !allowedPair ? l10n.messagingMediatedMessage : isBlockedPair
+          ? l10n.chatComposerBlockedHint
+          : (!currentUser.allowMessages && !otherUser.allowMessages)
+          ? l10n.profileMessagingDisabledBothMessage
+          : currentUser.allowMessages
+          ? l10n.profileMessagingDisabledRecipientMessage
+          : l10n.profileMessagingDisabledSenderMessage;
+
+      return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
@@ -307,13 +324,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             onPressed: () => _handleBackNavigation(),
           ),
           titleSpacing: 0,
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(1),
-            child: Divider(
-              height: 1,
-              thickness: 1,
-              color: cs.outline.withValues(alpha: 0.35),
-            ),
+          bottom: const PreferredSize(
+            preferredSize: Size.fromHeight(1.2),
+            child: AdPitchTouchline(height: 1.2, intensity: 0.78),
           ),
           title: Row(
             children: [
@@ -536,6 +549,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+    });
   }
 
   void _startOtherUserListener() {
@@ -711,6 +725,27 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     setState(() => _isSendingMessage = true);
 
     try {
+      if (_blockController.isBlocked(recipientId)) {
+        AdFeedback.warning(
+          l10n.profileMessagingDisabledTitle,
+          l10n.chatComposerBlockedHint,
+        );
+        return;
+      }
+
+      // Un echange deja ouvert avant l'activation du mode mediatise n'a pas
+      // de droit acquis a continuer (firestore.rules, 2026-11-25) : le
+      // serveur refuse desormais aussi l'envoi, pas seulement l'ouverture.
+      // Sans ce controle, le refus arrivait comme un `permission-denied`
+      // generique, traite par ailleurs comme une session perimee -- un
+      // message qui n'a rien a voir avec la vraie raison et qui pousse
+      // l'utilisateur a se reconnecter pour rien.
+      final policy = await MessagingPolicyService().fetch();
+      if (!policy.canOpenConversationWith(recipientId, senderUid: senderId)) {
+        AdFeedback.info(l10n.messagingMediatedTitle, l10n.messagingMediatedMessage);
+        return;
+      }
+
       final canSend = await chatController.canSendMessage(
         senderId: senderId,
         recipientId: recipientId,

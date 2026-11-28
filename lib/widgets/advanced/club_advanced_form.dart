@@ -6,6 +6,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/football_vocabulary.dart';
 import '../../models/org_football_profile.dart';
 import '../../models/user.dart';
+import '../../utils/contact_redaction.dart';
 import '../../utils/football_vocabulary_labels.dart';
 import '../ad_button.dart';
 import '../ad_feedback.dart';
@@ -71,13 +72,29 @@ class ClubAdvancedFormState extends State<ClubAdvancedForm> {
   }
 
   Map<String, dynamic> buildPatch() {
-    return ClubFootballProfile(
+    final raw = ClubFootballProfile(
       level: _level,
       ageCategories: _ageCategories,
       federationId: _federationIdController.text.trim().isEmpty
           ? null
           : _federationIdController.text.trim(),
     ).toPatch();
+    final initial = widget.user.club.toPatch();
+    final patch = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final value = entry.value;
+      final isCleared = value == null || (value is List && value.isEmpty);
+      if (isCleared) {
+        final prev = initial[entry.key];
+        final hadValue = prev != null && (prev is! List || prev.isNotEmpty);
+        if (hadValue) {
+          patch[entry.key] = ProfileController.deleteField;
+        }
+      } else {
+        patch[entry.key] = value;
+      }
+    }
+    return patch;
   }
 
   bool validate() => _formKey.currentState?.validate() ?? false;
@@ -219,6 +236,16 @@ class ClubAdvancedFormState extends State<ClubAdvancedForm> {
                 helperText: l10n.advancedFormClubFederationIdHelper,
                 helperMaxLines: 2,
               ),
+              // Ce champ ecrit `clubFederationId`, que la projection expurge
+              // sans avertir avant publication (scanDigitRuns: false, comme
+              // un numero de licence : sa raison d'etre est de porter des
+              // chiffres). Sans ce refus a la saisie, le club voyait son
+              // numero d'affiliation disparaitre de sa fiche publique sans
+              // un mot.
+              validator: (value) =>
+                  containsContactDetails(value, scanDigitRuns: false)
+                  ? l10n.editProfileContactDetailsValidator
+                  : null,
             ),
 
             if (widget.showSubmitButton) ...[

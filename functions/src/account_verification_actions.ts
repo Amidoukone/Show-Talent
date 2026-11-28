@@ -76,69 +76,72 @@ export const completeEmailVerification = onCall(
       }
 
       const userRef = db.collection("users").doc(uid);
-      const userSnap = await userRef.get();
-      if (!userSnap.exists) {
-        throw new HttpsError(
-          "not-found",
-          "Profil utilisateur introuvable.",
-        );
-      }
-
-      const userData = userSnap.data() ?? {};
       const contactRef = privateContactRef(uid);
-      const nextActiveState = authRecord.disabled !== true;
-      const updates: Record<string, unknown> = {
-        emailVerified: true,
-        estActif: nextActiveState,
-        authDisabled: authRecord.disabled === true,
-        authDisabledAt: authRecord.disabled === true ?
-          userData["authDisabledAt"] ?? fieldValue.serverTimestamp() :
-          fieldValue.delete(),
-        authDisabledBy: authRecord.disabled === true ?
-          userData["authDisabledBy"] ?? "system" :
-          fieldValue.delete(),
-        estBloque: fieldValue.delete(),
-        blockedAt: fieldValue.delete(),
-        blockedBy: fieldValue.delete(),
-        blockedReason: fieldValue.delete(),
-        blockMode: fieldValue.delete(),
-        blockedUntil: fieldValue.delete(),
-        updatedAt: fieldValue.serverTimestamp(),
-      };
+      const resultState = await db.runTransaction(async (tx) => {
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists) {
+          throw new HttpsError(
+            "not-found",
+            "Profil utilisateur introuvable.",
+          );
+        }
 
-      if (!readBoolean(userData, "emailVerified")) {
-        updates["emailVerified"] = true;
-      }
+        const userData = userSnap.data() ?? {};
+        const contactSnap = await tx.get(contactRef);
+        const effectivelyDisabled =
+          authRecord.disabled === true || userData["authDisabled"] === true;
+        const nextActiveState = !effectivelyDisabled;
+        const updates: Record<string, unknown> = {
+          emailVerified: true,
+          estActif: nextActiveState,
+          authDisabled: effectivelyDisabled,
+          authDisabledAt: effectivelyDisabled ?
+            userData["authDisabledAt"] ?? fieldValue.serverTimestamp() :
+            fieldValue.delete(),
+          authDisabledBy: effectivelyDisabled ?
+            userData["authDisabledBy"] ?? "system" :
+            fieldValue.delete(),
+          estBloque: fieldValue.delete(),
+          blockedAt: fieldValue.delete(),
+          blockedBy: fieldValue.delete(),
+          blockedReason: fieldValue.delete(),
+          blockMode: fieldValue.delete(),
+          blockedUntil: fieldValue.delete(),
+          updatedAt: fieldValue.serverTimestamp(),
+        };
 
-      if (userData["emailVerifiedAt"] == null) {
-        updates["emailVerifiedAt"] = fieldValue.serverTimestamp();
-      }
+        if (!readBoolean(userData, "emailVerified")) {
+          updates["emailVerified"] = true;
+        }
 
-      if (updateLastLogin) {
-        updates["dernierLogin"] = fieldValue.serverTimestamp();
-      }
+        if (userData["emailVerifiedAt"] == null) {
+          updates["emailVerifiedAt"] = fieldValue.serverTimestamp();
+        }
 
-      let contactAuthDisabledReason: unknown;
-      if (authRecord.disabled === true) {
-        const contactSnap = await contactRef.get();
-        contactAuthDisabledReason =
-          contactSnap.data()?.["authDisabledReason"] ??
-          "account_disabled_in_auth";
-      } else {
-        contactAuthDisabledReason = fieldValue.delete();
-      }
+        if (updateLastLogin) {
+          updates["dernierLogin"] = fieldValue.serverTimestamp();
+        }
 
-      const verificationBatch = db.batch();
-      verificationBatch.set(userRef, updates, {merge: true});
-      verificationBatch.set(contactRef, {
-        authDisabledReason: contactAuthDisabledReason,
-      }, {merge: true});
-      await verificationBatch.commit();
+        const contactAuthDisabledReason = effectivelyDisabled ?
+          (contactSnap.data()?.["authDisabledReason"] ??
+            "account_disabled_in_auth") :
+          fieldValue.delete();
+
+        tx.set(userRef, updates, {merge: true});
+        tx.set(contactRef, {
+          authDisabledReason: contactAuthDisabledReason,
+        }, {merge: true});
+
+        return {
+          estActif: nextActiveState,
+          authDisabled: effectivelyDisabled,
+        };
+      });
 
       console.log("completeEmailVerification:success", {
         uid,
-        estActif: nextActiveState,
-        authDisabled: authRecord.disabled === true,
+        estActif: resultState.estActif,
+        authDisabled: resultState.authDisabled,
       });
 
       return {
@@ -148,8 +151,8 @@ export const completeEmailVerification = onCall(
         data: {
           uid,
           emailVerified: true,
-          estActif: nextActiveState,
-          authDisabled: authRecord.disabled === true,
+          estActif: resultState.estActif,
+          authDisabled: resultState.authDisabled,
         },
       };
     } catch (error) {
@@ -163,7 +166,7 @@ export const completeEmailVerification = onCall(
       });
       throw new HttpsError(
         "internal",
-        `completeEmailVerification failed: ${message}`,
+        "Impossible de synchroniser la vérification e-mail pour le moment.",
       );
     }
   },

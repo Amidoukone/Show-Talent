@@ -183,14 +183,12 @@ class _ContactFeedbackSheetState extends State<_ContactFeedbackSheet> {
         padding: EdgeInsets.only(bottom: bottomInset),
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: sheetMaxHeight),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: cs.surface,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(16)),
-              border: Border(
-                top: BorderSide(color: cs.outline.withValues(alpha: 0.22)),
-              ),
+          child: Material(
+            color: AdColors.surfaceCard,
+            clipBehavior: Clip.antiAlias,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              side: BorderSide(color: AdColors.divider),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,

@@ -41,6 +41,7 @@ const DISABLED = 'wQwEeVMa5reprTpScRlm7rWy6Ol1';
 const MINOR = 'minor_storage_1';
 const MINOR_MEDIA = 'minor_storage_media_1';
 const UNVERIFIED_SCOUT = 'unverified_storage_scout';
+const PROVEN_PLAYER = 'proven_storage_player';
 
 const VIDEO = 'video_1';
 
@@ -91,6 +92,7 @@ function profile(uid, role, overrides = {}) {
     emailVerified: true,
     profilePublic: true,
     isMinorProfile: false,
+    profileSubmittedAt: new Date(),
     ...overrides,
   };
 }
@@ -122,6 +124,12 @@ await env.withSecurityRulesDisabled(async (ctx) => {
     profileVerificationStatus: 'verified',
   }));
   await setDoc(doc(db, 'users', UNVERIFIED_SCOUT), profile(UNVERIFIED_SCOUT, 'recruteur'));
+  // Un joueur dont la piece de statut contractuel a ete approuvee : c'est le
+  // seul etat ou la piece cesse d'etre la sienne a retirer.
+  await setDoc(doc(db, 'users', PROVEN_PLAYER), profile(PROVEN_PLAYER, 'joueur', {
+    contractStatus: 'free',
+    contractStatusProof: { status: 'approved', approvedContractStatus: 'free' },
+  }));
   await setDoc(doc(db, 'videos', VIDEO), { uid: PLAYER, status: 'ready' });
   await setDoc(doc(db, 'videos', 'minor_video'), { uid: MINOR, status: 'ready' });
   await setDoc(doc(db, 'videos', 'minor_media_video'), { uid: MINOR_MEDIA, status: 'ready' });
@@ -150,6 +158,16 @@ await env.withSecurityRulesDisabled(async (ctx) => {
     ref(storage, `identityDocuments/${PRIVATE_PLAYER}/passport_1.jpg`),
     bytes(1024),
     JPEG,
+  );
+  await uploadBytes(
+    ref(storage, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`),
+    bytes(1024),
+    PDF,
+  );
+  await uploadBytes(
+    ref(storage, `identityDocuments/${PROVEN_PLAYER}/contractProofs/contract_1.pdf`),
+    bytes(1024),
+    PDF,
   );
   await uploadBytes(ref(storage, `videos/${VIDEO}.mp4`), bytes(1024));
   await uploadBytes(ref(storage, `videos/minor_video.mp4`), bytes(1024));
@@ -244,8 +262,21 @@ await check("un tiers depose un CV sur le chemin d'un joueur", 'deny', () =>
 
 // profilePublic is what the setting screen toggles, and reading a CV is the
 // one place where it is enforced server-side.
-await check("un recruteur lit le CV d'un profil public", 'allow', () =>
+await check("un recruteur verifie lit le CV d'un profil public", 'allow', () =>
   getBytes(ref(recruiter, `cvs/${PLAYER}/cv_1.pdf`)));
+
+// Le CV porte le telephone et l'e-mail en clair, deux donnees retirees de
+// toute surface publique. Son audience suit donc celle du passeport depuis le
+// 2026-11-18 : un recruteur non verifie n'y accede plus, alors qu'il y
+// accedait librement sur un profil majeur jusque-la.
+await check("un recruteur non verifie ne lit pas le CV d'un profil public", 'deny', () =>
+  getBytes(ref(env.authenticatedContext(UNVERIFIED_SCOUT).storage(), `cvs/${PLAYER}/cv_1.pdf`)));
+
+// Un joueur n'est pas un recruteur verifie : il ne lit plus le CV public d'un
+// autre joueur. Le profil du lecteur est masque, ce qui ne change rien ici --
+// c'est son role, pas sa visibilite, que la regle oppose.
+await check("un joueur ne lit pas le CV public d'un autre joueur", 'deny', () =>
+  getBytes(ref(env.authenticatedContext(PRIVATE_PLAYER).storage(), `cvs/${PLAYER}/cv_1.pdf`)));
 
 await check("un recruteur lit le CV d'un profil masque", 'deny', () =>
   getBytes(ref(recruiter, `cvs/${PRIVATE_PLAYER}/cv_1.pdf`)));
@@ -324,6 +355,160 @@ await check("un mineur avec accord média depose son passeport", 'allow', () =>
     JPEG,
   ));
 
+/* ---------------- Piece de statut contractuel ---------------- */
+
+// Meme dossier prive que le passeport, et pourtant pas la meme audience.
+//
+// Un passeport sert a reconnaitre quelqu'un, et un recruteur verifie a une
+// raison de le voir. Un contrat de travail porte un employeur, une duree et
+// une remuneration : le recruteur n'a besoin que du verdict, « ce statut a
+// ete verifie », et ce verdict s'affiche sur la fiche sans que la piece sorte
+// d'ici. Voir canReadContractProof (storage.rules) et
+// functions/src/contract_status_proof.ts.
+
+await check("un joueur depose sa piece de statut contractuel", 'allow', () =>
+  uploadBytes(
+    ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_2.pdf`),
+    bytes(1024 * 64),
+    PDF,
+  ));
+
+await check("une piece de statut de 9 Mo", 'deny', () =>
+  uploadBytes(
+    ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_3.pdf`),
+    bytes(9 * 1024 * 1024),
+    PDF,
+  ));
+
+await check("un nom de piece de statut hors convention", 'deny', () =>
+  uploadBytes(
+    ref(player, `identityDocuments/${PLAYER}/contractProofs/attestation.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("un recruteur depose une piece de statut sur son chemin", 'deny', () =>
+  uploadBytes(
+    ref(recruiter, `identityDocuments/${RECRUITER}/contractProofs/contract_1.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("un tiers depose une piece sur le chemin d'un joueur", 'deny', () =>
+  uploadBytes(
+    ref(recruiter, `identityDocuments/${PLAYER}/contractProofs/contract_9.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("le proprietaire relit sa piece de statut", 'allow', () =>
+  getBytes(ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+// La ligne qui distingue ce dossier du passeport voisin.
+await check("un recruteur verifie ne lit pas la piece de statut", 'deny', () =>
+  getBytes(ref(recruiter, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+await check("une piece de statut n'est pas lisible sans compte", 'deny', () =>
+  getBytes(ref(anonymous, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+await check("un operateur admin lit la piece de statut", 'allow', () =>
+  getBytes(ref(admin, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+// Les conditions de consentement du mineur sont volontairement absentes :
+// elles existent pour ce qui est publie, et rien de ce dossier ne l'est.
+await check("un mineur sans accord média depose sa piece de statut", 'allow', () =>
+  uploadBytes(
+    ref(
+      env.authenticatedContext(MINOR).storage(),
+      `identityDocuments/${MINOR}/contractProofs/contract_1.pdf`,
+    ),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("le proprietaire ne retire pas une piece soumise avant examen", 'deny', () =>
+  deleteObject(ref(player, `identityDocuments/${PLAYER}/contractProofs/contract_1.pdf`)));
+
+// Elle justifie un statut affiche publiquement : la conservation existe pour
+// qu'Adfoot puisse montrer ce qu'il a verifie si le statut est contredit.
+await check("le proprietaire retire une piece approuvee", 'deny', () =>
+  deleteObject(ref(
+    env.authenticatedContext(PROVEN_PLAYER).storage(),
+    `identityDocuments/${PROVEN_PLAYER}/contractProofs/contract_1.pdf`,
+  )));
+
+await check("l'administration retire une piece approuvee", 'allow', () =>
+  deleteObject(ref(admin, `identityDocuments/${PROVEN_PLAYER}/contractProofs/contract_1.pdf`)));
+
+/* ---------------- Preuve d'un accord parental ---------------- */
+
+// Administration seule, dans les deux sens -- meme regime que les accords de
+// club juste en-dessous : ce n'est pas une piece que son titulaire depose
+// lui-meme, et le mineur concerne ne gere pas son propre compte.
+
+await check("un operateur admin televerse une preuve d'accord parental", 'allow', () =>
+  uploadBytes(
+    ref(admin, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`),
+    bytes(2048),
+    PDF,
+  ));
+
+await check("un operateur admin relit une preuve d'accord parental", 'allow', () =>
+  getBytes(ref(admin, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`)));
+
+await check("le mineur concerne ne lit pas sa propre preuve d'accord parental", 'deny', () =>
+  getBytes(ref(
+    env.authenticatedContext(MINOR).storage(),
+    `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`,
+  )));
+
+await check("le mineur concerne ne televerse pas sa propre preuve d'accord parental", 'deny', () =>
+  uploadBytes(
+    ref(
+      env.authenticatedContext(MINOR).storage(),
+      `identityDocuments/${MINOR}/guardianConsent/guardian_consent_2.pdf`,
+    ),
+    bytes(1024),
+    PDF,
+  ));
+
+await check("un tiers ne lit pas une preuve d'accord parental", 'deny', () =>
+  getBytes(ref(player, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`)));
+
+await check("une preuve d'accord parental n'est pas lisible sans compte", 'deny', () =>
+  getBytes(ref(anonymous, `identityDocuments/${MINOR}/guardianConsent/guardian_consent_1.pdf`)));
+
+await check("un nom de preuve d'accord parental hors convention", 'deny', () =>
+  uploadBytes(
+    ref(admin, `identityDocuments/${MINOR}/guardianConsent/accord.pdf`),
+    bytes(1024),
+    PDF,
+  ));
+
+/* ---------------- Accords signes avec les clubs ---------------- */
+
+// Un acte signe entre deux parties, pas une piece que son proprietaire
+// depose. L'administration le televerse et le conserve ; le club en a son
+// exemplaire, et l'application mobile n'en parle a personne.
+
+await check("un operateur admin televerse un accord de club", 'allow', () =>
+  uploadBytes(ref(admin, `clubAgreements/${RECRUITER}/accord_2026.pdf`), bytes(2048), PDF));
+
+await check("un operateur admin relit un accord de club", 'allow', () =>
+  getBytes(ref(admin, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
+await check("le club concerne ne lit pas son propre accord", 'deny', () =>
+  getBytes(ref(recruiter, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
+await check("le club concerne ne televerse pas son accord", 'deny', () =>
+  uploadBytes(ref(recruiter, `clubAgreements/${RECRUITER}/accord_bis.pdf`), bytes(1024), PDF));
+
+await check("un tiers ne lit pas l accord d un club", 'deny', () =>
+  getBytes(ref(player, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
+await check("un accord n est pas lisible sans compte", 'deny', () =>
+  getBytes(ref(anonymous, `clubAgreements/${RECRUITER}/accord_2026.pdf`)));
+
 /* ---------------- Video objects ---------------- */
 
 // Uploads go through a signed session minted by createUploadSession, never
@@ -348,6 +533,98 @@ await check("le proprietaire supprime son rendu 480p", 'allow', () =>
 
 await check("le proprietaire supprime sa video", 'allow', () =>
   deleteObject(ref(player, `videos/${VIDEO}.mp4`)));
+
+// P1-11 : le joueur sujet d'une video deposee par un club peut retirer ses
+// objets Storage, et un compte desactive ne peut plus supprimer d'objets.
+const CLUB_VIDEO = 'video_club_delete_1';
+await env.withSecurityRulesDisabled(async (context) => {
+  await setDoc(doc(context.firestore(), 'videos', CLUB_VIDEO), {
+    uid: RECRUITER,
+    playerUid: PLAYER,
+    status: 'ready',
+    playerConsentRequired: true,
+    playerConsentAt: new Date(),
+  });
+  await uploadBytes(
+    ref(context.storage(), `videos/${CLUB_VIDEO}.mp4`),
+    bytes(256),
+  );
+  await setDoc(doc(context.firestore(), 'users', 'disabled_uploader'), {
+    uid: 'disabled_uploader',
+    role: 'joueur',
+    authDisabled: true,
+  });
+  await setDoc(doc(context.firestore(), 'videos', 'video_disabled_owner'), {
+    uid: 'disabled_uploader',
+    status: 'ready',
+  });
+  await uploadBytes(
+    ref(context.storage(), 'videos/video_disabled_owner.mp4'),
+    bytes(256),
+  );
+});
+
+await check("le joueur sujet supprime la video deposee par son club", 'allow', () =>
+  deleteObject(ref(player, `videos/${CLUB_VIDEO}.mp4`)));
+
+await check("un compte desactive ne supprime pas sa video dans Storage", 'deny', () =>
+  deleteObject(ref(
+    env.authenticatedContext('disabled_uploader').storage(),
+    'videos/video_disabled_owner.mp4',
+  )));
+
+// Pass 3 : SVG bloque sur les photos de profil, eventFlyers reserve aux comptes actifs,
+// et CV/passeport bloques quand la paire est dans `blocks/`.
+await check("un SVG est refuse comme photo de profil", 'deny', () =>
+  uploadBytes(ref(player, `profilePhotos/${PLAYER}`), bytes(256), {
+    contentType: 'image/svg+xml',
+  }));
+
+const PASS3_BLOCKED_SCOUT = 'pass3_blocked_scout';
+const PASS3_BLOCKED_PLAYER = 'pass3_blocked_player';
+const PASS3_EVENT = 'pass3_disabled_event';
+await env.withSecurityRulesDisabled(async (ctx) => {
+  const db = ctx.firestore();
+  await setDoc(doc(db, 'users', PASS3_BLOCKED_SCOUT), profile(PASS3_BLOCKED_SCOUT, 'recruteur', {
+    profileVerified: true,
+    profileVerificationStatus: 'verified',
+  }));
+  await setDoc(doc(db, 'users', PASS3_BLOCKED_PLAYER), profile(PASS3_BLOCKED_PLAYER, 'joueur', {
+    profileSubmittedAt: new Date(),
+  }));
+  await setDoc(doc(db, 'blocks', `${PASS3_BLOCKED_PLAYER}_${PASS3_BLOCKED_SCOUT}`), {
+    blockerUid: PASS3_BLOCKED_PLAYER,
+    blockedUid: PASS3_BLOCKED_SCOUT,
+  });
+  await setDoc(doc(db, 'events', PASS3_EVENT), {
+    organisateur: { uid: DISABLED },
+  });
+  await uploadBytes(
+    ref(ctx.storage(), `cvs/${PASS3_BLOCKED_PLAYER}/cv_1.pdf`),
+    bytes(256),
+    PDF,
+  );
+  await uploadBytes(
+    ref(ctx.storage(), `identityDocuments/${PASS3_BLOCKED_PLAYER}/passport_1.jpg`),
+    bytes(256),
+    JPEG,
+  );
+  await uploadBytes(
+    ref(ctx.storage(), `eventFlyers/${PASS3_EVENT}`),
+    bytes(256),
+    JPEG,
+  );
+});
+
+const blockedScoutStorage = env.authenticatedContext(PASS3_BLOCKED_SCOUT).storage();
+await check("un recruteur bloque ne lit pas le CV du joueur", 'deny', () =>
+  getBytes(ref(blockedScoutStorage, `cvs/${PASS3_BLOCKED_PLAYER}/cv_1.pdf`)));
+await check("un recruteur bloque ne lit pas le passeport du joueur", 'deny', () =>
+  getBytes(ref(blockedScoutStorage, `identityDocuments/${PASS3_BLOCKED_PLAYER}/passport_1.jpg`)));
+await check("un compte desactive ne lit pas un flyer d evenement", 'deny', () =>
+  getBytes(ref(disabled, `eventFlyers/${PASS3_EVENT}`)));
+await check("un compte desactive n ecrit pas un flyer d evenement", 'deny', () =>
+  uploadBytes(ref(disabled, `eventFlyers/${PASS3_EVENT}`), bytes(256), JPEG));
 
 /* ---------------- Everything else ---------------- */
 

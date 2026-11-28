@@ -9,6 +9,7 @@ import {db, fieldValue, messaging, storage} from "./firebase";
 import {MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {normalizeNotificationText} from "./notification_text";
+import {videoSubjectUid} from "./profile_access_sync";
 import {
   APNS_ALERT_OPTIONS,
   getUserPushToken,
@@ -16,6 +17,8 @@ import {
   reportPushSendFailure,
 } from "./push_delivery";
 import {enqueueFanoutCampaign} from "./fanout_campaigns";
+import {scanFreeText} from "./contact_redaction";
+import {isSafeDocumentId} from "./admin_account_support";
 
 type SuccessResponse<T> = {
   success: true;
@@ -379,8 +382,70 @@ function logExpiryDate(retentionDays: number): Date {
 
 function shouldPersistClientLog(entry: {level: string; source: string}): boolean {
   if (entry.source !== "video_manager") return true;
-  if (entry.level === "error") return true;
+  if (entry.level === "error" || entry.level === "warning") return true;
   return Math.random() < videoManagerInfoLogSampleRate;
+}
+
+function hasAdminClaimToken(
+  token: Record<string, unknown> | null | undefined,
+): boolean {
+  return token?.admin === true ||
+    token?.platformAdmin === true ||
+    token?.superAdmin === true;
+}
+
+async function assertCanInteractWithVideo(
+  tx: FirebaseFirestore.Transaction,
+  uid: string,
+  token: Record<string, unknown> | null | undefined,
+  videoData: Record<string, unknown>,
+): Promise<void> {
+  const callerSnap = await tx.get(db.collection("users").doc(uid));
+  const callerData = callerSnap.data();
+  if (!callerSnap.exists || !callerData ||
+    callerData.authDisabled === true || callerData.estActif === false) {
+    throw new HttpsError("permission-denied", "Compte inactif.");
+  }
+
+  if (getString(videoData, "status") !== "ready") {
+    throw new HttpsError("failed-precondition", "Vidéo indisponible.");
+  }
+  if (videoData.playerConsentRequired === true &&
+    videoData.playerConsentAt == null) {
+    throw new HttpsError("permission-denied", "Vidéo indisponible.");
+  }
+
+  const ownerUid = getString(videoData, "uid");
+  const subjectUid = videoSubjectUid(videoData) ?? ownerUid;
+  if (hasAdminClaimToken(token) || uid === ownerUid || uid === subjectUid) {
+    return;
+  }
+
+  const subjectSnap = subjectUid ?
+    await tx.get(db.collection("users").doc(subjectUid)) :
+    null;
+  const subject = subjectSnap?.data();
+  if (!subjectSnap?.exists || !subject ||
+    subject.authDisabled === true ||
+    subject.estActif === false ||
+    subject.profilePublic === false) {
+    throw new HttpsError("permission-denied", "Vidéo indisponible.");
+  }
+
+  if (subject.isMinorProfile !== false) {
+    const isVerifiedRecruiter =
+      (callerData.role === "recruteur" || callerData.role === "club") &&
+      (callerData.profileVerified === true ||
+        callerData.profileVerificationStatus === "verified");
+    const minorViewable = subject.profilePublic === true &&
+      subject.minorProfileApproved === true &&
+      subject.minorMediaPurgePending !== true &&
+      subject.minorMediaConsentApproved === true &&
+      isVerifiedRecruiter;
+    if (!minorViewable) {
+      throw new HttpsError("permission-denied", "Vidéo indisponible.");
+    }
+  }
 }
 
 /**
@@ -389,10 +454,10 @@ function shouldPersistClientLog(entry: {level: string; source: string}): boolean
 export const likeVideo = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<{liked: boolean; likes: number}>> => {
-    const uid = await requireAuth(request);
+    const {uid, token} = await resolveCallableAuth(request);
 
     const videoId = getString(request.data, "videoId");
-    if (!videoId) {
+    if (!isSafeDocumentId(videoId)) {
       throw new HttpsError("invalid-argument", "videoId manquant.");
     }
 
@@ -405,7 +470,8 @@ export const likeVideo = onCall(
           throw new HttpsError("not-found", "Vidéo introuvable.");
         }
 
-        const data = snap.data() || {};
+        const data = (snap.data() || {}) as Record<string, unknown>;
+        await assertCanInteractWithVideo(tx, uid, token, data);
         const likes = sanitizeStringArray(data.likes);
         const hasLiked = likes.includes(uid);
 
@@ -441,10 +507,10 @@ export const likeVideo = onCall(
 export const reportVideo = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<{reportCount: number}>> => {
-    const uid = await requireAuth(request);
+    const {uid, token} = await resolveCallableAuth(request);
 
     const videoId = getString(request.data, "videoId");
-    if (!videoId) {
+    if (!isSafeDocumentId(videoId)) {
       throw new HttpsError("invalid-argument", "videoId manquant.");
     }
 
@@ -457,7 +523,8 @@ export const reportVideo = onCall(
           throw new HttpsError("not-found", "Vidéo introuvable.");
         }
 
-        const data = snap.data() || {};
+        const data = (snap.data() || {}) as Record<string, unknown>;
+        await assertCanInteractWithVideo(tx, uid, token, data);
         const reports = sanitizeStringArray(data.reports);
         if (reports.includes(uid)) {
           return {alreadyReported: true, count: reports.length};
@@ -495,8 +562,13 @@ export const deleteVideo = onCall(
     const uid = await requireAuth(request);
 
     const videoId = getString(request.data, "videoId");
-    if (!videoId) {
+    if (!isSafeDocumentId(videoId)) {
       throw new HttpsError("invalid-argument", "videoId manquant.");
+    }
+
+    const callerSnap = await db.collection("users").doc(uid).get();
+    if (!callerSnap.exists || callerSnap.get("authDisabled") === true) {
+      throw new HttpsError("permission-denied", "Compte inactif.");
     }
 
     const ref = db.collection("videos").doc(videoId);
@@ -509,9 +581,23 @@ export const deleteVideo = onCall(
 
       const data = (snap.data() || {}) as Record<string, unknown>;
       const ownerId = getString(data, "uid");
+      // Le joueur montre peut retirer une video de lui, meme publiee par son
+      // club. C'est la ligne du lot L5 appliquee au concret : le club
+      // controle le dossier sportif, jamais la personne.
+      //
+      // firestore.rules l'autorise depuis e36d248 (`videoSubjectUid()` dans la
+      // regle de suppression), et ce callable le refusait encore a tout autre
+      // que l'auteur. Un invariant affirme dans un fichier et contredit dans
+      // l'autre est exactement le genre d'ecart qui survit a la raison pour
+      // laquelle il etait sans consequence : ici, l'interesse n'avait aucun
+      // recours contre une sequence qui le montre.
+      const subjectId = videoSubjectUid(data) ?? ownerId;
 
-      if (ownerId !== uid) {
-        throw new HttpsError("permission-denied", "Suppression réservée au propriétaire.");
+      if (ownerId !== uid && subjectId !== uid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Suppression reservee au proprietaire ou au joueur concerne.",
+        );
       }
 
       await ref.delete();
@@ -531,10 +617,10 @@ export const deleteVideo = onCall(
 export const shareVideo = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<{shareCount: number}>> => {
-    const uid = await requireAuth(request);
+    const {uid, token} = await resolveCallableAuth(request);
 
     const videoId = getString(request.data, "videoId");
-    if (!videoId) {
+    if (!isSafeDocumentId(videoId)) {
       throw new HttpsError("invalid-argument", "videoId manquant.");
     }
 
@@ -552,6 +638,9 @@ export const shareVideo = onCall(
           throw new HttpsError("not-found", "Vidéo introuvable.");
         }
 
+        const videoData = (snap.data() || {}) as Record<string, unknown>;
+        await assertCanInteractWithVideo(tx, uid, token, videoData);
+
         const shareSnap = await tx.get(throttleRef);
         const shareData = shareSnap.data() || {};
         const lastShareMs = timestampToMillis(shareData.lastShare);
@@ -565,7 +654,6 @@ export const shareVideo = onCall(
           );
         }
 
-        const videoData = snap.data() || {};
         const currentShareCount = getNumber(videoData, "shareCount");
 
         tx.update(videoRef, {shareCount: fieldValue.increment(1)});
@@ -673,32 +761,63 @@ async function messageBodyForPush(
   return body;
 }
 
+async function assertActiveSender(senderUid: string): Promise<void> {
+  const senderSnap = await db.collection("users").doc(senderUid).get();
+  const senderData = senderSnap.data();
+  if (
+    !senderSnap.exists ||
+    !senderData ||
+    senderData.authDisabled === true ||
+    senderData.estActif === false
+  ) {
+    throw new HttpsError("permission-denied", "Compte expéditeur inactif.");
+  }
+}
+
 async function assertOfferOwner(senderUid: string, offerId: string): Promise<void> {
+  await assertActiveSender(senderUid);
   const offerSnap = await db.collection("offres").doc(offerId).get();
   if (!offerSnap.exists) {
     throw new HttpsError("not-found", "Offre introuvable.");
   }
 
-  const ownerId = getNestedString(offerSnap.data(), "recruteur.uid");
+  const offerData = offerSnap.data() ?? {};
+  const ownerId = getNestedString(offerData, "recruteur.uid");
   if (ownerId !== senderUid) {
     throw new HttpsError(
       "permission-denied",
       "Seul le recruteur de l'offre peut notifier."
     );
   }
+  const statut = getString(offerData, "statut").toLowerCase();
+  if (statut && statut !== "ouverte") {
+    throw new HttpsError(
+      "failed-precondition",
+      "Seule une offre ouverte peut déclencher une notification.",
+    );
+  }
 }
 
 async function assertEventOwner(senderUid: string, eventId: string): Promise<void> {
+  await assertActiveSender(senderUid);
   const eventSnap = await db.collection("events").doc(eventId).get();
   if (!eventSnap.exists) {
     throw new HttpsError("not-found", "Événement introuvable.");
   }
 
-  const ownerId = getNestedString(eventSnap.data(), "organisateur.uid");
+  const eventData = eventSnap.data() ?? {};
+  const ownerId = getNestedString(eventData, "organisateur.uid");
   if (ownerId !== senderUid) {
     throw new HttpsError(
       "permission-denied",
       "Seul l'organisateur peut notifier."
+    );
+  }
+  const statut = getString(eventData, "statut").toLowerCase();
+  if (statut && statut !== "ouvert") {
+    throw new HttpsError(
+      "failed-precondition",
+      "Seul un événement ouvert peut déclencher une notification.",
     );
   }
 }
@@ -729,10 +848,17 @@ export const sendUserPush = onCall(
     const title = normalizeNotificationText(getString(request.data, "title"), 120);
     const body = normalizeNotificationText(getString(request.data, "body"), 300);
 
-    if (!recipientUid || !contextType || !contextData || !title || !body) {
+    if (
+      !isSafeDocumentId(recipientUid) ||
+      !contextType ||
+      !isSafeDocumentId(contextData) ||
+      !title ||
+      !body
+    ) {
       throw new HttpsError("invalid-argument", "Paramètres push invalides.");
     }
 
+    await assertActiveSender(uid);
     await assertPushPermission(uid, recipientUid, contextType, contextData);
     const safeBody = contextType === "message" ?
       await messageBodyForPush(contextData, messageId, uid, recipientUid) : body;
@@ -748,11 +874,20 @@ export const sendUserPush = onCall(
     if (!userSnap.exists) {
       throw new HttpsError("not-found", "Destinataire introuvable.");
     }
-    if (userSnap.data()?.authDisabled === true || userSnap.data()?.estActif === false) {
+    const recipientData = userSnap.data() ?? {};
+    if (recipientData.authDisabled === true || recipientData.estActif === false) {
       throw new HttpsError("permission-denied", "Destinataire inactif.");
     }
+    if (recipientData.isMinorProfile === true) {
+      throw new HttpsError(
+        "permission-denied",
+        "Notification directe indisponible pour ce profil.",
+      );
+    }
     if (contextType === "message") {
-      const recipientData = userSnap.data() ?? {};
+      if (recipientData.allowMessages === false) {
+        return ok("messages_disabled", "Messagerie désactivée.", {sent: false});
+      }
       const activeAtMs = timestampToMillis(recipientData.activeAt);
       if (getString(recipientData, "activeConversationId") === contextData &&
           activeAtMs > 0 && Date.now() - activeAtMs <= 25_000) {
@@ -894,7 +1029,20 @@ export const saveUserFcmToken = onCall(
       throw new HttpsError("permission-denied", "Compte désactivé.");
     }
 
+    // Detach this device token from any previous account that signed out or
+    // switched accounts on the same phone so private notifications are never
+    // delivered to another signed-in user.
+    const staleTokenHolders = await db
+      .collection("user_push_tokens")
+      .where("token", "==", token)
+      .get();
+
     const batch = db.batch();
+    for (const holder of staleTokenHolders.docs) {
+      if (holder.id !== uid) {
+        batch.delete(holder.ref);
+      }
+    }
     batch.set(pushTokenRef(uid), {
       token,
       platform,
@@ -911,13 +1059,49 @@ export const saveUserFcmToken = onCall(
   }
 );
 
+export const clearUserFcmToken = onCall(
+  MOBILE_CALLABLE_OPTIONS,
+  async (request): Promise<ActionResponse<{cleared: boolean}>> => {
+    const uid = await requireAuth(request);
+    const token = getString(request.data, "token");
+    const ref = pushTokenRef(uid);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      return ok("already_cleared", "Aucun token FCM enregistré.", {cleared: false});
+    }
+    const storedToken = getString(snap.data(), "token");
+    if (token && storedToken && storedToken !== token) {
+      return ok("token_mismatch", "Token différent conservé.", {cleared: false});
+    }
+    await ref.delete();
+    return ok("cleared", "Token FCM supprimé.", {cleared: true});
+  }
+);
+
+/**
+ * Titre ou corps d'un fanout, nettoye du texte de contact puis borne a
+ * nouveau : scanFreeText peut raccourcir le texte jusqu'a le vider, et
+ * c'est ce second recours au repli qui evite une notification sans objet.
+ * @param {unknown} data Charge utile brute du callable.
+ * @param {string} key Champ a lire (`title` ou `body`).
+ * @param {number} maxLen Longueur maximale avant nettoyage.
+ * @param {string} fallback Texte utilise si le champ est vide une fois nettoye.
+ * @return {string} Texte pret a etre envoye.
+ */
+function sanitizeFanoutText(
+  data: unknown, key: string, maxLen: number, fallback: string,
+): string {
+  const raw = getString(data, key).slice(0, maxLen) || fallback;
+  return scanFreeText(raw).cleaned.trim() || fallback;
+}
+
 export const sendOfferFanout = onCall(
   MOBILE_CALLABLE_OPTIONS,
   async (request): Promise<ActionResponse<FanoutStats>> => {
     const uid = await requireAuth(request);
 
     const offerId = getString(request.data, "offerId");
-    if (!offerId) {
+    if (!isSafeDocumentId(offerId)) {
       throw new HttpsError("invalid-argument", "offerId manquant.");
     }
 
@@ -929,12 +1113,12 @@ export const sendOfferFanout = onCall(
       FANOUT_WINDOW_MS,
     );
 
-    const title =
-      getString(request.data, "title").slice(0, 120) ||
-      "Nouvelle offre disponible";
-    const body =
-      getString(request.data, "body").slice(0, 300) ||
-      "Une nouvelle offre a ete publiee.";
+    const title = sanitizeFanoutText(
+      request.data, "title", 120, "Nouvelle offre disponible",
+    );
+    const body = sanitizeFanoutText(
+      request.data, "body", 300, "Une nouvelle offre a ete publiee.",
+    );
 
     try {
       const stats = await sendFanoutToPlayers({
@@ -958,7 +1142,7 @@ export const sendEventFanout = onCall(
     const uid = await requireAuth(request);
 
     const eventId = getString(request.data, "eventId");
-    if (!eventId) {
+    if (!isSafeDocumentId(eventId)) {
       throw new HttpsError("invalid-argument", "eventId manquant.");
     }
 
@@ -972,12 +1156,12 @@ export const sendEventFanout = onCall(
       FANOUT_WINDOW_MS,
     );
 
-    const title =
-      getString(request.data, "title").slice(0, 120) ||
-      "Nouvel evenement";
-    const body =
-      getString(request.data, "body").slice(0, 300) ||
-      "Un nouvel evenement est disponible.";
+    const title = sanitizeFanoutText(
+      request.data, "title", 120, "Nouvel evenement",
+    );
+    const body = sanitizeFanoutText(
+      request.data, "body", 300, "Un nouvel evenement est disponible.",
+    );
 
     try {
       const stats = await sendFanoutToPlayers({
@@ -1011,22 +1195,35 @@ export const logClientEvents = onCall(
 
     const sanitized = entries
       .slice(0, 50)
-      .map((raw: any) => ({
-        level: raw?.level === "error" ? "error" : "info",
-        source:
-          typeof raw?.source === "string" ?
-            raw.source.slice(0, 120) :
-            "client",
-        message:
-          typeof raw?.message === "string" ?
-            raw.message.slice(0, 2000) :
-            "",
-        metadata:
-          typeof raw?.metadata === "object" && raw?.metadata ?
-            raw.metadata :
-            {},
-        createdAt: raw?.createdAt ? new Date(raw.createdAt) : new Date(),
-      }))
+      .map((raw: any) => {
+        const rawLevel = typeof raw?.level === "string" ?
+          raw.level.trim().toLowerCase() : "";
+        const level = rawLevel === "error" ?
+          "error" :
+          rawLevel === "warning" ?
+            "warning" :
+            "info";
+        const parsedDate = raw?.createdAt ? new Date(raw.createdAt) : new Date();
+        const createdAt = Number.isNaN(parsedDate.getTime()) ?
+          new Date() :
+          parsedDate;
+        return {
+          level,
+          source:
+            typeof raw?.source === "string" ?
+              raw.source.slice(0, 120) :
+              "client",
+          message:
+            typeof raw?.message === "string" ?
+              raw.message.slice(0, 2000) :
+              "",
+          metadata:
+            typeof raw?.metadata === "object" && raw?.metadata ?
+              raw.metadata :
+              {},
+          createdAt,
+        };
+      })
       .filter((e: any) => e.message);
 
     if (!sanitized.length) {
@@ -1047,7 +1244,7 @@ export const logClientEvents = onCall(
         receivedAt: fieldValue.serverTimestamp(),
         context: request.data?.context || {},
         expireAt: logExpiryDate(
-          entry.level === "error" ?
+          entry.level === "error" || entry.level === "warning" ?
             CLIENT_LOG_RETENTION_DAYS :
             TELEMETRY_LOG_RETENTION_DAYS,
         ),

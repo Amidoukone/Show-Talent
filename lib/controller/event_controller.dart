@@ -168,9 +168,6 @@ class EventController extends GetxController {
         .listen(
           (batch) {
             final updatedEvents = _prepareEvents(batch.events);
-            _lastCursor = batch.cursor;
-            _hasMoreEvents.value =
-                batch.cursor != null && batch.fetchedCount >= _eventPageSize;
             if (_hasLoadedAdditionalPages) {
               final mergedById = <String, Event>{
                 for (final event in _events.value) event.id: event,
@@ -180,6 +177,9 @@ class EventController extends GetxController {
               }
               _events.value = _sortEvents(mergedById.values);
             } else {
+              _lastCursor = batch.cursor;
+              _hasMoreEvents.value =
+                  batch.cursor != null && batch.fetchedCount >= _eventPageSize;
               _events.value = _sortEvents(updatedEvents);
             }
             update();
@@ -654,7 +654,7 @@ class EventController extends GetxController {
     String eventId,
     AppUser participant,
   ) async {
-    if (participant.role != 'joueur') {
+    if (participant.role != 'joueur' || participant.isMinorProfile) {
       return ActionResponse.failure(
         code: 'permission-denied',
         message: 'eventRegisterPlayersOnlyMessage'.tr,
@@ -745,7 +745,7 @@ class EventController extends GetxController {
     String eventId,
     AppUser participant,
   ) async {
-    if (participant.role != 'joueur') {
+    if (participant.role != 'joueur' || participant.isMinorProfile) {
       return ActionResponse.failure(
         code: 'permission-denied',
         message: 'eventUnregisterPlayersOnlyMessage'.tr,

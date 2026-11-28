@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:adfoot/controller/block_controller.dart';
+import 'package:adfoot/controller/favorite_controller.dart';
 import 'package:adfoot/controller/follow_controller.dart';
 import 'package:adfoot/controller/profile_controller.dart';
 import 'package:adfoot/controller/auth_controller.dart';
@@ -22,7 +23,6 @@ import 'package:adfoot/controller/chat_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/screens/chat_screen.dart';
-import 'package:adfoot/screens/edit_advanced_profile_screen.dart';
 import 'package:adfoot/screens/edit_profil_screen.dart';
 import 'package:adfoot/screens/setting_screen.dart';
 import 'package:adfoot/screens/follow_list_screen.dart';
@@ -35,8 +35,18 @@ import 'package:adfoot/videos/video_manager.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:adfoot/theme/ad_colors.dart';
+import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/utils/country_codes.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
+import 'package:adfoot/screens/club_squad_screen.dart';
+import 'package:adfoot/screens/favorites_screen.dart';
+import 'package:adfoot/widgets/club_link_pending_notice.dart';
+import 'package:adfoot/widgets/club_active_link_notice.dart';
+import 'package:adfoot/widgets/favorite_player_sheet.dart';
+import 'package:adfoot/widgets/profile_submission_notice.dart';
+import 'package:adfoot/widgets/profile_editor_actions.dart';
+import 'package:adfoot/widgets/club_video_consent_notice.dart';
 
 part 'profile_screen_widgets.dart';
 
@@ -216,9 +226,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   DateTime? _lastFetchAttemptAt;
   static const Duration _fetchThrottle = Duration(milliseconds: 350);
 
+  void _messagingPolicyChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    MessagingPolicyService().policyNotifier.addListener(_messagingPolicyChanged);
+    unawaited(MessagingPolicyService().fetch());
     _profileController = FeatureControllerRegistry.ensureProfileController(
       widget.uid,
     );
@@ -249,6 +265,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   void dispose() {
+    MessagingPolicyService().policyNotifier.removeListener(_messagingPolicyChanged);
     _scrollController.removeListener(_onScroll);
     final ctx = 'profile:${widget.uid}';
     _profileController.pauseAll();
@@ -286,6 +303,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           VideoUiStrings.videoStateModerated,
           VideoUiStrings.videoNotPlayableModerated,
         );
+      case VideoLifecycle.consentRefused:
+        AdFeedback.error(
+          VideoUiStrings.videoStateConsentRefused,
+          VideoUiStrings.videoNotPlayableConsentRefused,
+        );
       case VideoLifecycle.failed:
         AdFeedback.error(
           VideoUiStrings.videoStateFailed,
@@ -307,13 +329,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final user = controller.user!;
         final currentUid = _authController.currentUid;
         final isOwnProfile = currentUid != null && currentUid == user.uid;
-        final canMessage = _canSendMessage(user);
+        return Obx(() {
         final isBlockedPair = _blockController.isBlocked(user.uid);
+        final canMessage = _canSendMessage(user);
         final canViewProfile =
             isOwnProfile || (user.profilePublic && !isBlockedPair);
-        final visibleVideos = user.isMinorProfile
-            ? const <Video>[]
-            : _getVisibleVideos(controller.videoList);
+        final canShowVideos =
+            !user.isMinorProfile ||
+            isOwnProfile ||
+            user.minorMediaConsentApproved;
+        final visibleVideos = canShowVideos
+            ? _getVisibleVideos(controller.videoList)
+            : const <Video>[];
 
         if (!canViewProfile) {
           return _buildPrivateProfile(
@@ -369,11 +396,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   },
                 )
               else if (!isOwnProfile && currentUid != null) ...[
+                _buildFavoriteAppBarAction(user, l10n),
                 IconButton(
-                  icon: const Icon(Icons.message),
-                  onPressed: canMessage && !_isMessageActionLoading
-                      ? () => _handleSendMessage(user)
-                      : null,
+                  icon: Icon(
+                    Icons.message,
+                    color: canMessage ? null : AdColors.onSurfaceMuted,
+                  ),
+                  onPressed: _isMessageActionLoading
+                      ? null
+                      : () => _handleSendMessage(user),
                 ),
                 _buildBlockMenu(user),
               ],
@@ -387,6 +418,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
+                  // Un club a declare ce joueur et attend sa reponse.
+                  //
+                  // Place avant le reste de la fiche parce que c'est l'action
+                  // qui debloque la publication : la projection refuse un
+                  // profil majeur non soumis, et confirmer vaut soumission.
+                  // Le widget ne rend rien quand il n'y a rien, donc cette
+                  // ligne ne coute rien aux autres profils.
+                  if (isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ClubLinkPendingNotice(playerUid: user.uid),
+                      ),
+                    ),
+
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: _buildAdvancedCtaIfNeededClean(
+                        user,
+                        isOwnProfile: isOwnProfile,
+                      ),
+                    ),
+                  ),
+                  if (isOwnProfile)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ProfileSubmissionNotice(
+                          key: ValueKey((user.uid, user.profileVerificationStatus, user.profileSubmittedAt)),
+                          user: user,
+                          onSubmitted: () =>
+                              Get.find<UserController>().refreshUser(),
+                        ),
+                      ),
+                    ),
+
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
@@ -409,6 +477,59 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
 
+                  if (isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ClubActiveLinkNotice(playerUid: user.uid),
+                      ),
+                    ),
+
+                  // Une video que son club a deposee sur lui attend sa
+                  // reponse. Pose a cote de la demande de rattachement, et
+                  // pour la meme raison : les deux sont des gestes qu'on lui
+                  // demande, et les deux ne rendent rien quand il n'y a rien.
+                  if (isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: ClubVideoConsentNotice(playerUid: user.uid),
+                      ),
+                    ),
+
+                  // L'acces aux listes de favoris / shortlists, pour un
+                  // recruteur, un agent ou un club sur son propre profil.
+                  if (isOwnProfile &&
+                      !widget.isReadOnly &&
+                      user.canPublishOpportunities)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: _buildOwnFavoritesShortcut(l10n),
+                      ),
+                    ),
+
+                  // L'acces a l'effectif, pour un club sur son propre profil.
+                  //
+                  // Affiche des que le compte est un club, habilite ou non :
+                  // l'ecran dit lui-meme ce qui manque quand l'habilitation
+                  // n'est pas la, ce qui vaut mieux qu'un bouton absent dont
+                  // personne ne peut deviner la raison.
+                  if (isOwnProfile && user.isClub)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: AdButton(
+                          label: l10n.clubSquadTitle,
+                          leading: Icons.groups_rounded,
+                          kind: AdButtonKind.tonal,
+                          onPressed: () => unawaited(
+                            Get.to(() => ClubSquadScreen(club: user)),
+                          ),
+                        ),
+                      ),
+                    ),
+
                   if (!isOwnProfile)
                     SliverToBoxAdapter(
                       child: Padding(
@@ -422,6 +543,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           canMessage: canMessage,
                         ),
                       ),
+                    ),
+
+                  if (!isOwnProfile && user.isPlayer)
+                    SliverToBoxAdapter(
+                      child: _buildPrivateFavoriteSummaryBanner(user, l10n),
                     ),
 
                   SliverToBoxAdapter(
@@ -448,16 +574,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
 
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                      child: _buildAdvancedCtaIfNeededClean(
-                        user,
-                        l10n,
-                        isOwnProfile: isOwnProfile,
-                      ),
-                    ),
-                  ),
+
 
                   // 1) Profil public
                   if (!user.isFan)
@@ -539,6 +656,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
                           return _VideoTile(
                             video: video,
+                            // Une video dont l'auteur n'est pas le titulaire
+                            // de la fiche a ete deposee par son club : la
+                            // requete ne ramene que ces deux cas.
+                            depositedByClub: video.uid != widget.uid,
                             onTap: () async {
                               // The grid now also lists the owner's videos
                               // that are still processing or awaiting admin
@@ -620,6 +741,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ),
         );
+        });
       },
     );
   }
@@ -672,9 +794,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   controller.profileLoadErrorTitle ??
                       l10n.mainProfileUnavailableTitle,
                   textAlign: TextAlign.center,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                  style: Theme.of(context).textTheme.titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -709,9 +830,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // =======================
 
   bool _canSendMessage(AppUser user) {
+    if (_blockController.isBlocked(user.uid)) return false;
     final currentUser = Get.find<UserController>().user ?? _authController.user;
     if (currentUser == null) return false;
-    if (user.isMinorProfile) return currentUser.isVerifiedRecruiter;
+    // Messagerie mediatisee : la seule conversation qui existe est celle avec
+    // Adfoot. Le bouton disparait donc sur les autres fiches, et le message
+    // qui le remplace dit ou ecrire.
+    //
+    // La regle Firestore est l'autorite et refuserait de toute facon. Ce
+    // controle-ci evite de proposer une action vouee a echouer, ce qui se lit
+    // comme un bogue et non comme une regle.
+    if (!MessagingPolicyService().cached.canRequestProfileContact(
+      user.uid,
+      senderUid: currentUser.uid,
+      targetIsMinor: user.isMinorProfile,
+      senderIsVerifiedRecruiter: currentUser.isVerifiedRecruiter,
+    )) {
+      return false;
+    }
+    if (user.isMinorProfile) return true;
     return currentUser.allowMessages && user.allowMessages;
   }
 
@@ -723,6 +860,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final isRecipientDisabled = !user.allowMessages;
 
     final l10n = AppLocalizations.of(context)!;
+
+    // Le mode mediatise passe avant les preferences : si la messagerie
+    // directe est fermee, dire a l'utilisateur que son destinataire a
+    // desactive ses messages serait faux, et il chercherait a le contacter
+    // autrement plutot qu'a passer par Adfoot.
+    final policy = MessagingPolicyService().cached;
+    if (!policy.canRequestProfileContact(
+      user.uid,
+      senderUid: currentUser.uid,
+      targetIsMinor: user.isMinorProfile,
+      senderIsVerifiedRecruiter: currentUser.isVerifiedRecruiter,
+    )) {
+      AdFeedback.info(
+        l10n.messagingMediatedTitle,
+        l10n.messagingMediatedMessage,
+      );
+      return;
+    }
+
     String message;
     if (isSenderDisabled && isRecipientDisabled) {
       message = l10n.profileMessagingDisabledBothMessage;
@@ -751,19 +907,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
       return;
     }
 
-    if (!_canSendMessage(user)) {
-      _showMessagingDisabledNotice(user);
-      return;
-    }
-
     setState(() => _isMessageActionLoading = true);
     try {
+      await MessagingPolicyService().fetch();
       final existingConversationId = user.isMinorProfile
           ? null
           : await _chatController.findExistingConversationId(
-            currentUserId: currentUserId,
-            otherUserId: user.uid,
-          );
+              currentUserId: currentUserId,
+              otherUserId: user.uid,
+            );
 
       if (existingConversationId != null && existingConversationId.isNotEmpty) {
         if (!mounted) {
@@ -780,6 +932,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
 
       if (!mounted) {
+        return;
+      }
+
+      if (!_canSendMessage(user)) {
+        _showMessagingDisabledNotice(user);
         return;
       }
 
@@ -945,10 +1102,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
         actions: [
           if (!isOwnProfile && _authController.currentUid != null) ...[
             IconButton(
-              icon: const Icon(Icons.message),
-              onPressed: canMessage && !_isMessageActionLoading
-                  ? () => _handleSendMessage(user)
-                  : null,
+              icon: Icon(
+                Icons.message,
+                color: canMessage ? null : AdColors.onSurfaceMuted,
+              ),
+              onPressed: _isMessageActionLoading
+                  ? null
+                  : () => _handleSendMessage(user),
             ),
             // Reachable even though the profile itself is hidden -- the
             // blocker's own view of this profile goes private the moment
@@ -1070,20 +1230,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final style = _profileLevelStyle(_badgeKindForLevel(user.profileLevel));
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
         color: style.backgroundColor,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.pill),
+        border: Border.all(color: style.borderColor),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(style.icon, color: style.foregroundColor, size: 18),
-          const SizedBox(width: 8),
+          Icon(style.icon, color: style.foregroundColor, size: 17),
+          const SizedBox(width: 7),
           Text(
             user.profileLevelLabel,
             style: TextStyle(
               color: style.foregroundColor,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1093,114 +1255,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _buildAdvancedCtaIfNeededClean(
-    AppUser user,
-    AppLocalizations l10n, {
+    AppUser user, {
     required bool isOwnProfile,
   }) {
-    if (!isOwnProfile) return const SizedBox.shrink();
-    if (user.isFan) return const SizedBox.shrink();
-
-    final hasAdvancedProfile = user.hasAdvancedProfile;
-    final message = hasAdvancedProfile
-        ? user.isPlayer
-              ? l10n.profileCtaUpdatePlayerMessage
-              : user.isClub
-              ? l10n.profileCtaUpdateClubMessage
-              : user.isRecruiter
-              ? user.isAgent
-                    ? l10n.profileCtaUpdateAgentMessage
-                    : l10n.profileCtaUpdateRecruiterMessage
-              : l10n.profileCtaUpdateDefaultMessage
-        : user.isPlayer
-        ? l10n.profileCtaCompletePlayerMessage
-        : user.isClub
-        ? l10n.profileCtaCompleteClubMessage
-        : user.isRecruiter
-        ? user.isAgent
-              ? l10n.profileCtaCompleteAgentMessage
-              : l10n.profileCtaCompleteRecruiterMessage
-        : l10n.profileCtaCompleteDefaultMessage;
-
-    Future<void> openAdvancedEditor() async {
-      if (user.isPlayer || user.isClub || user.isRecruiter) {
-        final updated = await Get.to<bool>(
-          () => EditAdvancedProfileScreen(
-            user: user,
-            profileController: _profileController,
-          ),
-        );
-        if (updated == true) {
-          _profileController.update();
-        }
-      }
+    if (!isOwnProfile || !user.shouldShowAdvancedSection) {
+      return const SizedBox.shrink();
     }
-
-    Widget buildActionButton({double? width}) {
-      return SizedBox(
-        width: width,
-        child: AdButton(
-          onPressed: () => openAdvancedEditor(),
-          leading: hasAdvancedProfile
-              ? Icons.edit_outlined
-              : Icons.add_circle_outline_rounded,
-          label: hasAdvancedProfile
-              ? l10n.profileCtaUpdateButton
-              : l10n.profileCtaCompleteButton,
-          expanded: width == null,
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: kPrimary.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: kPrimary.withValues(alpha: 0.2)),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final icon = Icon(
-            hasAdvancedProfile
-                ? Icons.manage_search_outlined
-                : Icons.lightbulb_outline_rounded,
-            color: kPrimary,
-          );
-          final text = Text(
-            message,
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          );
-
-          if (constraints.maxWidth < 380) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    icon,
-                    const SizedBox(width: 10),
-                    Expanded(child: text),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                buildActionButton(width: double.infinity),
-              ],
-            );
-          }
-
-          return Row(
-            children: [
-              icon,
-              const SizedBox(width: 10),
-              Expanded(child: text),
-              const SizedBox(width: 10),
-              buildActionButton(),
-            ],
-          );
-        },
-      ),
-    );
+    return ProfileEditorActions(user: user, controller: _profileController);
   }
 
   Widget _buildNetworkStatsCard(AppUser user, AppLocalizations l10n) {
@@ -1208,20 +1269,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
       title: l10n.profileNetworkSectionTitle,
       icon: Icons.people_outline,
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
-          _StatChip(
-            label: l10n.profileFollowersLabel,
-            value: user.followers,
-            onTap: () => Get.to(
-              () => FollowListScreen(uid: user.uid, listType: 'followers'),
+          Expanded(
+            child: _StatChip(
+              label: l10n.profileFollowersLabel,
+              value: user.followers,
+              onTap: () => Get.to(
+                () => FollowListScreen(uid: user.uid, listType: 'followers'),
+              ),
             ),
           ),
-          _StatChip(
-            label: l10n.profileFollowingLabel,
-            value: user.followings,
-            onTap: () => Get.to(
-              () => FollowListScreen(uid: user.uid, listType: 'followings'),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _StatChip(
+              label: l10n.profileFollowingLabel,
+              value: user.followings,
+              onTap: () => Get.to(
+                () => FollowListScreen(uid: user.uid, listType: 'followings'),
+              ),
             ),
           ),
         ],
@@ -1321,6 +1386,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
           icon: Icons.flag_outlined,
         ),
       ]);
+
+      // La provenance, a cote du club qu'elle qualifie.
+      //
+      // C'est la moitie du garde-fou qui rend la delegation aux clubs
+      // tenable : une declaration fausse doit etre attribuable publiquement,
+      // sinon il ne reste que la confirmation du joueur. La fiche portait le
+      // nom du club sans jamais dire qui l'avait declare.
+      final affiliation = user.clubAffiliation;
+      if (affiliation != null) {
+        fields.add(
+          _field(
+            affiliation.provenanceRevoked
+                ? l10n.profileDeclaredByClubRevoked
+                : l10n.profileDeclaredByClubLabel,
+            affiliation.clubName ?? teamLabel,
+            icon: affiliation.provenanceRevoked
+                ? Icons.help_outline
+                : Icons.verified_outlined,
+          ),
+        );
+      }
     } else if (user.isClub) {
       fields.addAll([
         _field(
@@ -1456,6 +1542,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
           // L'annee de naissance n'est plus reprise ici : elle est affichee
           // une fois, avec le reste de l'identite, dans la section du dessus.
           const Divider(),
+          // Le statut contractuel ne figure ici que lorsqu'il y est : la
+          // projection publique ne le recopie que sur piece verifiee par
+          // Adfoot, et sa tuile disparait sinon au lieu d'afficher « non
+          // renseigne ».
+          //
+          // C'est la regle du lot L7, et elle se tient jusqu'au bout : un
+          // champ absent ne mente pas, la ou une tuile vide laisserait croire
+          // que le joueur n'a rien declare, et une etiquette prudente
+          // inquieterait le recruteur tout en devalorisant le joueur. Sur son
+          // propre profil, le joueur voit sa saisie et l'etat de sa piece dans
+          // le formulaire avance, ou la regle est expliquee.
           _infoTileGrid([
             _field(
               l10n.profileLevelFieldLabel,
@@ -1463,21 +1560,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
               icon: Icons.stairs_outlined,
               compact: true,
             ),
-            _field(
-              l10n.profileStatusLabel,
-              football.contractStatus?.label(l10n),
-              icon: Icons.assignment_outlined,
-              compact: true,
-            ),
-            _field(
-              l10n.profileContractEndLabel,
-              football.contractStatus?.expectsEndDate == true &&
-                      football.contractEndDate != null
-                  ? _formatDate(football.contractEndDate!)
-                  : null,
-              icon: Icons.event_outlined,
-              compact: true,
-            ),
+            if (football.contractStatus != null)
+              _field(
+                l10n.profileStatusLabel,
+                football.contractStatus?.label(l10n),
+                icon: Icons.assignment_outlined,
+                compact: true,
+              ),
+            if (football.contractStatus?.expectsEndDate == true &&
+                football.contractEndDate != null)
+              _field(
+                l10n.profileContractEndLabel,
+                _formatDate(football.contractEndDate!),
+                icon: Icons.event_outlined,
+                compact: true,
+              ),
           ], l10n),
           const Divider(),
           _infoTileGrid([
@@ -1671,15 +1768,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Text(l10n.profileNoAdvancedProfileMessage);
   }
 
+  /// Si l'appareil peut esperer ouvrir le CV de [user].
+  ///
+  /// `cvUrl` voyage dans la projection publique, donc sa seule presence ne dit
+  /// rien du droit de lire le PDF : depuis le 2026-11-18 celui-ci est reserve
+  /// au proprietaire, a l'administration et a un recruteur ou club verifie
+  /// (canReadCv dans storage.rules, mayReadPublishedProfile dans
+  /// functions/src/cv_view.ts). Afficher la tuile sans ce controle promettait
+  /// un document que le serveur refuse ensuite, et le seul retour visible
+  /// etait un message d'erreur sur une action que l'utilisateur n'aurait
+  /// jamais du voir.
+  bool _canViewerOpenCv(AppUser user) {
+    final currentUser = Get.find<UserController>().user ?? _authController.user;
+    if (currentUser == null) return false;
+    if (currentUser.uid == user.uid) return true;
+    return currentUser.isVerifiedRecruiter;
+  }
+
   Widget _buildEvidenceSectionClean(AppUser user, AppLocalizations l10n) {
     final tiles = <Widget>[];
 
     if (user.isPlayer) {
-      if (user.cvUrl != null) {
+      if (user.cvUrl != null && _canViewerOpenCv(user)) {
         tiles.add(
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.picture_as_pdf, color: Colors.red),
               title: Text(l10n.profileCvViewTitle),
               subtitle: Text(l10n.profileCvViewSubtitle),
@@ -1710,6 +1825,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.picture_as_pdf_outlined),
               title: Text(l10n.profileCvMissingTitle),
               subtitle: Text(l10n.profileCvMissingSubtitle),
@@ -1718,11 +1834,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
         );
       }
 
-      if (user.passportPhotoUrl != null) {
+      if (user.passportPhotoUrl != null && _canViewerOpenCv(user)) {
         tiles.add(
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.badge, color: Colors.blueGrey),
               title: Text(l10n.profilePassportViewTitle),
               subtitle: Text(l10n.profilePassportViewSubtitle),
@@ -1753,6 +1870,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           Material(
             color: Colors.transparent,
             child: ListTile(
+              tileColor: Colors.transparent,
               leading: const Icon(Icons.badge_outlined),
               title: Text(l10n.profilePassportMissingTitle),
               subtitle: Text(l10n.profilePassportMissingSubtitle),
@@ -1788,6 +1906,208 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return l10n.profileAdvancedTitleDefault;
   }
 
+  Widget _buildOwnFavoritesShortcut(AppLocalizations l10n) {
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    if (favoriteController == null) {
+      return AdButton(
+        label: l10n.favoritesListsButtonLabel,
+        leading: Icons.bookmarks_outlined,
+        kind: AdButtonKind.tonal,
+        onPressed: () => unawaited(Get.to(() => const FavoritesScreen())),
+      );
+    }
+
+    return Obx(() {
+      final count = favoriteController.totalFavoritesCount;
+      return AdButton(
+        label: count > 0
+            ? l10n.favoritesListsButtonWithCount(count)
+            : l10n.favoritesListsButtonLabel,
+        leading: count > 0
+            ? Icons.bookmarks_rounded
+            : Icons.bookmarks_outlined,
+        kind: AdButtonKind.tonal,
+        onPressed: () => unawaited(Get.to(() => const FavoritesScreen())),
+      );
+    });
+  }
+
+  Widget _buildFavoriteAppBarAction(AppUser user, AppLocalizations l10n) {
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    if (favoriteController == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Obx(() {
+      if (!favoriteController.canFavoriteTarget(user)) {
+        return const SizedBox.shrink();
+      }
+      final saved = favoriteController.isFavorite(user.uid);
+      return IconButton(
+        icon: Icon(
+          saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+          color: saved ? AdColors.brand : null,
+        ),
+        tooltip: saved ? l10n.favoritesManageAction : l10n.favoritesAddAction,
+        onPressed: () => unawaited(
+          showFavoritePlayerSheet(
+            context,
+            playerUid: user.uid,
+            player: user,
+            controller: favoriteController,
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _buildPrivateFavoriteSummaryBanner(
+    AppUser user,
+    AppLocalizations l10n,
+  ) {
+    final favoriteController = Get.isRegistered<FavoriteController>()
+        ? Get.find<FavoriteController>()
+        : null;
+    if (favoriteController == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Obx(() {
+      if (!favoriteController.canFavoriteTarget(user)) {
+        return const SizedBox.shrink();
+      }
+      final entry = favoriteController.entryFor(user.uid);
+      if (entry == null) {
+        return const SizedBox.shrink();
+      }
+      final assignedLists = favoriteController.listsForPlayer(user.uid);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AdRadius.md),
+          onTap: () => unawaited(
+            showFavoritePlayerSheet(
+              context,
+              playerUid: user.uid,
+              player: user,
+              controller: favoriteController,
+            ),
+          ),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AdColors.brand.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(AdRadius.md),
+              border: Border.all(
+                color: AdColors.brand.withValues(alpha: 0.28),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.bookmark_rounded,
+                      color: AdColors.brand,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        l10n.favoritesProfileBannerTitle,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13,
+                          color: AdColors.brand,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      l10n.favoritesProfileBannerEdit,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                        color: AdColors.brand,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                if (assignedLists.isNotEmpty)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: assignedLists.map((list) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AdColors.surfaceCard,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: AdColors.divider),
+                        ),
+                        child: Text(
+                          list.name,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      );
+                    }).toList(growable: false),
+                  )
+                else
+                  Text(
+                    l10n.favoritesProfileBannerNoList,
+                    style: const TextStyle(
+                      color: AdColors.onSurfaceMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                if (entry.hasNote) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(top: 2),
+                        child: Icon(
+                          Icons.lock_outline_rounded,
+                          size: 13,
+                          color: AdColors.onSurfaceMuted,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          entry.note,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AdColors.onSurface,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   Widget _buildFollowMessageRow(
     AppUser user,
     AppLocalizations l10n, {
@@ -1800,7 +2120,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     final viewer = Get.find<UserController>().user;
     final isFollowing = viewer?.followingsList.contains(user.uid) ?? false;
-    final mayManageFollow = isFollowing ||
+    final mayManageFollow =
+        isFollowing ||
         (user.isMinorProfile != true && viewer?.isMinorProfile == false);
 
     return Row(
@@ -1808,66 +2129,66 @@ class _ProfileScreenState extends State<ProfileScreen> {
         if (mayManageFollow)
           Expanded(
             child: AdButton(
-            leading: isFollowing
-                ? Icons.person_remove_alt_1
-                : Icons.person_add_alt,
-            label: isFollowing
-                ? l10n.profileUnfollowButton
-                : l10n.profileFollowButton,
-            kind: isFollowing ? AdButtonKind.outline : AdButtonKind.tonal,
-            loading: _isFollowActionLoading,
-            onPressed: _isFollowActionLoading
-                ? null
-                : () async {
-                    final shouldFollow = !isFollowing;
-                    setState(() => _isFollowActionLoading = true);
+              leading: isFollowing
+                  ? Icons.person_remove_alt_1
+                  : Icons.person_add_alt,
+              label: isFollowing
+                  ? l10n.profileUnfollowButton
+                  : l10n.profileFollowButton,
+              kind: isFollowing ? AdButtonKind.outline : AdButtonKind.tonal,
+              loading: _isFollowActionLoading,
+              onPressed: _isFollowActionLoading
+                  ? null
+                  : () async {
+                      final shouldFollow = !isFollowing;
+                      setState(() => _isFollowActionLoading = true);
 
-                    _profileController.applyLocalFollowerChange(
-                      currentUserId: currentUserId,
-                      shouldFollow: shouldFollow,
-                    );
+                      _profileController.applyLocalFollowerChange(
+                        currentUserId: currentUserId,
+                        shouldFollow: shouldFollow,
+                      );
 
-                    try {
-                      final ok = isFollowing
-                          ? await _followController.unfollowUser(
-                              currentUserId,
-                              user.uid,
-                            )
-                          : await _followController.followUser(
-                              currentUserId,
-                              user.uid,
-                            );
+                      try {
+                        final ok = isFollowing
+                            ? await _followController.unfollowUser(
+                                currentUserId,
+                                user.uid,
+                              )
+                            : await _followController.followUser(
+                                currentUserId,
+                                user.uid,
+                              );
 
-                      if (!ok) {
+                        if (!ok) {
+                          _profileController.applyLocalFollowerChange(
+                            currentUserId: currentUserId,
+                            shouldFollow: isFollowing,
+                          );
+
+                          if (_authController.currentUid == null) {
+                            return;
+                          }
+
+                          AdFeedback.error(
+                            l10n.profileActionErrorTitle,
+                            l10n.profileActionImpossibleMessage,
+                          );
+                        }
+                      } catch (_) {
                         _profileController.applyLocalFollowerChange(
                           currentUserId: currentUserId,
                           shouldFollow: isFollowing,
                         );
-
-                        if (_authController.currentUid == null) {
-                          return;
-                        }
-
                         AdFeedback.error(
                           l10n.profileActionErrorTitle,
-                          l10n.profileActionImpossibleMessage,
+                          l10n.profileActionImpossibleNowMessage,
                         );
+                      } finally {
+                        if (mounted) {
+                          setState(() => _isFollowActionLoading = false);
+                        }
                       }
-                    } catch (_) {
-                      _profileController.applyLocalFollowerChange(
-                        currentUserId: currentUserId,
-                        shouldFollow: isFollowing,
-                      );
-                      AdFeedback.error(
-                        l10n.profileActionErrorTitle,
-                        l10n.profileActionImpossibleNowMessage,
-                      );
-                    } finally {
-                      if (mounted) {
-                        setState(() => _isFollowActionLoading = false);
-                      }
-                    }
-                  },
+                    },
             ),
           ),
         if (mayManageFollow) const SizedBox(width: 12),
@@ -1877,9 +2198,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
             label: l10n.profileContactButton,
             kind: AdButtonKind.tonal,
             loading: _isMessageActionLoading,
-            onPressed: canMessage && !_isMessageActionLoading
-                ? () => _handleSendMessage(user)
-                : null,
+            onPressed: _isMessageActionLoading
+                ? null
+                : () => _handleSendMessage(user),
           ),
         ),
       ],
@@ -1985,7 +2306,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       decoration: BoxDecoration(
         color: AdColors.surfaceCardAlt,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(AdRadius.md),
         border: Border.all(color: AdColors.divider),
       ),
       child: Row(

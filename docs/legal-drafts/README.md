@@ -5,7 +5,42 @@ pour tous les pays où Adfoot propose le service. Il n'y a pas de variante de
 texte par pays. Les protections impératives applicables à la situation d'une
 personne prévalent si elles lui donnent davantage de droits.
 
-## État : publié le 14 octobre 2026, version 1.2 depuis le 15 octobre
+## État : version 1.3 rédigée le 19 novembre 2026, **pas encore publiée**
+
+Les CGU portent la version 1.3 en vigueur le 20 novembre 2026 dans
+`site_pub/legal/terms.html` et `terms.en.html`. **Le fichier est écrit, le
+site n'est pas déployé** : tant que `npm run hosting:marketing:deploy:production`
+n'a pas tourné, adfoot.org sert toujours la 1.2. Si la publication glisse,
+changer la date d'effet dans les deux fichiers avant de déployer, c'est la
+seule valeur à reprendre.
+
+Ce que la 1.3 ajoute, et ce qu'elle ne touche pas :
+
+- **Les prix ne changent pas**, mot pour mot : 15 000 FCFA une fois pour un
+  joueur, 25 000 FCFA par an pour un club, un recruteur ou un agent, en
+  espèces à l'agence. La gratuité promise aux clubs pilotes est écrite comme
+  une **offre de lancement datée** et non comme un prix : première année
+  offerte pour tout premier abonnement commençant avant le 30 juin 2027. Mise
+  dans le prix elle devenait le prix ; datée, elle reste réversible.
+- **Une section 7.2 décrit le rattachement d'un joueur à un club**, qui
+  n'existait nulle part dans le texte publié alors que le code l'applique :
+  habilitation issue d'un accord écrit et révocable, distincte de
+  l'abonnement ; rien de ce qu'un club déclare n'atteint la fiche publique
+  avant confirmation du joueur ; le joueur corrige, conteste ou part seul ;
+  pas de vidéo publiée sans son accord ; aucun accès du club à ses
+  coordonnées ni à ses pièces ; cascade de révocation ; fiche d'un mineur
+  invisible jusqu'à l'accord du représentant légal.
+- La politique de confidentialité **n'a pas été reprise** et reste en 1.2.
+  À relire avant publication : un club qui déclare un joueur traite des
+  données de celui-ci, et le tableau des destinataires ne le dit pas encore.
+
+Décision de réacceptation à prendre séparément. Bumper
+`config/legal.requiredVersion` force tous les comptes à réaccepter, et la
+contrainte d'ordre mesurée le 15 octobre 2026 s'applique toujours : ne pas
+armer la porte avant que le build installé affiche le bon texte dans la bonne
+langue.
+
+## État précédent : publié le 14 octobre 2026, version 1.2 depuis le 15 octobre
 
 Les brouillons que ce dossier contenait ont été validés et publiés. **Les
 fichiers de référence sont désormais dans `site_pub/legal/`**. Ce dossier ne

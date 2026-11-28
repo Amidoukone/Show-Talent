@@ -28,7 +28,9 @@ class VideoFeedPage {
 }
 
 class VideoLiveBatch {
-  const VideoLiveBatch({required this.videos, required this.cursor});
+  const VideoLiveBatch({required this.videos, required this.cursor, this.isComplete = false});
+
+  final bool isComplete;
 
   final List<Video> videos;
   final VideoFeedCursor? cursor;
@@ -122,8 +124,9 @@ class VideoRepository {
         .limit(limit);
   }
 
-  static VideoLiveBatch _toLiveBatch(QuerySnapshot<Map<String, dynamic>> snap) {
+  static VideoLiveBatch _toLiveBatch(QuerySnapshot<Map<String, dynamic>> snap, int limit) {
     return VideoLiveBatch(
+      isComplete: snap.docs.length < limit,
       videos: _playableVideos(snap.docs),
       cursor: snap.docs.isEmpty ? null : VideoFeedCursor._(snap.docs.last),
     );
@@ -136,9 +139,10 @@ class VideoRepository {
     void subscribe(String orderField) {
       unawaited(subscription?.cancel());
       subscription = _readyVideosQuery(limit: limit, orderField: orderField)
-          .snapshots()
+          .snapshots(includeMetadataChanges: true)
+          .where((snapshot) => !snapshot.metadata.isFromCache)
           .listen(
-            (snapshot) => controller.add(_toLiveBatch(snapshot)),
+            (snapshot) => controller.add(_toLiveBatch(snapshot, limit)),
             onError: (Object error, StackTrace stackTrace) {
               if (orderField != _legacyOrderField && _isMissingIndex(error)) {
                 _downgradeOrderField();
@@ -198,7 +202,7 @@ class VideoRepository {
       query = query.startAfterDocument(startAfter.snapshot);
     }
 
-    final snapshot = await query.get();
+    final snapshot = await query.get(const GetOptions(source: Source.server));
     return VideoFeedPage(
       videos: _playableVideos(snapshot.docs),
       cursor: snapshot.docs.isEmpty

@@ -39,6 +39,35 @@ function getOptionalString(data: unknown, key: string): string | null {
   return value || null;
 }
 
+/**
+ * Un identifiant de document plausible : non vide, dans la limite Firestore,
+ * sans segment de chemin. Partage par tout callable qui prend un id de
+ * document en entree brute, pour que l'ecart ne se reecrive pas a la main a
+ * chaque nouveau site.
+ * @param {string | null | undefined} value Identifiant brut fourni par
+ * l'appelant.
+ * @return {boolean} Si la valeur est un identifiant de document
+ * exploitable.
+ */
+function isSafeDocumentId(
+  value: string | null | undefined,
+): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    value.length <= 128 && !value.includes("/");
+}
+
+// La convention `blocks/{A_B}` est a double sens : un blocage peut avoir ete
+// enregistre dans n'importe quel ordre, donc toute lecture doit verifier les
+// deux documents.
+async function isBlockedPair(uidA: string, uidB: string): Promise<boolean> {
+  if (uidA === uidB) return false;
+  const [forward, reverse] = await Promise.all([
+    db.collection("blocks").doc(`${uidA}_${uidB}`).get(),
+    db.collection("blocks").doc(`${uidB}_${uidA}`).get(),
+  ]);
+  return forward.exists || reverse.exists;
+}
+
 function getPlainObject(
   data: unknown,
   key: string,
@@ -469,6 +498,8 @@ export {
   getOptionalString,
   getPlainObject,
   getString,
+  isBlockedPair,
+  isSafeDocumentId,
   isAdminProvisionedRole,
   isManagedRole,
   isPrivilegedClaims,

@@ -170,9 +170,13 @@ void main() {
       'android/app/src/main/AndroidManifest.xml',
     ).readAsStringSync();
 
-    expect(manifest, contains('android:host="adfoot.org"'));
+    expect(manifest, contains(r'android:host="${adfootLinkHost}"'));
+    final gradle = File('android/app/build.gradle').readAsStringSync();
+    expect(gradle, matches(RegExp(r'production\s*\{[^}]*manifestPlaceholders\.adfootLinkHost = "adfoot\.org"')));
     expect(manifest, contains('android:pathPrefix="/__/auth/action"'));
-    expect(manifest, contains('android:pathPrefix="/v"'));
+    expect(manifest, contains('android:pathPrefix="/account/reset"'));
+    expect(manifest, contains('android:pathPrefix="/account/verify"'));
+    expect(manifest, contains('android:pathPrefix="/v/"'));
   });
 
   test('android signing setup command generates the upload keystore', () {

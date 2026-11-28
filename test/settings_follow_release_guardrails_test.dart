@@ -148,7 +148,7 @@ void main() {
 
       // Everything editable about the profile stays one tap from this screen.
       expect(profile, contains('EditProfileScreen('));
-      expect(profile, contains('EditAdvancedProfileScreen('));
+      expect(profile, contains('ProfileEditorActions('));
       expect(profile, contains('_buildAdvancedCtaIfNeededClean('));
       // Shared with settings' own AppBar title, since both say "Outils".
       expect(profile, contains('tooltip: l10n.settingsAppBarTitle,'));

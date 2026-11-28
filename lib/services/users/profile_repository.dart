@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'dart:typed_data';
 
 import 'package:adfoot/models/user.dart';
@@ -13,6 +17,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'package:adfoot/config/app_environment.dart';
 import 'package:adfoot/services/callable_auth_guard.dart';
+
 import '../app_logger.dart';
 import '../app_check_service.dart';
 
@@ -58,6 +63,18 @@ class PassportUploadValidationException implements Exception {
   String toString() => messageKey;
 }
 
+/// Même forme que les deux exceptions ci-dessus, et son propre type pour la
+/// même raison : le nom de la classe fait partie de ce qu'un lecteur croit
+/// quand il la voit levée depuis le dépôt d'une pièce de statut.
+class ContractProofUploadValidationException implements Exception {
+  const ContractProofUploadValidationException(this.messageKey);
+
+  final String messageKey;
+
+  @override
+  String toString() => messageKey;
+}
+
 class ProfileVideoCursor {
   const ProfileVideoCursor._(this.snapshot);
 
@@ -76,8 +93,10 @@ class ProfileVideoPage {
   final int fetchedCount;
 }
 
-typedef AppCheckReadyCallback =
-    Future<bool> Function({required bool forceRefresh, Duration? timeout});
+typedef AppCheckReadyCallback = Future<bool> Function({
+  required bool forceRefresh,
+  Duration? timeout,
+});
 
 class _SanitizedProfilePatch {
   const _SanitizedProfilePatch({
@@ -114,6 +133,9 @@ class ProfileRepository {
   // ever waits on it.
   static const Duration appCheckWriteTimeout = Duration(seconds: 6);
   static const int maxCvPdfBytes = 5 * 1024 * 1024;
+  // Meme plafond que la photo de passeport : une piece est souvent
+  // photographiee, et un scan de deux pages depasse vite cinq megaoctets.
+  static const int maxContractProofBytes = 8 * 1024 * 1024;
   static const String _profileInvalidationReason = 'profile_updated_by_user';
   static const List<int> _pdfHeader = <int>[0x25, 0x50, 0x44, 0x46, 0x2D];
   static const Set<String> _advancedProfileKeys = {
@@ -198,7 +220,9 @@ class ProfileRepository {
 
   FirebaseFunctions get _functions =>
       _functionsOverride ??
-      FirebaseFunctions.instanceFor(region: AppEnvironmentConfig.functionsRegion);
+      FirebaseFunctions.instanceFor(
+        region: AppEnvironmentConfig.functionsRegion,
+      );
 
   CollectionReference<Map<String, dynamic>> get _usersCollection =>
       _firestore.collection('users');
@@ -239,7 +263,9 @@ class ProfileRepository {
   // profile, uploading a photo or attaching a CV, on every device where Play
   // Integrity attestation fails.
   void _warmUpAppCheckForWrite() {
-    unawaited(_appCheckReady(forceRefresh: false, timeout: appCheckWriteTimeout));
+    unawaited(
+      _appCheckReady(forceRefresh: false, timeout: appCheckWriteTimeout),
+    );
   }
 
   Future<void> _ensureAuthenticatedOwner(String uid) async {
@@ -381,6 +407,7 @@ class ProfileRepository {
       return null;
     }
 
+    if (!includePrivateFields) return AppUser.fromPublicProfile(data);
     final privateContact = await privateContactFuture;
     return AppUser.fromMap(data, privateContact: privateContact);
   }
@@ -389,9 +416,12 @@ class ProfileRepository {
     Map<String, dynamic> data, {
     Map<String, dynamic>? privateContact,
     required String source,
+    bool publicProfile = false,
   }) {
     try {
-      return AppUser.fromMap(data, privateContact: privateContact);
+      return publicProfile
+          ? AppUser.fromPublicProfile(data)
+          : AppUser.fromMap(data, privateContact: privateContact);
     } catch (error, stackTrace) {
       // Returning null here is what puts "Profil indisponible" on screen, and
       // `developer.log` never left the device — so the one place that knows
@@ -415,7 +445,7 @@ class ProfileRepository {
         if (!snapshot.exists || data == null) {
           return null;
         }
-        return _parseUserSafely(data, source: 'ProfileRepository.watchUser');
+        return _parseUserSafely(data, publicProfile: true, source: 'ProfileRepository.watchUser');
       });
     }
 
@@ -691,7 +721,14 @@ class ProfileRepository {
   }
 
   static const List<int> _pngHeader = [
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    0x89,
+    0x50,
+    0x4E,
+    0x47,
+    0x0D,
+    0x0A,
+    0x1A,
+    0x0A,
   ];
 
   /// Reads only the first few bytes of [file] to tell JPEG from PNG from
@@ -783,7 +820,10 @@ class ProfileRepository {
     return url;
   }
 
-  Future<void> deletePassportPhoto(String uid, {String? passportPhotoUrl}) async {
+  Future<void> deletePassportPhoto(
+    String uid, {
+    String? passportPhotoUrl,
+  }) async {
     await _ensureAuthenticatedOwner(uid);
 
     await _usersCollection
@@ -848,7 +888,141 @@ class ProfileRepository {
     return uri.toString();
   }
 
-  /// Loads a page of a profile's videos.
+  /// Dépose la pièce qui justifie un statut contractuel, et la soumet.
+  ///
+  /// Deux temps, et dans cet ordre : le fichier part vers l'espace privé du
+  /// joueur, puis le callable enregistre la pièce en attente d'examen. Le
+  /// document utilisateur n'est jamais écrit ici — `contractStatusProof` est
+  /// refusé au client par firestore.rules, et c'est ce refus qui donne sa
+  /// valeur au statut publié : un titulaire qui pourrait y écrire
+  /// « approuvé » rendrait l'examen décoratif.
+  ///
+  /// La référence stockée est un chemin `gs://`, jamais un lien de
+  /// téléchargement porteur de jeton, pour la même raison que le CV et la
+  /// photo de passeport : un jeton resterait ouvert après le retrait de
+  /// l'accès.
+  Future<void> submitContractStatusProof(String uid, String filePath) async {
+    await _ensureAuthenticatedOwner(uid);
+
+    final file = File(filePath);
+    final extension = await _detectContractProofExtension(file);
+    final size = await file.length();
+    if (size <= 0 || size > maxContractProofBytes) {
+      throw const ContractProofUploadValidationException(
+        'profileContractProofErrorTooLarge',
+      );
+    }
+
+    final contentType = switch (extension) {
+      'pdf' => 'application/pdf',
+      'png' => 'image/png',
+      _ => 'image/jpeg',
+    };
+    final digest = await sha256.bind(file.openRead()).first;
+    final prefs = SharedPreferencesAsync();
+    final key = 'contractProofDraft:${_storage.bucket}:$uid:$digest';
+    final previous = await prefs.getString(key);
+    final folder = _storage.ref('identityDocuments/$uid/contractProofs');
+    var ref = folder.child(
+      previous ??
+          'contract_${DateTime.now().microsecondsSinceEpoch}.$extension',
+    );
+    var uploaded = false;
+    if (previous != null) {
+      try {
+        await ref.getMetadata();
+        uploaded = true;
+      } on FirebaseException catch (error) {
+        if (error.code != 'object-not-found') rethrow;
+        ref = folder.child(
+          'contract_${DateTime.now().microsecondsSinceEpoch}.$extension',
+        );
+      }
+    }
+    if (!uploaded) {
+      await prefs.setString(key, ref.name);
+      await ref
+          .putFile(
+            file,
+            SettableMetadata(
+              contentType: contentType,
+              cacheControl: 'private, no-store',
+              customMetadata: <String, String>{
+                'kind': 'contract_status_proof',
+                'ownerUid': uid,
+              },
+            ),
+          )
+          .timeout(storageWriteTimeout);
+    }
+
+    final callable = _functions.httpsCallable(
+      'submitContractStatusProof',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 30)),
+    );
+    await CallableAuthGuard.callDataWithHttpFallback<Map<String, dynamic>>(
+      callable,
+      'submitContractStatusProof',
+      {'fileUrl': 'gs://${ref.bucket}/${ref.fullPath}'},
+    );
+    await prefs.remove(key);
+  }
+
+  /// Reconnaît un PDF, un JPEG ou un PNG à ses premiers octets.
+  ///
+  /// Pour la même raison que [detectPassportImageExtensionForTests] : c'est
+  /// l'extension de l'objet stocké qui annonce son type, storage.rules ne
+  /// contrôle que le type *déclaré*, et une pièce dont l'extension mentait
+  /// serait ouverte par l'administration pour rien. Un joueur dépose ce qu'il
+  /// a sous la main — un scan, une photo du document, un PDF reçu par
+  /// courriel — donc les trois formats sont acceptés.
+  static Future<String> _detectContractProofExtension(File file) async {
+    final raf = await file.open();
+    try {
+      final header = await raf.read(8);
+      if (header.length >= 5 &&
+          header[0] == _pdfHeader[0] &&
+          header[1] == _pdfHeader[1] &&
+          header[2] == _pdfHeader[2] &&
+          header[3] == _pdfHeader[3] &&
+          header[4] == _pdfHeader[4]) {
+        return 'pdf';
+      }
+      if (header.length >= 3 &&
+          header[0] == 0xFF &&
+          header[1] == 0xD8 &&
+          header[2] == 0xFF) {
+        return 'jpg';
+      }
+      if (header.length == _pngHeader.length) {
+        var isPng = true;
+        for (var i = 0; i < _pngHeader.length; i++) {
+          if (header[i] != _pngHeader[i]) {
+            isPng = false;
+            break;
+          }
+        }
+        if (isPng) return 'png';
+      }
+      throw const ContractProofUploadValidationException(
+        'profileContractProofErrorUnsupportedFormat',
+      );
+    } finally {
+      await raf.close();
+    }
+  }
+
+  @visibleForTesting
+  static Future<String> detectContractProofExtensionForTests(File file) =>
+      _detectContractProofExtension(file);
+
+  /// Loads a page of a profile's videos: the ones it published, and the ones
+  /// published about it.
+  ///
+  /// A club deposits videos on its confirmed players, so those carry the club
+  /// as author and the player as subject. They belong on the player's file,
+  /// which is what the lot exists for, and `canReadVideo()` already derives
+  /// their audience from the player rather than the author.
   ///
   /// [includeAllStates] must only be set when the signed-in user *is* [uid].
   /// It drops the `status == 'ready'` filter so authors can see their own
@@ -867,13 +1041,52 @@ class ProfileRepository {
     ProfileVideoCursor? after,
     bool includeAllStates = false,
   }) async {
+    // L'auteur du dépôt **ou** le joueur montré.
+    //
+    // Sans la seconde branche, une vidéo déposée par un club sur l'un de ses
+    // joueurs n'apparaissait nulle part sur le dossier de celui-ci : elle a le
+    // club pour auteur. Elle existait pourtant, dans le flux public et dans la
+    // recherche, avec l'audience dérivée du joueur. Le lot L5 déposait donc
+    // des vidéos pour enrichir un dossier qu'elles n'atteignaient pas.
+    //
+    // Les quatre index que cette disjonction demande sont déjà déclarés
+    // (`uid`/`playerUid` croisés avec `status`, ordonnés par `updatedAt`) :
+    // ils avaient été posés avec le lot, et la requête n'était jamais venue.
     Query<Map<String, dynamic>> query = _videosCollection.where(
-      'uid',
-      isEqualTo: uid,
+      Filter.or(
+        Filter('uid', isEqualTo: uid),
+        Filter('playerUid', isEqualTo: uid),
+      ),
     );
 
     if (!includeAllStates) {
       query = query.where('status', isEqualTo: 'ready');
+      final profile = await _publicProfilesCollection
+          .doc(uid)
+          .get()
+          .timeout(firestoreReadTimeout);
+      final profileData = profile.data();
+      if (profileData?['isMinorProfile'] == true) {
+        if (profileData?['minorMediaConsentApproved'] != true) {
+          return const ProfileVideoPage(
+            videos: <Video>[],
+            cursor: null,
+            fetchedCount: 0,
+          );
+        }
+        // Rules' `allow list` on /videos statically requires the query to
+        // constrain `publicFeedVisible` whenever the rule itself tests it --
+        // a query missing this where-clause is refused outright,
+        // independently of what the matched documents actually contain. The
+        // non-minor branch below already adds it; without it here too, this
+        // branch alone fails every time with permission-denied and an
+        // approved minor's video grid never loads for anyone but the player.
+        query = query.where('publicFeedVisible', isEqualTo: true);
+      } else {
+        // A club can author videos of several audiences. This constraint
+        // proves the public audience to Rules for both OR branches.
+        query = query.where('publicFeedVisible', isEqualTo: true);
+      }
     }
 
     query = query.orderBy('updatedAt', descending: true);

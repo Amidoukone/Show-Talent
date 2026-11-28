@@ -9,6 +9,7 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/auth/auth_diagnostics.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/chat/chat_repository.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -206,6 +207,18 @@ class ChatController extends GetxController {
   }
 
   void _bindConversationsFor(String userId) {
+    final currentProfile = Get.isRegistered<UserController>()
+        ? Get.find<UserController>().user
+        : null;
+    if (currentProfile != null &&
+        currentProfile.uid == userId &&
+        currentProfile.isMinorProfile) {
+      _resetLocalState();
+      _unbindConversations();
+      _boundUid = null;
+      return;
+    }
+
     if (_boundUid == userId && _convSub != null) {
       return;
     }
@@ -266,6 +279,14 @@ class ChatController extends GetxController {
             // `refreshConversations` unbinds first.
             _convSub = null;
 
+            final isMinorAccount =
+                Get.isRegistered<UserController>() &&
+                Get.find<UserController>().user?.isMinorProfile == true;
+            if (_isPermissionDenied(error) && isMinorAccount) {
+              _resetLocalState();
+              return;
+            }
+
             // And it was invisible. The conversation list and the unread
             // badge in the navigation bar simply froze on their last value:
             // messages kept arriving, the badge never moved, and `debug` is
@@ -313,6 +334,8 @@ class ChatController extends GetxController {
   Future<String> createOrGetConversation({
     required String currentUserId,
     required String otherUserId,
+    String? currentUserName,
+    String? otherUserName,
   }) async {
     if (currentUserId.trim().isEmpty || otherUserId.trim().isEmpty) {
       throw ChatFlowException('chatInvalidConversationIdsMessage'.tr);
@@ -338,6 +361,8 @@ class ChatController extends GetxController {
       return await _chatRepository.createOrGetConversation(
         currentUserId: currentUserId,
         otherUserId: otherUserId,
+        currentUserName: currentUserName,
+        otherUserName: otherUserName,
       );
     } on ChatFlowException {
       // Already a message for the user ("vous ne pouvez plus échanger…");
@@ -415,13 +440,48 @@ class ChatController extends GetxController {
         throw ChatFlowException('chatBlockedMessage'.tr);
       }
 
-      return await _chatRepository.startGuidedConversation(
+      final result = await _chatRepository.startGuidedConversation(
         currentUser: currentUser,
         otherUser: otherUser,
         context: context,
         contactReason: contactReason,
         introMessage: introMessage,
       );
+
+      if (result.conversationCreated && result.conversationId.isNotEmpty) {
+        final notificationBody =
+            (result.firstMessageBody?.trim().isNotEmpty ?? false)
+            ? result.firstMessageBody!.trim()
+            : introMessage.trim();
+        final notificationMessageId =
+            (result.firstMessageId?.trim().isNotEmpty ?? false)
+            ? result.firstMessageId!.trim()
+            : (result.contactIntake?.id ?? '');
+        if (notificationBody.isNotEmpty && notificationMessageId.isNotEmpty) {
+          try {
+            await _notificationSender(
+              title: 'chatNewMessageNotificationTitle'.tr,
+              body: notificationBody,
+              recipientUid: otherUser.uid,
+              contextType: 'message',
+              contextData: result.conversationId,
+              messageId: notificationMessageId,
+            );
+          } catch (notificationError, notificationStackTrace) {
+            AppLogger.warning(
+              'Notification message non bloquante: '
+              '$notificationError\n$notificationStackTrace',
+              source: 'ChatController.startGuidedConversation',
+              error: notificationError,
+              stackTrace: notificationStackTrace,
+            );
+          }
+        }
+      }
+
+      return result;
+    } on ContactIntakeCooldownException {
+      throw ChatFlowException('chatGuidedContactCooldownMessage'.tr);
     } on ChatFlowException {
       rethrow;
     } on FirebaseException catch (error, st) {
@@ -501,15 +561,15 @@ class ChatController extends GetxController {
     }
 
     try {
-      if (!skipPermissionCheck) {
-        final blocked = await _chatRepository.isBlockedPair(
-          uidA: normalizedSenderId,
-          uidB: normalizedRecipientId,
-        );
-        if (blocked) {
-          throw ChatFlowException('chatBlockedMessage'.tr);
-        }
+      final blocked = await _chatRepository.isBlockedPair(
+        uidA: normalizedSenderId,
+        uidB: normalizedRecipientId,
+      );
+      if (blocked) {
+        throw ChatFlowException('chatBlockedMessage'.tr);
+      }
 
+      if (!skipPermissionCheck) {
         final canSend = await canSendMessage(
           senderId: normalizedSenderId,
           recipientId: normalizedRecipientId,
@@ -583,6 +643,20 @@ class ChatController extends GetxController {
         stackTrace: st,
       );
       if (_isPermissionDenied(error)) {
+        // chat_screen.dart checks the mediated policy before ever calling
+        // sendMessage, so this only fires on a stale client cache (up to
+        // five minutes old -- MessagingPolicyService.fetch's default maxAge)
+        // racing a policy just turned on. Without this check the refusal
+        // reached the generic session-closed handling below, which is wrong:
+        // the account is not revoked, the conversation itself just stopped
+        // being a channel Adfoot allows.
+        final policy = MessagingPolicyService().cached;
+        if (!policy.canOpenConversationWith(
+          normalizedRecipientId,
+          senderUid: normalizedSenderId,
+        )) {
+          throw ChatFlowException('messagingMediatedMessage'.tr);
+        }
         unawaited(_handleProtectedAccessDenied());
         throw ChatFlowException('sessionClosedReconnectMessage'.tr);
       }

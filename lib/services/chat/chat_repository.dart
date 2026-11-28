@@ -2,9 +2,14 @@ import 'package:adfoot/models/contact_intake.dart';
 import 'package:adfoot/models/message_converstion.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/app_logger.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/users/block_repository.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:get/get.dart';
+
+class ContactIntakeCooldownException implements Exception {
+  const ContactIntakeCooldownException();
+}
 
 class ChatRepository {
   ChatRepository({
@@ -75,6 +80,20 @@ class ChatRepository {
     return int.tryParse('$value') ?? 0;
   }
 
+  static Map<String, String> _buildParticipantNames(
+    Map<String, String?> namesByUid,
+  ) {
+    final result = <String, String>{};
+    namesByUid.forEach((uid, name) {
+      final trimmedUid = uid.trim();
+      final trimmedName = name?.trim() ?? '';
+      if (trimmedUid.isNotEmpty && trimmedName.isNotEmpty) {
+        result[trimmedUid] = trimmedName;
+      }
+    });
+    return result;
+  }
+
   static String buildConversationId(String uid1, String uid2) {
     final pair = <String>[uid1, uid2]..sort();
     return "${pair.first}__${pair.last}";
@@ -134,6 +153,8 @@ class ChatRepository {
   Future<String> createOrGetConversation({
     required String currentUserId,
     required String otherUserId,
+    String? currentUserName,
+    String? otherUserName,
   }) async {
     final ids = <String>[currentUserId, otherUserId]..sort();
     final conversationId = buildConversationId(currentUserId, otherUserId);
@@ -151,6 +172,10 @@ class ChatRepository {
       utilisateur2Id: ids[1],
       utilisateurIds: ids,
       unreadCountByUser: <String, int>{ids[0]: 0, ids[1]: 0},
+      participantNames: _buildParticipantNames({
+        currentUserId: currentUserName,
+        otherUserId: otherUserName,
+      }),
     );
 
     await conversationRef.set({...newConversation.toMap(), 'readableBy': ids});
@@ -277,12 +302,19 @@ class ChatRepository {
         contactIntake: recoveredIntake,
       );
     }
+
+    await _assertContactIntakeCooldownReady(currentUser.uid);
+
     final newConversation = Conversation(
       id: conversationRef.id,
       utilisateur1Id: ids[0],
       utilisateur2Id: ids[1],
       utilisateurIds: ids,
       unreadCountByUser: <String, int>{ids[0]: 0, ids[1]: 0},
+      participantNames: _buildParticipantNames({
+        currentUser.uid: currentUser.nom,
+        otherUser.uid: otherUser.nom,
+      }),
       createdVia: 'guided_first_contact',
       contextType: normalizedContext.normalizedType,
       contextId: normalizedContext.normalizedId,
@@ -296,20 +328,21 @@ class ChatRepository {
     );
     await conversationRef.set({...newConversation.toMap(), 'readableBy': ids});
 
+    final firstMessageBody = buildGuidedFirstMessage(
+      context: normalizedContext,
+      reasonCode: normalizedReason,
+      introMessage: normalizedIntro,
+    );
     final firstMessage = Message(
       id: '',
       expediteurId: currentUser.uid,
       destinataireId: otherUser.uid,
-      contenu: buildGuidedFirstMessage(
-        context: normalizedContext,
-        reasonCode: normalizedReason,
-        introMessage: normalizedIntro,
-      ),
+      contenu: firstMessageBody,
       dateEnvoi: DateTime.now(),
       estLu: false,
     );
 
-    await persistMessageAndConversation(
+    final firstMessageId = await persistMessageAndConversation(
       conversationId: conversationId,
       message: firstMessage,
       senderId: currentUser.uid,
@@ -329,7 +362,31 @@ class ChatRepository {
       conversationId: conversationId,
       conversationCreated: true,
       contactIntake: intake,
+      firstMessageId: firstMessageId,
+      firstMessageBody: firstMessageBody,
     );
+  }
+
+  static const Duration _contactIntakeCooldown = Duration(seconds: 60);
+
+  Future<void> _assertContactIntakeCooldownReady(String requesterUid) async {
+    try {
+      final limitSnap = await _firestore
+          .collection('contact_intake_limits')
+          .doc(requesterUid)
+          .get();
+      if (!limitSnap.exists) return;
+      final raw = limitSnap.data()?['lastIntakeAt'];
+      final lastIntakeAt = raw is Timestamp ? raw.toDate() : null;
+      if (lastIntakeAt != null &&
+          DateTime.now().difference(lastIntakeAt) < _contactIntakeCooldown) {
+        throw const ContactIntakeCooldownException();
+      }
+    } on ContactIntakeCooldownException {
+      rethrow;
+    } catch (_) {
+      // Non-blocking best-effort pre-check; firestore.rules remains authority.
+    }
   }
 
   Future<ContactIntake> _createMediatedMinorContactIntake({
@@ -343,6 +400,7 @@ class ChatRepository {
     if (normalizedIntro.isEmpty || normalizedIntro.length > 3000) {
       throw ArgumentError.value(introMessage, 'introMessage');
     }
+    await _assertContactIntakeCooldownReady(currentUser.uid);
     final intakeRef = _contactIntakesCollection.doc();
     final now = DateTime.now();
     final intake = ContactIntake(
@@ -491,8 +549,10 @@ class ChatRepository {
       'lastMessage': message.contenu,
       'lastMessageDate': Timestamp.fromDate(message.dateEnvoi),
       'updatedAt': FieldValue.serverTimestamp(),
-      'unreadCountByUser.$recipientId': FieldValue.increment(1),
-      'unreadCountByUser.$senderId': 0,
+      'unreadCountByUser': <String, dynamic>{
+        recipientId: FieldValue.increment(1),
+        senderId: 0,
+      },
     }, SetOptions(merge: true));
 
     await batch.commit();
@@ -506,6 +566,13 @@ class ChatRepository {
     // Concurrent, not sequential: two independent document reads that used
     // to be awaited one after the other, so the check cost two full
     // round-trips before the send could even start.
+    final policy = await MessagingPolicyService().fetch(firestore: _firestore);
+    if (!policy.canOpenConversationWith(recipientId, senderUid: senderId)) return false;
+    if (policy.mediatedOnly) {
+      // The deployed rules check both adults, blocking and recipient preferences.
+      // A support conversation may precede publication of the user's profile.
+      return true;
+    }
     final profiles = await Future.wait(<
       Future<DocumentSnapshot<Map<String, dynamic>>>
     >[
@@ -542,7 +609,7 @@ class ChatRepository {
     required String userId,
   }) {
     return _conversationsCollection.doc(conversationId).set(<String, dynamic>{
-      'unreadCountByUser.$userId': 0,
+      'unreadCountByUser': <String, dynamic>{userId: 0},
     }, SetOptions(merge: true));
   }
 
@@ -573,7 +640,7 @@ class ChatRepository {
     }
 
     await _conversationsCollection.doc(conversationId).set(<String, dynamic>{
-      'unreadCountByUser.$userId': 0,
+      'unreadCountByUser': <String, dynamic>{userId: 0},
     }, SetOptions(merge: true));
   }
 
@@ -629,30 +696,22 @@ class ChatRepository {
 
     if (!deletedMessage.estLu &&
         deletedMessage.destinataireId.trim().isNotEmpty) {
-      patch['unreadCountByUser.${deletedMessage.destinataireId}'] =
-          currentRecipientUnread > 0 ? currentRecipientUnread - 1 : 0;
+      patch['unreadCountByUser'] = <String, dynamic>{
+        deletedMessage.destinataireId: currentRecipientUnread > 0
+            ? currentRecipientUnread - 1
+            : 0,
+      };
     }
 
     await conversationRef.set(patch, SetOptions(merge: true));
   }
 
   Future<void> deleteConversation(String conversationId) async {
+    // Firestore rules intentionally prohibit a participant from deleting
+    // messages authored by the other participant. Deleting the conversation
+    // document triggers `cleanupDeletedConversationMessages` server-side to
+    // purge the subcollection cleanly.
     final conversationRef = _conversationsCollection.doc(conversationId);
-    final messagesRef = conversationRef.collection('messages');
-
-    while (true) {
-      final snapshot = await messagesRef.limit(_messageWriteBatchLimit).get();
-      if (snapshot.docs.isEmpty) {
-        break;
-      }
-
-      final batch = _firestore.batch();
-      for (final doc in snapshot.docs) {
-        batch.delete(doc.reference);
-      }
-      await batch.commit();
-    }
-
     await conversationRef.delete();
   }
 
@@ -665,7 +724,7 @@ class ChatRepository {
       if (data == null) {
         return null;
       }
-      return AppUser.fromMap(data);
+      return AppUser.fromPublicProfile(data);
     });
   }
 
@@ -688,13 +747,15 @@ class ChatRepository {
   static Map<String, dynamic> buildUserSnapshot(AppUser user) {
     final organization = _resolveUserOrganization(user);
 
+    // Private contact fields (`email`, `phone`) must never be copied into
+    // `contact_intakes` snapshots because `targetUid` has read access to the
+    // intake document.
     return <String, dynamic>{
       'uid': user.uid,
       'nom': user.nom,
       'displayName': user.nom,
       'role': user.role,
       'photoProfil': user.photoProfil,
-      if (user.email.trim().isNotEmpty) 'email': user.email.trim(),
       'organisation': ?organization,
     };
   }

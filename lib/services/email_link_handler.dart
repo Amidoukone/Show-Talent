@@ -5,6 +5,7 @@ import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/auth/password_reset_flow.dart';
 import 'package:adfoot/utils/auth_error_mapper.dart';
+import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +15,7 @@ import '../config/app_routes.dart';
 import '../config/app_environment.dart';
 import '../utils/email_action_link_parser.dart';
 import '../utils/video_share_links.dart';
+
 import 'package:adfoot/services/app_logger.dart';
 
 /// Handles Firebase email verification links and password reset links.
@@ -98,7 +100,9 @@ class EmailLinkHandler {
           onTimeout: () => null,
         );
         if (initialUri != null) {
-          await _handle(initialUri);
+          // Claim the action now, but let bootstrap mount the navigator while
+          // Firebase validates the code.
+          unawaited(_dispatch(initialUri));
         }
       } on PlatformException catch (e) {
         _logIssue(
@@ -117,7 +121,7 @@ class EmailLinkHandler {
       _sub = _appLinks!.uriLinkStream.listen(
         (Uri? uri) {
           if (uri != null) {
-            unawaited(_handle(uri));
+            unawaited(_dispatch(uri));
           }
         },
         onError: (Object error, StackTrace stackTrace) {
@@ -142,14 +146,26 @@ class EmailLinkHandler {
     }
   }
 
+  static Future<void> _dispatch(Uri link) async {
+    try {
+      await _handle(link);
+    } catch (error, stack) {
+      _logIssue(
+        'Unable to handle incoming app link',
+        error: error,
+        stackTrace: stack,
+      );
+    }
+  }
+
   static Future<bool> _handle(Uri link) async {
     final videoId = VideoShareLinks.extractVideoId(link);
     if (videoId != null) {
-      return _handleVideoShareLink(videoId, link);
+      return _handleVideoShareLink(videoId);
     }
 
     if (link.scheme != 'https' || !_allowedHosts.contains(link.host)) {
-      _logDebug('EmailLinkHandler ignored link with unsupported host: $link');
+      _logDebug('EmailLinkHandler ignored an unsupported link.');
       return false;
     }
 
@@ -162,7 +178,7 @@ class EmailLinkHandler {
     }
 
     if (mode != 'verifyEmail' || oob == null || oob.isEmpty) {
-      _logDebug('EmailLinkHandler ignored unrelated link: $link');
+      _logDebug('EmailLinkHandler ignored an unrelated link.');
       return false;
     }
 
@@ -177,10 +193,33 @@ class EmailLinkHandler {
 
       final user = _authSessionService.currentUser;
       if (user != null && user.emailVerified) {
-        await _authSessionService.finalizeCurrentVerifiedSession(
-          updateLastLogin: true,
-          signOutOnInvalid: true,
+        final snapshot = await _authSessionService
+            .finalizeCurrentVerifiedSession(
+              updateLastLogin: true,
+              signOutOnInvalid: true,
+            );
+        if (Get.isRegistered<UserController>()) {
+          await Get.find<UserController>().applyResolvedSessionSnapshot(
+            snapshot,
+          );
+        } else {
+          await _navigateWhenReady(
+            () => Get.offAllNamed(snapshot.destination.routeName),
+          );
+        }
+      } else if (user == null) {
+        await _openLoginWithNotice(
+          titleKey: 'verifyEmailVerifiedNoticeTitle',
+          messageKey: 'verifyEmailVerifiedNoticeMessage',
+          kind: 'success',
         );
+      } else {
+        await _navigateWhenReady(() {
+          AdFeedback.info(
+            'verifyEmailVerifiedNoticeTitle'.tr,
+            'verifyEmailVerifiedNoticeMessage'.tr,
+          );
+        });
       }
 
       _emitVerified();
@@ -195,10 +234,18 @@ class EmailLinkHandler {
       // error again, which is the far cheaper failure of the two.
       _handledOobCodes.remove(oob);
       _logIssue('verifyEmail link refused (${e.code})', error: e);
+      await _showLinkNoticeOrLogin(
+        titleKey: 'verifyEmailLinkRefusedTitle',
+        message: AuthErrorMapper.toMessage(e),
+      );
       return false;
     } catch (e) {
       _handledOobCodes.remove(oob);
       _logIssue('verifyEmail link failed unexpectedly', error: e);
+      await _showLinkNoticeOrLogin(
+        titleKey: 'verifyEmailLinkRefusedTitle',
+        messageKey: 'authUnexpectedErrorMessage',
+      );
       return false;
     }
   }
@@ -233,7 +280,11 @@ class EmailLinkHandler {
     try {
       // The address the code belongs to, so the screen can name the account
       // being changed instead of asking for a password in the abstract.
-      final email = await FirebaseAuth.instance.verifyPasswordResetCode(oob);
+      // Bounded because Firebase Auth calls do not time out on stalled mobile
+      // sockets, which would otherwise strand the cold-start splash screen.
+      final email = await FirebaseAuth.instance
+          .verifyPasswordResetCode(oob)
+          .timeout(const Duration(seconds: 20));
 
       final opened = await _navigateWhenReady(
         () => Get.offAllNamed(
@@ -262,8 +313,8 @@ class EmailLinkHandler {
       // must not burn the link for a second tap.
       _handledOobCodes.remove(oob);
       _logIssue('resetPassword link refused (${e.code})', error: e);
-      await _openLoginWithNotice(
-        title: 'emailLinkResetRefusedTitle'.tr,
+      await _showLinkNoticeOrLogin(
+        titleKey: 'emailLinkResetRefusedTitle',
         message: AuthErrorMapper.toMessage(e),
       );
       return false;
@@ -271,25 +322,60 @@ class EmailLinkHandler {
       PasswordResetFlow.end();
       _handledOobCodes.remove(oob);
       _logIssue('resetPassword link failed unexpectedly', error: e);
-      await _openLoginWithNotice(
-        title: 'emailLinkResetRefusedTitle'.tr,
-        message: 'emailLinkResetOpenFailedMessage'.tr,
+      await _showLinkNoticeOrLogin(
+        titleKey: 'emailLinkResetRefusedTitle',
+        messageKey: 'emailLinkResetOpenFailedMessage',
       );
       return false;
     }
   }
 
-  static Future<bool> _openLoginWithNotice({
-    required String title,
-    required String message,
+  /// Shows link feedback in place when a signed-in user already has an active
+  /// session so a refused link never strands them on LoginScreen without
+  /// signing out; otherwise routes to LoginScreen with the notice attached.
+  static Future<bool> _showLinkNoticeOrLogin({
+    required String titleKey,
+    String? message,
+    String? messageKey,
+    String kind = 'error',
   }) {
+    if (_authSessionService.currentUser != null) {
+      return _navigateWhenReady(() {
+        final resolvedTitle = titleKey.tr;
+        final resolvedMessage = message ?? (messageKey?.tr ?? '');
+        if (kind == 'success') {
+          AdFeedback.success(resolvedTitle, resolvedMessage);
+        } else if (kind == 'info') {
+          AdFeedback.info(resolvedTitle, resolvedMessage);
+        } else {
+          AdFeedback.error(resolvedTitle, resolvedMessage);
+        }
+      });
+    }
+
+    return _openLoginWithNotice(
+      titleKey: titleKey,
+      message: message,
+      messageKey: messageKey,
+      kind: kind,
+    );
+  }
+
+  static Future<bool> _openLoginWithNotice({
+    required String titleKey,
+    String? message,
+    String? messageKey,
+    String kind = 'error',
+  }) {
+    // Evaluate `.tr` inside `_navigateWhenReady` so `GetMaterialApp` has
+    // already registered `VideoUiTranslations` on cold starts.
     return _navigateWhenReady(
       () => Get.offAllNamed(
         AppRoutes.login,
         arguments: <String, dynamic>{
-          'sessionNoticeTitle': title,
-          'sessionNoticeMessage': message,
-          'sessionNoticeKind': 'error',
+          'sessionNoticeTitle': titleKey.tr,
+          'sessionNoticeMessage': message ?? (messageKey?.tr ?? ''),
+          'sessionNoticeKind': kind,
         },
       ),
     );
@@ -315,18 +401,17 @@ class EmailLinkHandler {
     return false;
   }
 
-  static Future<bool> _handleVideoShareLink(String videoId, Uri link) async {
-    final key = link.replace(queryParameters: null, fragment: null).toString();
+  static Future<bool> _handleVideoShareLink(String videoId) async {
     final now = DateTime.now();
     final lastAt = _lastVideoLinkAt;
-    if (_lastVideoLinkKey == key &&
+    if (_lastVideoLinkKey == videoId &&
         lastAt != null &&
         now.difference(lastAt) < const Duration(seconds: 2)) {
-      _logDebug('EmailLinkHandler ignored duplicate video share link: $link');
+      _logDebug('EmailLinkHandler ignored a duplicate video share link.');
       return false;
     }
 
-    _lastVideoLinkKey = key;
+    _lastVideoLinkKey = videoId;
     _lastVideoLinkAt = now;
 
     final routeArguments = <String, dynamic>{
@@ -351,9 +436,11 @@ class EmailLinkHandler {
           routeArguments: routeArguments,
         );
       } else {
-        Get.offAllNamed(
-          snapshot.destination.routeName,
-          arguments: routeArguments,
+        return await _navigateWhenReady(
+          () => Get.offAllNamed(
+            snapshot.destination.routeName,
+            arguments: routeArguments,
+          ),
         );
       }
 
@@ -364,20 +451,15 @@ class EmailLinkHandler {
         error: e,
         stackTrace: stack,
       );
-      _openMainWithVideoArguments(routeArguments);
-      return true;
+      // Let the normal session gate choose a destination after a failure.
+      await _navigateWhenReady(() {
+        if (!PasswordResetFlow.isInProgress &&
+            Get.currentRoute != AppRoutes.splash) {
+          Get.offAllNamed(AppRoutes.splash);
+        }
+      });
+      return false;
     }
-  }
-
-  static void _openMainWithVideoArguments(Map<String, dynamic> arguments) {
-    // Same reasoning as the reset path: wait for a navigator rather than
-    // guess at one. This is the fallback taken when session resolution failed,
-    // so it is the branch most likely to run during a cold start.
-    unawaited(
-      _navigateWhenReady(
-        () => Get.offAllNamed(AppRoutes.main, arguments: arguments),
-      ),
-    );
   }
 
   /// Forgets what this session handled, without going deaf.

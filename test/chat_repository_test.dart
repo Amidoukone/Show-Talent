@@ -1,3 +1,4 @@
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'dart:io';
 
 import 'package:adfoot/l10n/video_ui_translations.dart';
@@ -23,6 +24,71 @@ void main() {
   tearDown(() {
     Get.clearTranslations();
     Get.reset();
+  });
+
+  test('ordinary adults can write to support only when mediation is enabled', () async {
+    final db = FakeFirebaseFirestore();
+    await db.collection('config').doc('messaging').set({'mediatedOnly':true, 'supportUids':['support']});
+    final policy = MessagingPolicyService()..reset();
+    addTearDown(policy.reset);
+    expect(policy.cached.canOpenConversationWith('player'), isFalse);
+    for (final id in ['player', 'club']) {
+      await db.collection('public_profiles').doc(id).set({'allowMessages':true});
+    }
+    final repo = ChatRepository(firestore:db);
+    expect(await repo.canSendMessage(senderId:'player', recipientId:'club'), isFalse);
+    expect(await repo.canSendMessage(senderId:'player', recipientId:'support'), isTrue);
+    expect(await repo.canSendMessage(senderId:'support', recipientId:'player'), isTrue);
+  });
+
+  test('createOrGetConversation snapshots both names so support can identify '
+      'a sender who has no public profile yet', () async {
+    final db = FakeFirebaseFirestore();
+    final repo = ChatRepository(firestore: db);
+
+    final conversationId = await repo.createOrGetConversation(
+      currentUserId: 'player',
+      otherUserId: 'adfoot-support',
+      currentUserName: 'Awa Traoré',
+      otherUserName: 'Adfoot Support',
+    );
+
+    final stored = await db.collection('conversations').doc(conversationId).get();
+    expect(stored.data()?['participantNames'], <String, String>{
+      'player': 'Awa Traoré',
+      'adfoot-support': 'Adfoot Support',
+    });
+
+    // Calling again for the same pair must not overwrite the snapshot with
+    // a blank one -- the conversation already exists, so the names are never
+    // re-read from here.
+    final secondCall = await repo.createOrGetConversation(
+      currentUserId: 'player',
+      otherUserId: 'adfoot-support',
+    );
+    expect(secondCall, conversationId);
+    final afterSecondCall = await db
+        .collection('conversations')
+        .doc(conversationId)
+        .get();
+    expect(afterSecondCall.data()?['participantNames'], <String, String>{
+      'player': 'Awa Traoré',
+      'adfoot-support': 'Adfoot Support',
+    });
+  });
+
+  test('createOrGetConversation omits participantNames entirely when no name '
+      'was supplied, instead of writing blank entries', () async {
+    final db = FakeFirebaseFirestore();
+    final repo = ChatRepository(firestore: db);
+
+    final conversationId = await repo.createOrGetConversation(
+      currentUserId: 'player',
+      otherUserId: 'adfoot-support',
+    );
+
+    final stored = await db.collection('conversations').doc(conversationId).get();
+    expect(stored.data()?.containsKey('participantNames'), isFalse);
   });
 
   test('conversation id is deterministic and order-independent', () {
@@ -130,8 +196,12 @@ void main() {
       expect(
         repository,
         contains(
-          "patch['unreadCountByUser.\${deletedMessage.destinataireId}']",
+          "patch['unreadCountByUser'] = <String, dynamic>{",
         ),
+      );
+      expect(
+        repository,
+        isNot(contains("'unreadCountByUser.")),
       );
     },
   );
@@ -148,13 +218,13 @@ void main() {
     expect(repository, contains('await conversationRef.delete();'));
   });
 
-  test('chat repository stores admin-readable user snapshots', () {
+  test('chat repository stores admin-readable user snapshots without private email', () {
     final repository = File(
       'lib/services/chat/chat_repository.dart',
     ).readAsStringSync();
 
     expect(repository, contains("'displayName': user.nom"));
-    expect(repository, contains("'email': user.email.trim()"));
+    expect(repository, isNot(contains("'email': user.email.trim()")));
     expect(repository, contains("'organisation': ?organization"));
     expect(repository, contains('_resolveUserOrganization(AppUser user)'));
   });

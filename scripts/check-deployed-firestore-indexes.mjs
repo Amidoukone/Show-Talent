@@ -118,8 +118,17 @@ function resolveCredentialsPath(args, projectId) {
   );
 }
 
-async function getAccessToken(credentialsPath) {
+async function getAccessToken(credentialsPath, expectedProjectId) {
   const serviceAccount = await readJsonFile(credentialsPath, 'service account');
+  if (
+    expectedProjectId &&
+    serviceAccount.project_id &&
+    serviceAccount.project_id !== expectedProjectId
+  ) {
+    throw new Error(
+      `Service account project mismatch: expected ${expectedProjectId}, got ${serviceAccount.project_id} (${credentialsPath}).`,
+    );
+  }
   const credential = cert(serviceAccount);
   const token = await credential.getAccessToken();
   if (!token?.access_token) {
@@ -200,20 +209,27 @@ async function listDeployedIndexes(projectId, accessToken) {
  * bug report.
  */
 async function listTtlStates(projectId, accessToken) {
-  const url =
+  const base =
     `https://firestore.googleapis.com/v1/projects/${projectId}` +
     '/databases/(default)/collectionGroups/-/fields' +
     `?filter=${encodeURIComponent('ttlConfig:*')}`;
 
   const states = new Map();
-  const page = await fetchJson(url, accessToken);
+  let pageToken = '';
+  do {
+    const url = pageToken
+      ? `${base}&pageToken=${encodeURIComponent(pageToken)}`
+      : base;
+    const page = await fetchJson(url, accessToken);
 
-  for (const field of page.fields ?? []) {
-    const name = String(field.name ?? '');
-    const collection = deployedCollectionGroup(name.replace('/fields/', '/indexes/'));
-    const fieldPath = name.split('/fields/')[1] || '<unknown>';
-    states.set(`${collection}/${fieldPath}`, field.ttlConfig?.state ?? 'UNKNOWN');
-  }
+    for (const field of page.fields ?? []) {
+      const name = String(field.name ?? '');
+      const collection = deployedCollectionGroup(name.replace('/fields/', '/indexes/'));
+      const fieldPath = name.split('/fields/')[1] || '<unknown>';
+      states.set(`${collection}/${fieldPath}`, field.ttlConfig?.state ?? 'UNKNOWN');
+    }
+    pageToken = page.nextPageToken ?? '';
+  } while (pageToken);
 
   return states;
 }
@@ -235,7 +251,7 @@ async function main() {
   const config = await readJsonFile(configPath, 'mobile config');
   const projectId = requireConfigValue(config, 'FIREBASE_PROJECT_ID', configPath);
   const credentialsPath = resolveCredentialsPath(args, projectId);
-  const accessToken = await getAccessToken(credentialsPath);
+  const accessToken = await getAccessToken(credentialsPath, projectId);
 
   const localFile = await readJsonFile(
     path.join(repoRoot, 'firestore.indexes.json'),

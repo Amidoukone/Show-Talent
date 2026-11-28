@@ -56,6 +56,20 @@ void main() {
     );
   });
 
+  test('les statuts qui attendent une date de fin sont les memes', () {
+    // La liste serveur decide ce que l'examen d'une piece doit couvrir : un
+    // statut qui attend une date de fin fait entrer cette date dans
+    // l'approbation. Si les deux cotes divergeaient, le mobile annoncerait un
+    // statut verifie que la projection refuserait de publier, ou l'inverse.
+    expect(
+      _codesFrom(server, 'CONTRACT_STATUS_CODES_EXPECTING_END_DATE'),
+      ContractStatus.values
+          .where((status) => status.expectsEndDate)
+          .map((status) => status.code)
+          .toList(),
+    );
+  });
+
   test('the club level codes are identical', () {
     expect(
       _codesFrom(server, 'CLUB_LEVEL_CODES'),

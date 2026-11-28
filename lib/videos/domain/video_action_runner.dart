@@ -260,15 +260,17 @@ class VideoActionRunner extends ChangeNotifier {
     required String currentUserId,
     required bool isAlreadyFollowing,
   }) async {
+    final targetUid = video.subjectUid;
     if (currentUserId.isEmpty ||
-        video.uid == currentUserId ||
+        targetUid.isEmpty ||
+        targetUid == currentUserId ||
         isAlreadyFollowing) {
       return false;
     }
 
     final success = await _guard(
       VideoAction.follow,
-      () => followController.followUser(currentUserId, video.uid),
+      () => followController.followUser(currentUserId, targetUid),
     );
 
     if (success == null) return false;

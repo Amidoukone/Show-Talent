@@ -15,6 +15,7 @@ import 'package:adfoot/screens/opportunities_screen.dart';
 import 'package:adfoot/screens/profile_screen.dart';
 import 'package:adfoot/screens/terms_acceptance_screen.dart';
 import 'package:adfoot/models/user.dart';
+import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/legal/terms_acceptance_service.dart';
 import 'package:adfoot/services/notification_route.dart';
 import 'package:adfoot/utils/account_role_policy.dart';
@@ -23,6 +24,7 @@ import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
+import 'package:adfoot/widgets/ad_pitch_touchline.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -36,11 +38,13 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   int _selectedIndex = 0;
+  String? _onboardedUid;
   bool _isOnline = true;
   bool _hasHandledArguments = false;
 
   StreamSubscription<bool>? _connectivitySub;
   StreamSubscription<NotificationRoute>? _notificationRouteSub;
+  StreamSubscription<AppUser?>? _userChangesSub;
 
   final TermsAcceptanceService _termsService = TermsAcceptanceService();
 
@@ -52,6 +56,8 @@ class _MainScreenState extends State<MainScreen> {
   /// The remote value only ever tightens the requirement, and it arrives a
   /// moment later.
   TermsConfig _termsConfig = TermsConfig.bundled;
+  bool _termsConfigLoaded = false;
+  NotificationRoute? _deferredNotificationRoute;
 
   final UserController userController = Get.find<UserController>();
   final ChatController chatController = Get.find<ChatController>();
@@ -84,6 +90,7 @@ class _MainScreenState extends State<MainScreen> {
     switch (index) {
       case _opportunitiesDestination:
         return OpportunitiesScreen(
+          key: ValueKey<bool>(isOpportunityPublisherRole(user.role)),
           initialTab: _opportunitiesTab,
           tabRequestSerial: _opportunitiesTabSerial,
           showTalentSearch: isOpportunityPublisherRole(user.role),
@@ -136,8 +143,12 @@ class _MainScreenState extends State<MainScreen> {
     super.initState();
     _listenConnectivity();
     _listenNotificationRoutes();
+    _userChangesSub = userController.userChanges.listen((_) {
+      _flushDeferredNotificationRoute();
+    });
     unawaited(userController.ensureCurrentUserHydrated());
     unawaited(_refreshTermsConfig());
+    unawaited(MessagingPolicyService().fetch());
   }
 
   /// Picks up a terms version raised server-side since this build shipped.
@@ -147,21 +158,46 @@ class _MainScreenState extends State<MainScreen> {
   /// build defined it rather than closing it on everyone.
   Future<void> _refreshTermsConfig() async {
     final config = await _termsService.fetchConfig();
-    if (!mounted || config.requiredVersion == _termsConfig.requiredVersion) {
+    if (!mounted) {
       return;
     }
-    setState(() => _termsConfig = config);
+    final changed = config.requiredVersion != _termsConfig.requiredVersion;
+    _termsConfigLoaded = true;
+    if (changed) {
+      setState(() => _termsConfig = config);
+    }
+    _flushDeferredNotificationRoute();
   }
 
   Future<void> _acceptTerms() async {
     await userController.acceptTerms(_termsConfig.requiredVersion);
+    _flushDeferredNotificationRoute();
   }
 
   @override
   void dispose() {
     _connectivitySub?.cancel();
     _notificationRouteSub?.cancel();
+    _userChangesSub?.cancel();
     super.dispose();
+  }
+
+  void _flushDeferredNotificationRoute() {
+    final deferred = _deferredNotificationRoute;
+    if (!mounted || deferred == null) {
+      return;
+    }
+    final currentAppUser = userController.user;
+    if (currentAppUser == null ||
+        !_termsConfigLoaded ||
+        !_termsConfig.isSatisfiedBy(currentAppUser.acceptedTermsVersion)) {
+      return;
+    }
+    _deferredNotificationRoute = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _openNotificationRoute(deferred);
+    });
   }
 
   /// Turns a tapped notification into a destination.
@@ -188,7 +224,14 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   void _openNotificationRoute(NotificationRoute route) {
-    if (!mounted) return;
+    if (!mounted || !route.isActionable) return;
+    final currentAppUser = userController.user;
+    if (currentAppUser == null ||
+        !_termsConfigLoaded ||
+        !_termsConfig.isSatisfiedBy(currentAppUser.acceptedTermsVersion)) {
+      _deferredNotificationRoute = route;
+      return;
+    }
 
     switch (route.destination) {
       case NotificationDestination.none:
@@ -209,10 +252,13 @@ class _MainScreenState extends State<MainScreen> {
         }
         unawaited(Get.to(() => ProfileScreen(uid: uid, isReadOnly: false)));
       case NotificationDestination.offers:
+        Navigator.of(context).popUntil((navRoute) => navRoute.isFirst);
         _openOpportunities(tab: 0);
       case NotificationDestination.events:
+        Navigator.of(context).popUntil((navRoute) => navRoute.isFirst);
         _openOpportunities(tab: 1);
       case NotificationDestination.conversations:
+        Navigator.of(context).popUntil((navRoute) => navRoute.isFirst);
         _selectTab(_chatTab);
     }
   }
@@ -731,6 +777,13 @@ class _MainScreenState extends State<MainScreen> {
         );
       }
 
+      if (_onboardedUid != appUser.uid) {
+        _onboardedUid = appUser.uid;
+        if (_selectedIndex == _homeTab && appUser.shouldShowAdvancedSection &&
+            appUser.needsProfileSubmission) {
+          _selectedIndex = _profileTab;
+        }
+      }
       return Scaffold(
         body: _destination(_selectedIndex, appUser),
         bottomNavigationBar: SafeArea(
@@ -767,21 +820,7 @@ class _MainScreenState extends State<MainScreen> {
                     // fading to a barely-there off-white at both ends -- the
                     // same restraint as the Publier button's fringe, not a
                     // literal painted line.
-                    Container(
-                      height: 1.2,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: <Color>[
-                            AdColors.onSurface.withValues(alpha: 0),
-                            AdColors.onSurface.withValues(alpha: 0.3),
-                            AdColors.brand.withValues(alpha: 0.45),
-                            AdColors.onSurface.withValues(alpha: 0.3),
-                            AdColors.onSurface.withValues(alpha: 0),
-                          ],
-                          stops: const <double>[0, 0.22, 0.5, 0.78, 1],
-                        ),
-                      ),
-                    ),
+                    const AdPitchTouchline(),
                     _NavBarTextScale(
                       child: BottomNavigationBar(
                         backgroundColor: Colors.transparent,

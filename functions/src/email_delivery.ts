@@ -249,6 +249,7 @@ type InviteEmailInput = {
   to: string;
   displayName: string;
   passwordSetupLink: string;
+  emailVerificationLink?: string | null;
   /** True when this is a re-send rather than a first invitation. */
   resend?: boolean;
 };
@@ -278,11 +279,15 @@ function buildInviteEmail(
     "Votre accès Adfoot — nouveau lien" :
     "Votre compte Adfoot est prêt";
 
-  const intro = input.resend ?
+  let intro = input.resend ?
     "Voici un nouveau lien pour définir le mot de passe de votre compte " +
       "Adfoot." :
     "Un compte Adfoot vient d’être créé pour vous. Il ne reste qu’à " +
       "définir votre mot de passe.";
+  if (input.emailVerificationLink) {
+    intro = "Pour accéder à votre compte Adfoot, validez d’abord votre " +
+      "adresse e-mail, puis définissez votre mot de passe.";
+  }
 
   const text = [
     greeting,
@@ -294,6 +299,10 @@ function buildInviteEmail(
     `Conditions : ${TERMS_URL}`,
     `Confidentialité : ${PRIVACY_URL}`,
     "",
+    ...(input.emailVerificationLink ? [
+      "1. Valider mon adresse e-mail", input.emailVerificationLink, "",
+      "2. Définir mon mot de passe",
+    ] : []),
     input.passwordSetupLink,
     "",
     "Ce lien est valable une heure. Passé ce délai, utilisez « Mot de " +
@@ -315,6 +324,10 @@ function buildInviteEmail(
       "conditions d’utilisation et la politique de confidentialité.</p>",
     `<p><a href="${TERMS_URL}">Conditions d’utilisation</a> · ` +
       `<a href="${PRIVACY_URL}">Politique de confidentialité</a></p>`,
+    ...(input.emailVerificationLink ? [
+      `<p><a href="${escapeHtml(input.emailVerificationLink)}">` +
+        "Valider mon adresse e-mail</a></p>",
+    ] : []),
     "<p style=\"margin:24px 0\">" +
       `<a href="${escapeHtml(input.passwordSetupLink)}" ` +
       "style=\"background:#e2001a;color:#ffffff;text-decoration:none;" +
@@ -391,9 +404,12 @@ async function sendAccountInviteEmail(
     // Logs Viewer, and an invitation log would otherwise become a list of
     // every member's e-mail. The Firestore write already records who was
     // invited, gated by rules.
+    // "message" would collide with the key firebase-functions' own logger
+    // synthesizes for the first argument (a stack trace, here), silently
+    // discarding the real SMTP error instead of logging it.
     logger.error("account invite e-mail failed", {
       event: "account_invite_email_failed",
-      message: error instanceof Error ? error.message : String(error),
+      errorMessage: error instanceof Error ? error.message : String(error),
     });
 
     // A transport that failed may be holding a poisoned connection pool —
@@ -480,7 +496,7 @@ async function sendOperationsEmail(input: {
   } catch (error) {
     logger.error("operations e-mail failed", {
       event: `${input.event}_failed`,
-      message: error instanceof Error ? error.message : String(error),
+      errorMessage: error instanceof Error ? error.message : String(error),
     });
 
     cachedTransporter = null;

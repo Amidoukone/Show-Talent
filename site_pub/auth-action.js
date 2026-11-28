@@ -155,7 +155,7 @@
       return "Le mot de passe est trop faible. Utilisez au moins 6 caractères.";
     }
     if (code.indexOf("API_KEY_INVALID") >= 0) {
-      return "La configuration Firebase de cette page est invalide.";
+      return "Ce lien ne permet pas de traiter votre demande. Contactez l’équipe Adfoot.";
     }
     return "L'opération a échoué. Vérifiez le lien puis réessayez.";
   }
@@ -170,11 +170,8 @@
   function configureLinks() {
     if (hintNode) hintNode.hidden = true;
     if (metaNode) {
-      metaNode.textContent =
-        "Environnement : " +
-        window.location.host +
-        " | Action: " +
-        (isReset ? "resetPassword" : "verifyEmail");
+      metaNode.textContent = isReset ?
+        "Création de votre mot de passe" : "Validation de votre adresse e-mail";
     }
   }
 
@@ -202,6 +199,8 @@
   }
 
   function initReset(params) {
+    var resetBusy = false;
+    var resetCompleted = false;
     var apiKey = params.apiKey;
     var oobCode = params.oobCode;
     if (!oobCode) {
@@ -236,6 +235,7 @@
     if (resetForm) {
       resetForm.addEventListener("submit", function (event) {
         event.preventDefault();
+        if (resetBusy || resetCompleted) return;
         var password = passwordNode ? passwordNode.value : "";
         var confirmation = confirmNode ? confirmNode.value : "";
 
@@ -258,6 +258,7 @@
           return;
         }
 
+        resetBusy = true;
         setBusy(true);
         setState("info", copy.initialTitle, copy.initialDescription, "Création du mot de passe...");
         firebaseRequest(
@@ -266,12 +267,16 @@
           apiKey
         )
           .then(function () {
+            resetCompleted = true;
+            if (passwordNode) passwordNode.value = "";
+            if (confirmNode) confirmNode.value = "";
             revealSuccess(copy.successTitle, copy.successDescription);
           })
           .catch(function (error) {
             setState("danger", copy.initialTitle, copy.initialDescription, userMessage(error));
           })
           .finally(function () {
+            resetBusy = false;
             setBusy(false);
           });
       });

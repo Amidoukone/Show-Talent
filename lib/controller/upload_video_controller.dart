@@ -124,14 +124,24 @@ class UploadVideoController extends GetxController {
   /// the flow continue and the server answer, because refusing to publish
   /// over one flaky Firestore read would be a worse bug than the one this
   /// prevents.
-  Future<VideoPublicationQuotaState> checkPublicationQuota() async {
-    final uid = _authSessionService.currentUid;
-    if (uid == null || uid.isEmpty) {
+  Future<VideoPublicationQuotaState> checkPublicationQuota({
+    String? subjectUid,
+  }) async {
+    final targetUid =
+        (subjectUid != null && subjectUid.trim().isNotEmpty)
+        ? subjectUid.trim()
+        : (declaredPlayerUid != null && declaredPlayerUid!.trim().isNotEmpty)
+        ? declaredPlayerUid!.trim()
+        : _authSessionService.currentUid;
+    if (targetUid == null || targetUid.isEmpty) {
       return VideoPublicationQuotaState.unknown;
     }
 
     try {
-      final published = await _uploadRepository.countPublishedVideos(uid);
+      final published = await _uploadRepository.countPublishedVideos(
+        targetUid,
+        requesterUid: _authSessionService.currentUid,
+      );
       return published >= VideoPublicationQuota.maxPublishedVideos
           ? VideoPublicationQuotaState.exhausted
           : VideoPublicationQuotaState.allowed;
@@ -413,6 +423,19 @@ class UploadVideoController extends GetxController {
   /* Upload principal                                                          */
   /* -------------------------------------------------------------------------- */
 
+  /// Le joueur concerne, quand un club depose sur l'un de ses joueurs.
+  ///
+  /// Pose par l'ecran d'effectif avant le choix du fichier, et renvoye tel
+  /// quel au serveur. Null dans le cas majoritaire ou le joueur depose sur
+  /// lui-meme, et c'est ce que le serveur attend : il resout alors le sujet
+  /// comme etant l'appelant.
+  ///
+  /// Le controleur ne verifie rien ici. Le rattachement confirme,
+  /// l'habilitation du club et la protection du mineur sont verifies par
+  /// `resolveUploadSubject` cote serveur, qui est le seul endroit ou ces
+  /// controles tiennent.
+  String? declaredPlayerUid;
+
   Future<void> uploadDirectly() async {
     if (isPreparing.value) {
       showInfoToast(VideoUiStrings.uploadPreparationInProgress);
@@ -483,6 +506,7 @@ class UploadVideoController extends GetxController {
               localFilePath: selectedVideo!.path,
               fileSizeBytes: fileSizeBytes,
               contentType: 'video/mp4',
+              playerUid: declaredPlayerUid,
             )
             .timeout(_sessionCreationTimeout);
       } on TimeoutException {
@@ -650,16 +674,29 @@ class UploadVideoController extends GetxController {
         );
         showInfoToast(VideoUiStrings.uploadCancelled);
       } else {
+        final failedSession = _activeSession;
+        final failedThumbPath =
+            _lastUploadedThumbPath ?? failedSession?.thumbnailPath;
         unawaited(
           _observability.logUploadFailure(
             stage: uploadStage.value.isNotEmpty ? uploadStage.value : 'upload',
-            sessionId: _activeSession?.sessionId,
+            sessionId: failedSession?.sessionId,
             code: _uploadFailureCode(e),
             error: e,
             stackTrace: stackTrace,
             metadata: _uploadDiagnostics(operation: operation),
           ),
         );
+        if (failedSession != null) {
+          await _uploadClient.clearPersistedSession();
+          await _deletePartialUpload(
+            failedSession.videoPath,
+            failedThumbPath ?? failedSession.thumbnailPath,
+          );
+          unawaited(
+            _uploadRepository.deleteAbandonedSession(failedSession.sessionId),
+          );
+        }
         showErrorToast(_toUserMessage(e));
       }
       isUploading(false);
@@ -862,17 +899,28 @@ class UploadVideoController extends GetxController {
       return;
     }
 
-    _cancelToken?.cancel('user-cancelled');
+    // Snapshot active paths and bump the operation serial BEFORE cancelling
+    // the HTTP token so uploadDirectly's catch/finally cannot race ahead,
+    // double-toast, or wipe _activeSession before partial cleanup runs.
+    final activeSession = _activeSession;
+    final activeThumbPath =
+        _lastUploadedThumbPath ?? activeSession?.thumbnailPath;
+    final activeToken = _cancelToken;
+    resetUploadState();
+
+    activeToken?.cancel('user-cancelled');
     await _uploadClient.clearPersistedSession();
 
-    if (_activeSession != null) {
+    if (activeSession != null) {
       await _deletePartialUpload(
-        _activeSession!.videoPath,
-        _lastUploadedThumbPath ?? _activeSession!.thumbnailPath,
+        activeSession.videoPath,
+        activeThumbPath ?? activeSession.thumbnailPath,
+      );
+      unawaited(
+        _uploadRepository.deleteAbandonedSession(activeSession.sessionId),
       );
     }
 
-    resetUploadState();
     showInfoToast(VideoUiStrings.uploadCancelled);
   }
 
@@ -895,6 +943,7 @@ class UploadVideoController extends GetxController {
     _cancelToken = null;
     _activeSession = null;
     _lastUploadedThumbPath = null;
+    declaredPlayerUid = null;
   }
 
   Map<String, dynamic> _uploadDiagnostics({required int operation}) {
@@ -973,6 +1022,7 @@ class UploadVideoController extends GetxController {
       session.videoPath,
       _lastUploadedThumbPath ?? session.thumbnailPath,
     );
+    unawaited(_uploadRepository.deleteAbandonedSession(session.sessionId));
     _lastUploadedThumbPath = null;
   }
 }

@@ -31,8 +31,10 @@ const CONTACT_INTAKE_PARTICIPANT_FEEDBACK_STATUSES = new Set([
   "issue_reported",
 ]);
 
-function normalizeAgencyFollowUpStatus(rawStatus: string): string {
+function parseAgencyFollowUpStatus(rawStatus: string): string | null {
   switch (rawStatus.trim().toLowerCase()) {
+  case "new":
+    return "new";
   case "reviewing":
     return "reviewing";
   case "in_progress":
@@ -42,10 +44,13 @@ function normalizeAgencyFollowUpStatus(rawStatus: string): string {
     return "qualified";
   case "closed":
     return "closed";
-  case "new":
   default:
-    return "new";
+    return null;
   }
+}
+
+function normalizeAgencyFollowUpStatus(rawStatus: string): string {
+  return parseAgencyFollowUpStatus(rawStatus) ?? "new";
 }
 
 function agencyFollowUpLabel(status: string): string {
@@ -64,7 +69,7 @@ function agencyFollowUpLabel(status: string): string {
   }
 }
 
-function normalizeParticipantFeedbackStatus(rawStatus: string): string {
+function parseParticipantFeedbackStatus(rawStatus: string): string | null {
   switch (rawStatus.trim().toLowerCase()) {
   case "discussion_started":
   case "discussion started":
@@ -85,9 +90,14 @@ function normalizeParticipantFeedbackStatus(rawStatus: string): string {
     return "issue_reported";
   case "no_response":
   case "no response":
-  default:
     return "no_response";
+  default:
+    return null;
   }
+}
+
+function normalizeParticipantFeedbackStatus(rawStatus: string): string {
+  return parseParticipantFeedbackStatus(rawStatus) ?? "no_response";
 }
 
 function recommendedFollowUpStatusFromFeedback(status: string): string {
@@ -303,7 +313,6 @@ async function buildUserSnapshot(uid: string): Promise<Record<string, string>> {
     prenom: firstName,
     nom: lastName,
     role: readString(data, "role"),
-    email: readString(data, "email"),
     organisation: organization,
     photoProfil: readString(data, "photoProfil"),
   })) {
@@ -351,7 +360,10 @@ async function recoverMissingContactIntakeFromConversation({
   }
 
   const linkedIntakeId = readString(conversationData, "contactIntakeId");
-  if (linkedIntakeId && linkedIntakeId !== contactIntakeId) {
+  if (!linkedIntakeId || linkedIntakeId.includes("/")) {
+    return null;
+  }
+  if (linkedIntakeId !== contactIntakeId) {
     const linkedIntakeRef = db.collection("contact_intakes").doc(linkedIntakeId);
     const linkedIntakeSnap = await linkedIntakeRef.get();
     if (linkedIntakeSnap.exists) {
@@ -361,6 +373,7 @@ async function recoverMissingContactIntakeFromConversation({
         conversationId,
       };
     }
+    return null;
   }
 
   const requesterCandidate = readString(conversationData, "initiatedByUid");
@@ -432,7 +445,11 @@ export const submitContactIntakeFeedback = onCall(
     const contactIntakeId =
       getString(request.data, "contactIntakeId") ||
       getString(request.data, "id");
-    if (!contactIntakeId) {
+    if (
+      !contactIntakeId ||
+      contactIntakeId.length > 128 ||
+      contactIntakeId.includes("/")
+    ) {
       throw new HttpsError(
         "invalid-argument",
         "contactIntakeId est requis.",
@@ -444,8 +461,8 @@ export const submitContactIntakeFeedback = onCall(
       throw new HttpsError("invalid-argument", "status est requis.");
     }
 
-    const status = normalizeParticipantFeedbackStatus(rawStatus);
-    if (!CONTACT_INTAKE_PARTICIPANT_FEEDBACK_STATUSES.has(status)) {
+    const status = parseParticipantFeedbackStatus(rawStatus);
+    if (!status || !CONTACT_INTAKE_PARTICIPANT_FEEDBACK_STATUSES.has(status)) {
       throw new HttpsError(
         "invalid-argument",
         "Statut de retour invalide.",
@@ -455,6 +472,27 @@ export const submitContactIntakeFeedback = onCall(
     const note = getOptionalString(request.data, "note");
     const requestedConversationId =
       getOptionalString(request.data, "conversationId") ?? "";
+    if (
+      requestedConversationId.length > 128 ||
+      requestedConversationId.includes("/")
+    ) {
+      throw new HttpsError("invalid-argument", "conversationId invalide.");
+    }
+
+    const callerSnap = await db.collection("users").doc(uid).get();
+    const callerData = callerSnap.data();
+    if (
+      !callerSnap.exists ||
+      !callerData ||
+      callerData["authDisabled"] === true ||
+      callerData["estActif"] === false ||
+      callerData["isMinorProfile"] === true
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        "Action indisponible pour ce compte.",
+      );
+    }
     if (note && note.length > 500) {
       throw new HttpsError(
         "invalid-argument",
@@ -593,8 +631,8 @@ export const adminSetContactIntakeFollowUp = onCall(
       throw new HttpsError("invalid-argument", "status est requis.");
     }
 
-    const status = normalizeAgencyFollowUpStatus(rawStatus);
-    if (!CONTACT_INTAKE_FOLLOW_UP_STATUSES.has(status)) {
+    const status = parseAgencyFollowUpStatus(rawStatus);
+    if (!status || !CONTACT_INTAKE_FOLLOW_UP_STATUSES.has(status)) {
       throw new HttpsError(
         "invalid-argument",
         "Statut de suivi invalide. Valeurs : new, reviewing, in_progress, qualified, closed.",

@@ -93,10 +93,9 @@ class VideoNetworkTuningController {
 
   /// What playback assumes before the first measurement lands.
   ///
-  /// Deliberately `medium`, never `high`: the first videos of a session would
-  /// otherwise be requested at the heaviest rendition on no evidence at all.
+  /// Reserve the connection for the first player until throughput is known.
   static const NetworkProfile bootstrapProfile = NetworkProfile(
-    tier: NetworkProfileTier.medium,
+    tier: NetworkProfileTier.low,
     hasConnection: true,
   );
 
@@ -110,7 +109,7 @@ class VideoNetworkTuningController {
   int _requestToken = 0;
   bool _initialized = false;
 
-  VideoNetworkTuning _tuning = _tuningFor(NetworkProfileTier.medium);
+  VideoNetworkTuning _tuning = _tuningFor(NetworkProfileTier.low);
 
   NetworkProfile? get profile => _profile;
   VideoNetworkTuning get tuning => _tuning;

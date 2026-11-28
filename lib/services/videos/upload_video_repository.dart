@@ -68,30 +68,78 @@ class UploadVideoRepository {
         .map((doc) => UploadVideoProcessingState.fromData(doc.data()));
   }
 
-  /// Combien de vidéos publiées ce compte détient déjà.
+  /// Combien de vidéos publiées ce joueur sujet détient déjà (propres + club).
   ///
-  /// Une agrégation `count()`, pas une lecture de documents : le coût est
-  /// celui d'une poignée de documents lus, quel que soit le nombre réel, et
-  /// aucune donnée vidéo ne traverse le réseau.
-  ///
-  /// `status == 'ready'` est le miroir fidèle de `isPublicPlayerVideo()`
-  /// (functions/src/upload_session.ts) pour un compte joueur : une vidéo
-  /// masquée ou retirée par la modération voit `adminSetVideoStatus` écrire
-  /// `hidden`/`removed` dans `status` lui-même, elle sort donc du compte des
-  /// deux côtés.
-  ///
-  /// Les règles Firestore acceptent cette requête telle quelle : le filtre
-  /// `uid == <appelant>` satisfait la troisième branche de `canReadVideo()`.
-  Future<int> countPublishedVideos(String uid) async {
-    final snapshot = await _firestore
-        .collection('videos')
-        .where('uid', isEqualTo: uid)
-        .where('status', isEqualTo: 'ready')
-        .count()
-        .get()
-        .timeout(processingReadTimeout);
+  /// Miroir de `countPublicPlayerVideos()` côté serveur : compte les vidéos
+  /// publiées où `uid == subjectUid` ou `playerUid == subjectUid` sans compter
+  /// deux fois un même document, ni bloquer un club après 10 vidéos sur
+  /// l'ensemble de son effectif.
+  Future<int> countPublishedVideos(
+    String subjectUid, {
+    String? requesterUid,
+  }) async {
+    final isThirdPartyClub =
+        requesterUid != null &&
+        requesterUid.isNotEmpty &&
+        requesterUid != subjectUid;
 
-    return snapshot.count ?? 0;
+    if (!isThirdPartyClub) {
+      final results = await Future.wait<QuerySnapshot<Map<String, dynamic>>>([
+        _firestore
+            .collection('videos')
+            .where('uid', isEqualTo: subjectUid)
+            .where('status', isEqualTo: 'ready')
+            .get()
+            .timeout(processingReadTimeout),
+        _firestore
+            .collection('videos')
+            .where('playerUid', isEqualTo: subjectUid)
+            .where('status', isEqualTo: 'ready')
+            .get()
+            .timeout(processingReadTimeout),
+      ]);
+
+      final uniqueIds = <String>{
+        for (final snap in results)
+          for (final doc in snap.docs) doc.id,
+      };
+      return uniqueIds.length;
+    }
+
+    // For a club uploading on behalf of a player, Firestore rules only permit
+    // list queries constrained to `publicFeedVisible == true` OR authored by
+    // the club itself (`uid == requesterUid`). Combining both avoids
+    // permission-denied while still counting club-authored minor/private clips.
+    final results = await Future.wait<QuerySnapshot<Map<String, dynamic>>>([
+      _firestore
+          .collection('videos')
+          .where('uid', isEqualTo: subjectUid)
+          .where('status', isEqualTo: 'ready')
+          .where('publicFeedVisible', isEqualTo: true)
+          .get()
+          .timeout(processingReadTimeout),
+      _firestore
+          .collection('videos')
+          .where('playerUid', isEqualTo: subjectUid)
+          .where('status', isEqualTo: 'ready')
+          .where('publicFeedVisible', isEqualTo: true)
+          .get()
+          .timeout(processingReadTimeout),
+      _firestore
+          .collection('videos')
+          .where('uid', isEqualTo: requesterUid)
+          .where('status', isEqualTo: 'ready')
+          .get()
+          .timeout(processingReadTimeout),
+    ]);
+
+    final uniqueIds = <String>{
+      for (final doc in results[0].docs) doc.id,
+      for (final doc in results[1].docs) doc.id,
+      for (final doc in results[2].docs)
+        if (doc.data()['playerUid']?.toString() == subjectUid) doc.id,
+    };
+    return uniqueIds.length;
   }
 
   Future<void> deletePartialUpload(String videoPath, String thumbPath) {
@@ -99,6 +147,53 @@ class UploadVideoRepository {
       _deleteIfPresent(_storage.ref(videoPath)),
       _deleteIfPresent(_storage.ref(thumbPath)),
     ]);
+  }
+
+  /// Supprime le document Firestore d'une session qui n'a jamais atteint
+  /// `finalizeUpload` (coupure reseau, appli fermee pendant le transfert,
+  /// annulation par l'utilisateur).
+  ///
+  /// `createUploadSession` pose ce document avant tout transfert de fichier,
+  /// avec `status: "processing"`. Jusqu'ici, un echec plus tard dans le flux
+  /// ne nettoyait que le Storage (`deletePartialUpload`) : le document restait
+  /// pour toujours sur "processing", visible sur la fiche du sujet comme une
+  /// video illisible et eternellement "en cours de traitement" -- et comptant
+  /// contre son plafond d'uploads en cours, bloquant tout nouveau depot pour
+  /// lui tant que personne ne le nettoyait.
+  ///
+  /// Relu juste avant la suppression, dans la meme transaction : un client
+  /// lent peut arriver ici alors que le serveur a entre-temps fini de
+  /// finaliser (ou meme d'approuver) cette meme session, et effacer une video
+  /// publiee serait bien pire que laisser, dans ce cas rare, le fantome que
+  /// cet appel visait a nettoyer.
+  Future<void> deleteAbandonedSession(String videoId) async {
+    final trimmedId = videoId.trim();
+    if (trimmedId.isEmpty) return;
+
+    try {
+      await _firestore.runTransaction((transaction) async {
+        final snap = await transaction.get(_videoDoc(trimmedId));
+        if (!snap.exists) return;
+
+        final data = snap.data();
+        // `finalizedAt` est le marqueur exact que `finalizeUpload` pose cote
+        // serveur (isFinalizedUploadSession, upload_session.ts) : sans lui,
+        // une erreur tardive et sans rapport (ex. nettoyage des fichiers
+        // locaux, apres une finalisation pourtant reussie) supprimerait une
+        // video qui vient tout juste d'etre acceptee.
+        final isUnfinalizedProcessingSession =
+            data?['status']?.toString() == 'processing' &&
+            data?['optimized'] != true &&
+            data?['finalizedAt'] == null;
+        if (isUnfinalizedProcessingSession) {
+          transaction.delete(snap.reference);
+        }
+      });
+    } catch (_) {
+      // Best-effort : un nettoyage qui echoue laisse au pire le fantome que
+      // cet appel visait a retirer. L'echec d'upload lui-meme a deja ete
+      // signale a l'utilisateur ailleurs.
+    }
   }
 
   Future<void> _deleteIfPresent(Reference ref) async {

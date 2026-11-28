@@ -77,6 +77,13 @@ class VideoUiStrings {
   static String get likeVideo => 'likeVideo'.tr;
   static String get unlikeVideo => 'unlikeVideo'.tr;
   static String get shareVideo => 'shareVideo'.tr;
+  static String get favoritesVideoRailLabel => 'favoritesVideoRailLabel'.tr;
+  static String get favoritesVideoRailSavedLabel =>
+      'favoritesVideoRailSavedLabel'.tr;
+  static String get favoritesVideoRailAddSemantic =>
+      'favoritesVideoRailAddSemantic'.tr;
+  static String get favoritesVideoRailManageSemantic =>
+      'favoritesVideoRailManageSemantic'.tr;
   static const String report = 'Signaler';
   static const String reported = 'Signalé';
   static String get reportVideoTitle => 'reportVideoTitle'.tr;
@@ -232,6 +239,7 @@ class VideoUiStrings {
   static String get videoStateUnderReview => 'videoStateUnderReview'.tr;
   static String get videoStateModerated => 'videoStateModerated'.tr;
   static String get videoStateFailed => 'videoStateFailed'.tr;
+  static String get videoStateConsentRefused => 'videoStateConsentRefused'.tr;
   static String get videoNotPlayableProcessing =>
       'videoNotPlayableProcessing'.tr;
   static String get videoNotPlayableUnderReview =>
@@ -240,6 +248,11 @@ class VideoUiStrings {
   // been taken, so there is nothing left to wait for.
   static String get videoNotPlayableModerated => 'videoNotPlayableModerated'.tr;
   static String get videoNotPlayableFailed => 'videoNotPlayableFailed'.tr;
+  // Distinct from videoNotPlayableModerated: this is the player's own
+  // decision, not an admin one -- "contact support, maybe it's a mistake"
+  // would be a strange thing to tell someone about their own refusal.
+  static String get videoNotPlayableConsentRefused =>
+      'videoNotPlayableConsentRefused'.tr;
   static String get uploadAuthRequired => 'uploadAuthRequired'.tr;
   static String get uploadPermissionDenied => 'uploadPermissionDenied'.tr;
   static String get uploadServiceUnavailable => 'uploadServiceUnavailable'.tr;

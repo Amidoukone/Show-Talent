@@ -319,5 +319,47 @@ void main() {
         VideoLifecycle.failed,
       );
     });
+
+    // Recette staging, 2026-11-25 : un club deposant une video sur un joueur
+    // qui la refuse laissait le document sur "processing" (jamais atteint
+    // l'optimiseur) ou "under_review" (atteint, puis refuse) pour toujours --
+    // affiche au joueur comme une video illisible "en cours de traitement",
+    // alors que la decision est deja prise et definitive.
+    test(
+      'un joueur qui refuse une video de son club voit un etat terminal, '
+      'pas "en cours de traitement"',
+      () {
+        final neverOptimized = build({
+          'playerUid': 'player-1',
+          'status': 'processing',
+          'optimized': false,
+          'playerConsentRequired': true,
+          'playerConsentDecision': 'refused',
+        });
+        expect(neverOptimized.lifecycle, VideoLifecycle.consentRefused);
+        expect(neverOptimized.isPlayable, isFalse);
+
+        final optimizedThenRefused = build({
+          'playerUid': 'player-1',
+          'status': 'under_review',
+          'optimized': true,
+          'playerConsentRequired': true,
+          'playerConsentDecision': 'refused',
+        });
+        expect(optimizedThenRefused.lifecycle, VideoLifecycle.consentRefused);
+      },
+    );
+
+    test('a pending (not yet answered) club video stays a normal processing/review read', () {
+      expect(
+        build({
+          'playerUid': 'player-1',
+          'status': 'processing',
+          'optimized': false,
+          'playerConsentRequired': true,
+        }).lifecycle,
+        VideoLifecycle.processing,
+      );
+    });
   });
 }

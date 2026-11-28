@@ -48,13 +48,13 @@ void main() {
       networkProfileService: service,
     );
 
-    expect(manager.currentProfile?.tier, NetworkProfileTier.medium);
+    expect(manager.currentProfile?.tier, NetworkProfileTier.low);
 
     unawaited(manager.warmNetworkProfile());
     await flushMicrotasks();
 
     expect(service.callCount, 1);
-    expect(manager.currentProfile?.tier, NetworkProfileTier.medium);
+    expect(manager.currentProfile?.tier, NetworkProfileTier.low);
 
     completer.complete(
       const NetworkProfile(
@@ -118,7 +118,7 @@ void main() {
 
     expect(result, 'error');
     expect(service.callCount, 1);
-    expect(manager.currentProfile?.tier, NetworkProfileTier.medium);
+    expect(manager.currentProfile?.tier, NetworkProfileTier.low);
 
     completer.complete(
       const NetworkProfile(

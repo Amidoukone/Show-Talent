@@ -24,6 +24,19 @@ export const CONTRACT_STATUS_CODES = [
   "free", "under_contract", "on_loan", "amateur",
 ] as const;
 
+/**
+ * Les statuts qui attendent une date de fin.
+ *
+ * Miroir de `ContractStatus.expectsEndDate` cote Dart, et un garde-fou
+ * compare les deux. La liste sert au statut contractuel publie sur piece
+ * approuvee : une fin de contrat repoussee de deux ans change ce qu'un club
+ * lit autant que le statut lui-meme, donc elle entre dans ce que l'examen
+ * couvre.
+ */
+export const CONTRACT_STATUS_CODES_EXPECTING_END_DATE = [
+  "under_contract", "on_loan",
+] as const;
+
 export const CLUB_LEVEL_CODES = [
   "pro", "semi_pro", "academy", "amateur",
 ] as const;

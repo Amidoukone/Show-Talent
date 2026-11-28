@@ -2,6 +2,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:get/get.dart';
 
 import 'package:adfoot/models/event.dart';
+import 'package:adfoot/models/club_enrollment.dart';
+import 'package:adfoot/models/club_link.dart';
+import 'package:adfoot/models/contract_status_proof.dart';
 import 'package:adfoot/models/membership.dart';
 import 'package:adfoot/models/offre.dart';
 import 'package:adfoot/models/org_football_profile.dart';
@@ -231,6 +234,45 @@ class AppUser {
   /// l'acceptation des CGU — voir [acceptedTermsVersion].
   Membership membership;
 
+  /// L'habilitation a declarer des joueurs, pour un compte club.
+  ///
+  /// Distincte de [membership] par decision : l'enrolement ne s'achete
+  /// pas. Lecture seule ici pour la meme raison, et refusee au client par
+  /// les regles. Voir club_enrollment.dart.
+  ClubEnrollment clubEnrollment;
+
+  /// Le club qui a declare cette fiche, quand elle l'a ete.
+  ///
+  /// Lecture seule, comme les trois champs ci-dessus : ecrit par
+  /// `confirmClubLink` et recopie dans la projection publique, jamais par le
+  /// client. C'est ce qui rend une declaration fausse attribuable.
+  ClubAffiliation? clubAffiliation;
+
+  /// Quand le titulaire a soumis son dossier a l'examen d'Adfoot.
+  ///
+  /// C'est la decision de publication, et la seule :
+  /// `buildPublicProfileProjection` refuse de projeter un profil majeur sans
+  /// cette date, donc un dossier jamais soumis n'est ni liste dans l'annuaire,
+  /// ni consultable par son uid, ni joignable par messagerie.
+  ///
+  /// Lu seulement. Son ecriture passe par
+  /// `UserRepository.submitProfileForReview`, que la regle
+  /// `canSubmitOwnProfileForReview()` n'autorise qu'isolee : la faire voyager
+  /// dans [toMap] la mettrait sur le chemin de l'invariant d'invalidation du
+  /// badge verifie, et personne ne doit perdre son badge pour avoir soumis.
+  /// Absente des maps embarquees pour la meme raison que l'acceptation des
+  /// CGU, voir [acceptedTermsVersion].
+  DateTime? profileSubmittedAt;
+  final bool profileSubmissionRequired;
+
+  /// La piece qui justifie le statut contractuel publie, pour un joueur.
+  ///
+  /// Lecture seule ici, pour la meme raison que les deux champs au-dessus :
+  /// c'est le verdict d'un examen, et un titulaire qui pourrait y ecrire
+  /// « approuve » rendrait l'examen decoratif. Voir
+  /// contract_status_proof.dart.
+  ContractStatusProof contractStatusProof;
+
   AppUser({
     required this.uid,
     required this.nom,
@@ -317,6 +359,11 @@ class AppUser {
 
     // Droits
     this.membership = Membership.none,
+    this.clubEnrollment = ClubEnrollment.absent,
+    this.contractStatusProof = ContractStatusProof.absent,
+    this.profileSubmittedAt,
+    this.profileSubmissionRequired = false,
+    this.clubAffiliation,
   });
 
   // =========================
@@ -330,6 +377,24 @@ class AppUser {
         ? map
         : <String, dynamic>{...map, ...privateContact};
     return AppUser._fromMap(merged, parseNestedCollections: true);
+  }
+
+  /// Set only by readers of server-authored public_profiles documents.
+  /// The projection omits submission dates and minor approval details.
+  bool _fromPublishedProfile = false;
+  bool get isPublishedProfile => _fromPublishedProfile;
+
+  factory AppUser.fromPublicProfile(Map<String, dynamic> map) {
+    // Public projections are only emitted for active accounts; older
+    // projections written before `emailVerified` was mirrored omit the field.
+    // Treating an omitted key as false would misclassify every verified player
+    // as `StatsProvenance.suspended` / `ProfileTrustStatus.suspended`.
+    final normalized = map.containsKey('emailVerified')
+        ? map
+        : <String, dynamic>{...map, 'emailVerified': true};
+    return AppUser.fromMap(normalized)
+      .._fromPublishedProfile =
+          map['isMinorProfile'] is bool && map['profilePublic'] == true;
   }
 
   factory AppUser.fromEmbeddedMap(Map<String, dynamic> map) {
@@ -508,6 +573,13 @@ class AppUser {
       ),
       acceptedTermsAt: _parseNullableDate(map['acceptedTermsAt']),
       membership: Membership.fromMap(map['membership']),
+      clubEnrollment: ClubEnrollment.fromMap(map['clubEnrollment']),
+      contractStatusProof: ContractStatusProof.fromMap(
+        map['contractStatusProof'],
+      ),
+      profileSubmittedAt: _parseNullableDate(map['profileSubmittedAt']),
+      profileSubmissionRequired: map['profileSubmissionRequired'] == true,
+      clubAffiliation: ClubAffiliation.fromMap(map['clubAffiliation']),
       profilePublic: _toBool(map['profilePublic'], true),
       allowMessages: _toBool(map['allowMessages'], true),
       isMinorProfile: map['isMinorProfile'] == true,
@@ -680,6 +752,31 @@ class AppUser {
   bool get profileVerificationNeedsReview =>
       !profileVerified && profileVerificationStatus == 'pending';
 
+  /// Includes a timestamp-only submission from an older app while the
+  /// backend places it in the review queue.
+  bool get isAwaitingProfileReview =>
+      !isMinorProfile && !profileVerified &&
+      (profileVerificationStatus == 'pending' ||
+          (profileVerificationStatus == 'unverified' &&
+              profileSubmissionRequired && profileSubmittedAt != null &&
+              profileVerificationUpdatedAt == null));
+
+  bool get needsProfileSubmission {
+    if (isMinorProfile || profileVerified || profileVerificationStatus == 'verified' ||
+        isAwaitingProfileReview) {
+      return false;
+    }
+    return profileVerificationStatus == 'rejected' || profileSubmittedAt == null ||
+        profileSubmissionRequired;
+  }
+
+  /// Matches the adult publication gate, including grandfathered profiles.
+  bool get isAdultProfilePublishedForFavorites =>
+      !isMinorProfile && profilePublic &&
+      profileVerificationStatus != 'pending' && profileVerificationStatus != 'rejected' &&
+      (isPublishedProfile || profileVerified || profileVerificationStatus == 'verified' ||
+          (!profileSubmissionRequired && profileSubmittedAt != null));
+
   /// Vrai quand le compte doit porter le badge « joueur agence ».
   ///
   /// Le callable admin accepte un dossier `adfoot` sur n'importe quel compte
@@ -776,7 +873,8 @@ class AppUser {
       case 'joueur':
         return nom.isNotEmpty &&
             ((team?.trim().isNotEmpty ?? false) ||
-                (clubActuel?.trim().isNotEmpty ?? false));
+                (clubActuel?.trim().isNotEmpty ?? false) ||
+                (football.currentClubName?.trim().isNotEmpty ?? false));
 
       case 'club':
         return nom.isNotEmpty && (ligue?.isNotEmpty ?? false);

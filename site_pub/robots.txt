@@ -21,24 +21,45 @@
 # /cv/view/ porte des acces PDF temporaires a ne jamais indexer.
 
 User-agent: facebookexternalhit
+Disallow: /cv/view/
+Disallow: /passport/view/
+Disallow: /verify/
+Disallow: /reset/
+Disallow: /account/
 Allow: /v/
 Allow: /
 
 User-agent: WhatsApp
+Disallow: /cv/view/
+Disallow: /passport/view/
+Disallow: /verify/
+Disallow: /reset/
+Disallow: /account/
 Allow: /v/
 Allow: /
 
 User-agent: TelegramBot
+Disallow: /cv/view/
+Disallow: /passport/view/
+Disallow: /verify/
+Disallow: /reset/
+Disallow: /account/
 Allow: /v/
 Allow: /
 
 User-agent: Twitterbot
+Disallow: /cv/view/
+Disallow: /passport/view/
+Disallow: /verify/
+Disallow: /reset/
+Disallow: /account/
 Allow: /v/
 Allow: /
 
 User-agent: *
 Disallow: /v/
 Disallow: /cv/view/
+Disallow: /passport/view/
 Disallow: /verify/
 Disallow: /reset/
 Disallow: /account/

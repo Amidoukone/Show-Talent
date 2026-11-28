@@ -18,8 +18,11 @@ service firebase.storage {
     }
 
     function isOwnedVideoDoc(videoId) {
-      return firestore.exists(/databases/(default)/documents/videos/$(videoId)) &&
-        firestore.get(/databases/(default)/documents/videos/$(videoId)).data.uid == request.auth.uid;
+      return signedIn() &&
+        hasActiveUserProfile(request.auth.uid) &&
+        firestore.exists(/databases/(default)/documents/videos/$(videoId)) &&
+        (videoOwnerUid(videoId) == request.auth.uid ||
+          videoSubjectUid(videoId) == request.auth.uid);
     }
 
     // Meme forme que isOwnedVideoDoc, et pour la meme raison : le document
@@ -40,16 +43,39 @@ service firebase.storage {
     }
 
     function isVerifiedRecruiter() {
-      return signedIn() && hasUserProfileDoc(request.auth.uid) &&
+      return signedIn() && hasActiveUserProfile(request.auth.uid) &&
+        userProfileDoc(request.auth.uid).data.get("estActif", true) != false &&
         (userProfileDoc(request.auth.uid).data.role == "recruteur" ||
           userProfileDoc(request.auth.uid).data.role == "club") &&
         (userProfileDoc(request.auth.uid).data.get("profileVerified", false) == true ||
           userProfileDoc(request.auth.uid).data.get("profileVerificationStatus", "") == "verified");
     }
 
-    function mayReadPublicMedia(uid) {
+    // Miroir de hasSubmittedProfileForReview() dans
+    // functions/src/public_profile_projection.ts et firestore.rules. Un
+    // profil jamais soumis n'a pas de projection publique et n'est
+    // decouvrable nulle part dans l'app ; cette porte doit refuser ce
+    // compte au meme titre.
+    function hasSubmittedProfile(uid) {
+      let data = userProfileDoc(uid).data;
+      let status = data.get("profileVerificationStatus", "");
+      return (data.get("isMinorProfile", false) == true && data.get("minorProfileApproved", false) == true && data.get("profileSubmittedAt", null) != null) ||
+        !(status in ["pending", "rejected"]) &&
+        (data.get("profileVerified", false) == true || status == "verified" ||
+          (data.get("profileSubmissionRequired", false) != true && data.get("profileSubmittedAt", null) != null));
+    }
+
+    function isBlockedPair(uidA, uidB) {
+      return firestore.exists(/databases/(default)/documents/blocks/$(uidA + "_" + uidB)) ||
+        firestore.exists(/databases/(default)/documents/blocks/$(uidB + "_" + uidA));
+    }
+
+    function mayReadPublicMedia(uid, reviewedVideo) {
       return hasUserProfileDoc(uid) &&
-        userProfileDoc(uid).data.profilePublic == true &&
+        userProfileDoc(uid).data.get("authDisabled", false) != true &&
+        userProfileDoc(uid).data.get("estActif", true) != false &&
+        userProfileDoc(uid).data.get("profilePublic", false) == true &&
+        (hasSubmittedProfile(uid) || (reviewedVideo && userProfileDoc(uid).data.get("isMinorProfile", true) == false)) &&
         (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
           (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
             userProfileDoc(uid).data.get("minorProfileApproved", false) == true &&
@@ -64,12 +90,30 @@ service firebase.storage {
       ).data.uid;
     }
 
+    function videoSubjectUid(videoId) {
+      let video = firestore.get(
+        /databases/(default)/documents/videos/$(videoId)
+      ).data;
+      return video.get("playerUid", video.uid);
+    }
+
     function mayReadVideoMedia(videoId) {
       return firestore.exists(
           /databases/(default)/documents/videos/$(videoId)
         ) && (isAdminOperator() ||
-          (signedIn() && videoOwnerUid(videoId) == request.auth.uid) ||
-          mayReadPublicMedia(videoOwnerUid(videoId)));
+          (signedIn() && hasActiveUserProfile(request.auth.uid) &&
+            (videoOwnerUid(videoId) == request.auth.uid ||
+              videoSubjectUid(videoId) == request.auth.uid)) ||
+          (firestore.get(
+            /databases/(default)/documents/videos/$(videoId)
+          ).data.status == "ready" &&
+            (firestore.get(
+              /databases/(default)/documents/videos/$(videoId)
+            ).data.get("playerConsentRequired", false) != true ||
+              firestore.get(
+                /databases/(default)/documents/videos/$(videoId)
+              ).data.get("playerConsentAt", null) != null) &&
+            mayReadPublicMedia(videoSubjectUid(videoId), true)));
     }
 
     function thumbnailDocIdFromFileName(fileName) {
@@ -80,7 +124,7 @@ service firebase.storage {
 
     function hasActiveUserProfile(uid) {
       return hasUserProfileDoc(uid) &&
-        userProfileDoc(uid).data.authDisabled != true;
+        userProfileDoc(uid).data.get("authDisabled", false) != true;
     }
 
     function isActiveProfileOwner(uid) {
@@ -181,6 +225,31 @@ service firebase.storage {
         isAllowedCvContentType();
     }
 
+    // isVerifiedRecruiter() est exige de tout lecteur tiers, et non du seul
+    // lecteur d'une fiche de mineur.
+    //
+    // Jusqu'au 2026-11-18 ce controle ne vivait que dans la branche mineur :
+    // n'importe quel compte connecte et actif lisait le CV d'un joueur majeur
+    // au profil public. C'etait un choix assume -- un CV passait pour moins
+    // sensible qu'un passeport -- et ce choix reposait sur une premisse qui
+    // n'est plus vraie.
+    //
+    // La premisse a change : le numero de telephone et l'adresse e-mail ont
+    // ete sortis de toute surface publique (absents de la projection
+    // public_profiles, absents de toEmbeddedMap(), confines a
+    // users/{uid}/private/contact en lecture proprietaire et admin). Or un CV
+    // de joueur porte ces deux donnees par nature, en clair, dans le PDF. Une
+    // audience plus large ici rendait cette decision sans effet : la donnee
+    // sortait par le document au lieu de sortir par le champ.
+    //
+    // Ce qui vaut pour la photo de passeport juste en dessous vaut donc aussi
+    // ici, et les deux regles ont desormais la meme audience : le
+    // proprietaire, l'administration, et un recruteur ou club verifie sur un
+    // profil publie. Consequence voulue : un agent, un fan, un joueur et un
+    // recruteur non verifie ne lisent plus aucun CV. Le miroir serveur de
+    // cette regle est mayReadPublishedProfile() dans functions/src/cv_view.ts
+    // -- les deux doivent bouger ensemble, voir le garde-fou de parite dans
+    // test/profile_cv_upload_guardrails_test.dart.
     function canReadCv(uid) {
       return signedIn() &&
         (
@@ -188,27 +257,38 @@ service firebase.storage {
           isAdminOperator() ||
           (
             hasUserProfileDoc(uid) &&
-            userProfileDoc(uid).data.profilePublic == true &&
-            userProfileDoc(uid).data.authDisabled != true &&
-            userProfileDoc(uid).data.estActif != false &&
+            userProfileDoc(uid).data.get("role", "") == "joueur" &&
+            userProfileDoc(uid).data.get("profilePublic", false) == true &&
+            userProfileDoc(uid).data.get("authDisabled", false) != true &&
+            userProfileDoc(uid).data.get("estActif", true) != false &&
+            hasSubmittedProfile(uid) &&
+            !isBlockedPair(request.auth.uid, uid) &&
+            isVerifiedRecruiter() &&
             (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
               (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
                 userProfileDoc(uid).data.get("minorProfileApproved", false) == true &&
                 userProfileDoc(uid).data.get("minorMediaPurgePending", false) != true &&
-                userProfileDoc(uid).data.get("minorMediaConsentApproved", false) == true &&
-                isVerifiedRecruiter()))
+                userProfileDoc(uid).data.get("minorMediaConsentApproved", false) == true))
           )
         );
     }
 
-    // Deliberately *not* an alias of canReadCv(uid), even though the product
-    // decision was "same audience as the CV". canReadCv only requires
-    // isVerifiedRecruiter() inside the minor branch -- any active recruiter,
-    // verified or not, can read an *adult* player's CV. A passport is a
-    // government ID, more sensitive than a CV, and the choice made for it was
-    // specifically "verified recruiters/clubs", unconditionally -- so that
-    // check is pulled out of the minor-only branch and required for every
-    // non-owner, non-admin reader.
+    // Condition rigoureusement identique a canReadCv(uid) depuis le
+    // 2026-11-18, et pourtant deliberement pas un alias.
+    //
+    // Les deux documents ne relevent pas du meme regime : un CV est une piece
+    // que le joueur redige et peut retirer, un passeport est une piece
+    // d'identite d'Etat. Leurs audiences coincident aujourd'hui, elles n'ont
+    // pas a coincider demain -- et le jour ou l'une bouge, l'autre ne doit pas
+    // bouger par effet de bord. Factoriser les deux en une seule fonction
+    // ferait exactement cela, en silence, dans le fichier ou cela se voit le
+    // moins.
+    //
+    // Historique utile : ce controle a d'abord ete sorti de la branche mineur
+    // ici seulement, le passeport etant juge plus sensible. Le CV a suivi
+    // quand telephone et e-mail ont ete retires de toute surface publique,
+    // puisque le PDF les porte en clair. Voir le commentaire de canReadCv
+    // ci-dessus.
     //
     // The actual mobile flow never reads this path directly -- it goes
     // through createPassportViewLink, a short-lived re-authorized ticket --
@@ -221,9 +301,12 @@ service firebase.storage {
           isAdminOperator() ||
           (
             hasUserProfileDoc(uid) &&
-            userProfileDoc(uid).data.profilePublic == true &&
-            userProfileDoc(uid).data.authDisabled != true &&
-            userProfileDoc(uid).data.estActif != false &&
+            userProfileDoc(uid).data.get("role", "") == "joueur" &&
+            userProfileDoc(uid).data.get("profilePublic", false) == true &&
+            userProfileDoc(uid).data.get("authDisabled", false) != true &&
+            userProfileDoc(uid).data.get("estActif", true) != false &&
+            hasSubmittedProfile(uid) &&
+            !isBlockedPair(request.auth.uid, uid) &&
             isVerifiedRecruiter() &&
             (userProfileDoc(uid).data.get("isMinorProfile", true) == false ||
               (userProfileDoc(uid).data.get("isMinorProfile", true) == true &&
@@ -238,9 +321,74 @@ service firebase.storage {
       return fileName.matches('^passport_[0-9]+\\.(jpg|jpeg|png)$');
     }
 
+    // La piece qui justifie un statut contractuel : fin de contrat, lettre de
+    // liberation, attestation. Un PDF le plus souvent, une photo parfois,
+    // parce que c'est ce qu'un joueur a sous la main.
+    function isContractProofFileName(fileName) {
+      return fileName.matches('^contract_[0-9]+\\.(pdf|jpg|jpeg|png)$');
+    }
+
+    function isSafeRasterImageContentType() {
+      return request.resource.contentType != null &&
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|heic|heif)(;.*)?');
+    }
+
+    function isAllowedContractProofContentType() {
+      return request.resource.contentType == null ||
+        request.resource.contentType == "" ||
+        isSafeRasterImageContentType() ||
+        request.resource.contentType.matches('application/pdf(;.*)?') ||
+        request.resource.contentType == 'application/octet-stream';
+    }
+
+    function isValidContractProofUpload(fileName) {
+      return isContractProofFileName(fileName) &&
+        request.resource.size > 0 &&
+        request.resource.size <= 8 * 1024 * 1024 &&
+        isAllowedContractProofContentType();
+    }
+
+    // La preuve d'un accord parental, quand le representant legal a fourni
+    // un document plutot qu'une simple reference texte dans
+    // guardianConsent.evidenceReference (functions/src/minor_consent.ts,
+    // 120 caracteres au plus, aucun chemin Storage derriere jusqu'ici).
+    // Un PDF le plus souvent, une photo d'un formulaire signe parfois --
+    // meme nature de piece que contractProofs, meme politique de type.
+    function isGuardianConsentFileName(fileName) {
+      return fileName.matches('^guardian_consent_[0-9]+\\.(pdf|jpg|jpeg|png)$');
+    }
+
+    function isValidGuardianConsentUpload(fileName) {
+      return isGuardianConsentFileName(fileName) &&
+        request.resource.size > 0 &&
+        request.resource.size <= 8 * 1024 * 1024 &&
+        isAllowedContractProofContentType();
+    }
+
+    // Proprietaire et administration, et personne d'autre -- pas meme un
+    // recruteur verifie sur une fiche publiee.
+    //
+    // C'est la difference avec la photo de passeport juste au-dessus, qui
+    // partage pourtant le meme dossier. Un passeport sert a reconnaitre
+    // quelqu'un, et un recruteur a une raison de le voir. Un contrat de
+    // travail porte un employeur, une duree, une remuneration : le recruteur
+    // n'a besoin que du verdict, « ce statut a ete verifie », et ce verdict
+    // s'affiche sur la fiche sans que la piece sorte d'ici.
+    //
+    // Les conditions de consentement du mineur sont volontairement absentes :
+    // elles existent pour ce qui est publie, et rien de ce dossier ne l'est.
+    // Un joueur mineur doit pouvoir justifier son statut comme un autre.
+    function canReadContractProof(uid) {
+      return signedIn() &&
+        (
+          (request.auth.uid == uid && hasActiveUserProfile(uid)) ||
+          isAdminOperator()
+        );
+    }
+
     function isAllowedPassportContentType() {
       return request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        request.resource.contentType.matches('image/(jpeg|jpg|png)(;.*)?');
     }
 
     function isValidPassportUpload(fileName) {
@@ -274,8 +422,7 @@ service firebase.storage {
     function isValidProfilePhotoUpload() {
       return request.resource.size > 0 &&
         request.resource.size <= 8 * 1024 * 1024 &&
-        request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        isSafeRasterImageContentType();
     }
 
     // Meme plafond que l'avatar, et pour la meme raison : le point n'est pas
@@ -284,13 +431,12 @@ service firebase.storage {
     function isValidEventFlyerUpload() {
       return request.resource.size > 0 &&
         request.resource.size <= 8 * 1024 * 1024 &&
-        request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        isSafeRasterImageContentType();
     }
 
     match /profilePhotos/{uid} {
       allow read: if isActiveProfileOwner(uid) || isAdminOperator() ||
-        mayReadPublicMedia(uid);
+        mayReadPublicMedia(uid, false);
       allow create, update: if mayUploadProfilePhoto(uid) &&
         isValidProfilePhotoUpload();
       allow delete: if isActiveProfileOwner(uid);
@@ -310,16 +456,70 @@ service firebase.storage {
       allow delete: if isActiveProfileOwner(uid);
     }
 
+    // Sous-dossier de l'espace prive qui existe deja, et non un voisin : meme
+    // regime de confidentialite, mais sa propre regle de lecture. Le chemin a
+    // un segment de plus, donc la regle ci-dessus ne le couvre pas et celle-ci
+    // ne peut pas etre contournee par un nom de fichier.
+    match /identityDocuments/{uid}/contractProofs/{fileName} {
+      allow read: if canReadContractProof(uid);
+      allow create: if resource == null && isPlayerProfileOwner(uid) &&
+        isValidContractProofUpload(fileName);
+      allow delete: if isAdminOperator();
+    }
+
+    // Preuve d'un accord parental : administration seule, dans les deux
+    // sens -- meme regime que clubAgreements ci-dessous, et pour la meme
+    // raison. Ce n'est pas une piece que son titulaire depose lui-meme : un
+    // mineur ne gere pas son propre compte de maniere autonome
+    // (comptes admin-provisionnes, jamais en self-signup), et c'est
+    // l'administration qui recueille et enregistre l'accord du
+    // representant legal, jamais le mineur. Ouvrir la lecture a l'interesse
+    // inviterait un jour a ouvrir l'ecriture, exactement la mise en garde
+    // deja ecrite pour clubAgreements.
+    //
+    // Sous son propre segment de chemin pour la meme raison que
+    // contractProofs juste au-dessus : la regle generale
+    // identityDocuments/{uid}/{fileName} (passeport) ne le couvre pas, et ne
+    // peut donc pas etre contournee par un nom de fichier choisi ici.
+    match /identityDocuments/{uid}/guardianConsent/{fileName} {
+      allow read: if isAdminOperator();
+      allow create, update: if isAdminOperator() &&
+        isValidGuardianConsentUpload(fileName);
+      allow delete: if isAdminOperator();
+    }
+
+    // Accords signes avec les clubs partenaires : administration seule, dans
+    // les deux sens.
+    //
+    // Tous les clubs n'auront pas le meme accord, donc chacun a le sien, et
+    // l'habilitation a enroler (`clubEnrollment` sur le document du club)
+    // porte la reference de celui qui a ete signe. Le document lui-meme reste
+    // interne : le club n'a pas a le relire ici, il en a un exemplaire, et
+    // l'application mobile n'en parle a personne.
+    //
+    // Pas de `isActiveProfileOwner(clubUid)` en lecture, volontairement. Ce
+    // n'est pas une piece que son proprietaire depose, comme un CV ou un
+    // passeport : c'est un acte signe entre deux parties, que seule
+    // l'administration televerse et conserve. Ouvrir la lecture au club
+    // inviterait un jour a ouvrir l'ecriture.
+    match /clubAgreements/{clubUid}/{fileName} {
+      allow read, write: if isAdminOperator();
+    }
+
     // Lecture reservee aux comptes connectes, contrairement aux avatars et aux
     // vignettes. Un evenement n'est lisible que par `signedInAndActive()` dans
     // firestore.rules ; servir son affiche au monde entier serait plus large
     // que la donnee qu'elle illustre, et un evenement peut etre prive.
     match /eventFlyers/{eventId} {
-      allow read: if signedIn();
+      allow read: if signedIn() &&
+        (isAdminOperator() || hasActiveUserProfile(request.auth.uid));
       allow create, update: if signedIn() &&
+        hasActiveUserProfile(request.auth.uid) &&
         isOwnedEventDoc(eventId) &&
         isValidEventFlyerUpload();
-      allow delete: if signedIn() && isOwnedEventDoc(eventId);
+      allow delete: if signedIn() &&
+        hasActiveUserProfile(request.auth.uid) &&
+        isOwnedEventDoc(eventId);
     }
 
     match /videos/{videoFileName} {

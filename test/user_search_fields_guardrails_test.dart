@@ -135,5 +135,39 @@ void main() {
 
       expect(arrays, containsAll(<String>['positionCodes', 'nationalities']));
     });
+
+    test('every TalentSearchRepository filter combination has a matching public_profiles index', () {
+      final declaredSignatures = userIndexes().map((index) {
+        final fields = (index['fields'] as List<dynamic>)
+            .cast<Map<String, dynamic>>()
+            .map((field) =>
+                '${field['fieldPath']}:${field['order'] ?? field['arrayConfig']}')
+            .join(',');
+        return fields;
+      }).toSet();
+
+      const requiredSignatures = <String>[
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,birthYear:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,positionCodes:CONTAINS',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,nationalities:CONTAINS',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,openToOpportunities:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,openToOpportunities:ASCENDING,birthYear:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,positionCodes:CONTAINS,birthYear:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,positionCodes:CONTAINS,openToOpportunities:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,positionCodes:CONTAINS,openToOpportunities:ASCENDING,birthYear:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,nationalities:CONTAINS,birthYear:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,nationalities:CONTAINS,openToOpportunities:ASCENDING',
+        'isSearchable:ASCENDING,isMinorProfile:ASCENDING,nationalities:CONTAINS,openToOpportunities:ASCENDING,birthYear:ASCENDING',
+      ];
+
+      for (final signature in requiredSignatures) {
+        expect(
+          declaredSignatures,
+          contains(signature),
+          reason: 'Missing composite index for TalentSearchRepository: $signature',
+        );
+      }
+    });
   });
 }

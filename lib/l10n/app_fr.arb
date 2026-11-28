@@ -1,4 +1,16 @@
 {
+  "clubActionUnavailable": "Impossible de terminer cette action. Vérifiez votre connexion puis réessayez.",
+  "clubLoadUnavailable": "Impossible de charger les informations du club. Réessayez pour voir les demandes en attente.",
+  "clubLeaveAction": "Quitter ce club",
+  "clubLeaveConfirmTitle": "Mettre fin au rattachement",
+  "clubLeaveConfirmBody": "Votre affiliation actuelle sera retirée. Votre compte et vos informations sportives seront conservés.",
+  "clubLeaveDone": "Votre rattachement au club est terminé.",
+  "clubActiveAffiliation": "Votre rattachement actuel",
+  "clubVideoPreviewAction": "Voir la vidéo avant de décider",
+  "clubVideoPreviewTitle": "Vidéo proposée par votre club",
+  "clubVideoPreviewUnavailable": "Cette vidéo n’est pas encore disponible pour la lecture. Réessayez plus tard avant de donner votre accord.",
+  "clubVideoPreviewDone": "J’ai regardé la vidéo",
+  "clubVideoPreviewPlay": "Lire ou mettre en pause",
   "@@locale": "fr",
 
   "commonBackToLogin": "Retour à la connexion",
@@ -47,11 +59,11 @@
   "resetPasswordGenericFailureMessage": "Impossible d’envoyer le lien de réinitialisation pour le moment.",
 
   "signupTitle": "Obtenir un accès",
-  "signupSubtitle": "Les comptes Adfoot sont créés par notre équipe, et non directement depuis l’application.",
+  "signupSubtitle": "L’accès à Adfoot se fait sur invitation.",
   "signupActiveRuleCardTitle": "Comment ça marche",
-  "signupActiveRuleCardMessage": "La création de compte est gérée exclusivement par l’équipe Adfoot.",
+  "signupActiveRuleCardMessage": "L’équipe Adfoot ouvre les comptes. Un club habilité peut aussi déclarer ses joueurs et les inviter.",
   "signupRolesCardTitle": "Profils concernés",
-  "signupRolesCardMessage": "Tous les comptes sont provisionnés dans le portail admin : {roles}.",
+  "signupRolesCardMessage": "Profils concernés : {roles}.",
   "@signupRolesCardMessage": {
     "description": "roles is a comma-joined list of internal role identifiers (joueur, fan, club...), not translated.",
     "placeholders": {
@@ -61,7 +73,7 @@
     }
   },
   "signupUserJourneyCardTitle": "Étapes à suivre",
-  "signupUserJourneyCardMessage": "1. Contacter l’administration Adfoot.\n2. Recevoir le lien de définition du mot de passe.\n3. Valider l’adresse e-mail.\n4. Se connecter ensuite dans l’application mobile.",
+  "signupUserJourneyCardMessage": "1. Contactez Adfoot ou votre club habilité si vous êtes joueur.\n2. Si l’invitation contient un lien de validation, confirmez d’abord votre adresse e-mail. Définissez ensuite votre mot de passe avec le lien reçu.\n3. Connectez-vous à l’application.",
   "signupAlreadyHaveAccount": "J’ai déjà un compte",
 
   "verifyEmailAppBarTitle": "Vérification e-mail",
@@ -991,6 +1003,7 @@
   "editProfileDisplayNameLabel": "Nom affiché",
   "editProfileFullNameLabel": "Nom complet",
   "editProfileNameRequiredValidator": "Le nom est requis.",
+  "editProfileContactDetailsValidator": "Retirez le numéro ou l'adresse e-mail de ce champ. Les prises de contact passent par Adfoot, qui transmet aux personnes concernées.",
   "editProfileHeaderTitlePlayer": "Profil joueur",
   "editProfileHeaderTitleClub": "Profil club",
   "editProfileHeaderTitleAgent": "Profil agent",
@@ -1108,6 +1121,48 @@
   "advancedFormNationalitiesRequiredValidator": "Ajoutez au moins une nationalité : sans elle, votre fiche n’apparaît dans aucune recherche de recruteur.",
   "advancedFormSituationLabel": "Situation",
   "advancedFormClubLevelFieldLabel": "Niveau du club",
+  "opportunityContactDetailsValidator": "Retirez le numéro ou l’adresse e-mail de cette annonce. Les candidatures passent par Adfoot, qui vous transmet les profils intéressés.",
+  "profileBasicEditorAction": "Profil de base",
+  "profileAdvancedEditorAction": "Profil avancé",
+  "profileSubmissionIncomplete": "Complétez le profil de base et les informations professionnelles manquantes pour pouvoir soumettre votre dossier.",
+  "profileSubmissionRejectedTitle": "Dossier à corriger",
+  "profileSubmissionRejectedBody": "Votre dossier a été refusé. Corrigez-le puis soumettez-le à nouveau.",
+  "profileSubmissionNoticeTitle": "Votre fiche n’est pas encore publiée",
+  "profileSubmissionNoticeBody": "Soumettez votre dossier pour vérification. Adfoot publiera votre fiche après validation.",
+  "profileSubmissionNoticeAction": "Soumettre mon dossier",
+  "profileSubmissionSendingAction": "Envoi en cours...",
+  "profileSubmissionDoneTitle": "Dossier soumis",
+  "profileSubmissionDoneMessage": "Adfoot a reçu votre dossier pour vérification.",
+  "profileSubmissionFailedTitle": "Soumission impossible",
+  "profileSubmissionFailedMessage": "Impossible de soumettre votre dossier pour le moment. Réessayez dans un instant.",
+  "clubDeclareModeNewAccount": "Nouveau compte",
+  "clubDeclareModeExistingAccount": "Déjà inscrit",
+  "clubDeclareModeHint": "Un joueur déjà inscrit sur Adfoot se rattache sans qu’un compte soit créé, et sans que le vôtre touche au sien.",
+  "clubDeclarePickPlayerTitle": "Choisir un joueur inscrit",
+  "clubDeclarePickPlayerSubtitle": "Cherchez-le par son nom, comme dans l’annuaire. Il recevra votre déclaration et pourra la relire avant qu’elle apparaisse sur sa fiche.",
+  "clubDeclarePickPlayerSearchLabel": "Nom du joueur",
+  "clubDeclarePickPlayerEmpty": "Aucun joueur inscrit ne correspond. S’il n’a pas encore de compte, déclarez-le avec son adresse e-mail.",
+  "clubDeclarePickPlayerAction": "Choisir un joueur",
+  "clubDeclarePickPlayerChange": "Changer de joueur",
+  "clubDeclarePlayerRequired": "Choisissez le joueur à rattacher.",
+  "profileDeclaredByClubLabel": "Déclaré par",
+  "profileDeclaredByClubRevoked": "Provenance à réexaminer",
+  "profileVideoFromClubLabel": "Vidéo publiée par son club",
+  "contractProofTitle": "Pièce justificative du statut",
+  "contractProofRule": "Votre statut contractuel n’apparaît sur votre fiche publique qu’une fois la pièce vérifiée par Adfoot. Sans pièce vérifiée, la fiche n’affiche aucun statut.",
+  "contractProofPrivacyNote": "La pièce reste privée : vous et l’administration Adfoot êtes les seuls à pouvoir l’ouvrir. Un recruteur ne voit que le résultat de la vérification. Après une interruption, sélectionnez le même fichier sur cet appareil pour reprendre. Une pièce jamais soumise est éligible à la purge après sept jours.",
+  "contractProofAcceptedFormats": "Fin de contrat, lettre de libération ou attestation. PDF ou photo, 8 Mo maximum.",
+  "contractProofNoneLabel": "Aucune pièce déposée",
+  "contractProofPendingLabel": "Pièce reçue, vérification en cours",
+  "contractProofApprovedLabel": "Statut vérifié et affiché sur votre fiche",
+  "contractProofStaleLabel": "La vérification portait sur un autre statut",
+  "contractProofStaleMessage": "La pièce vérifiée justifiait le statut « {status} ». Déposez une nouvelle pièce pour le statut que vous venez de choisir.",
+  "contractProofRejectedLabel": "Pièce écartée par l’administration",
+  "contractProofSubmittedOnMessage": "Déposée le {date}.",
+  "contractProofReviewedOnMessage": "Examinée le {date}.",
+  "contractProofSubmitAction": "Déposer la pièce",
+  "contractProofReplaceAction": "Remplacer la pièce",
+  "contractProofSendingAction": "Envoi de la pièce...",
   "advancedFormContractStatusLabel": "Statut contractuel",
   "advancedFormPlayerSaveFailedMessage": "Les informations avancées du joueur n’ont pas été enregistrées.",
   "advancedFormPlayerSaveSuccessMessage": "Les informations avancées du joueur ont été enregistrées.",
@@ -1189,5 +1244,216 @@
   "contactIntakeSheetReasonTrialDescription": "Invitation, observation ou mise à l’essai.",
   "contactIntakeSheetReasonApplicationDescription": "Présentation de profil ou manifestation d’intérêt.",
   "contactIntakeSheetReasonFollowUpDescription": "Relance ou suivi d’un échange déjà engagé.",
-  "contactIntakeSheetReasonInformationDescription": "Question ou demande de précision."
+  "contactIntakeSheetReasonInformationDescription": "Question ou demande de précision.",
+  "clubLinkConfirmationTitle": "Votre rattachement",
+  "clubLinkDeclaredByTitle": "Déclaré par {club}",
+  "@clubLinkDeclaredByTitle": {
+    "description": "club is the declaring club's display name.",
+    "placeholders": {
+      "club": {
+        "type": "String"
+      }
+    }
+  },
+  "clubLinkDeclaredBySubtitle": "Relisez ces informations. Vous n’avez rien à ressaisir.",
+  "clubLinkCorrectTitle": "Corriger si besoin",
+  "clubLinkCorrectSubtitle": "Vous avez le dernier mot sur ce qui vous concerne.",
+  "clubLinkAddNationality": "Ajouter une nationalité",
+  "clubLinkOtherFieldsNotice": "Le pied fort, la taille et le poids se modifient dans votre profil, après confirmation.",
+  "clubLinkConfirmAction": "Confirmer mon rattachement",
+  "clubLinkConfirmNotice": "En confirmant, votre fiche devient visible des recruteurs. Aucune autre étape n’est nécessaire.",
+  "clubLinkContestAction": "Je ne suis pas dans ce club",
+  "clubLinkContestDialogTitle": "Contester ce rattachement",
+  "clubLinkContestDialogBody": "Adfoot examinera votre contestation. Votre fiche ne change pas d’ici là.",
+  "clubLinkContestReasonLabel": "Expliquez en quelques mots",
+  "clubLinkConfirmedTitle": "Rattachement confirmé",
+  "clubLinkContestedTitle": "Contestation enregistrée",
+  "clubLinkActionFailedTitle": "Action impossible",
+  "clubLinkUnknownClub": "votre club",
+  "clubLinkFieldNotDeclared": "Non renseigné",
+  "clubLinkPendingNoticeTitle": "{club} vous a déclaré dans son effectif",
+  "@clubLinkPendingNoticeTitle": {
+    "description": "club is the declaring club's display name.",
+    "placeholders": {
+      "club": {
+        "type": "String"
+      }
+    }
+  },
+  "clubLinkPendingNoticeBody": "Relisez ce que votre club a renseigné, puis confirmez. Votre fiche sera visible des recruteurs ensuite.",
+  "clubLinkPendingNoticeAction": "Relire et confirmer",
+  "clubSquadTitle": "Mon effectif",
+  "clubSquadStatusDeclared": "En attente de confirmation du joueur",
+  "clubSquadStatusConfirmed": "Confirmé par le joueur",
+  "clubSquadStatusContested": "Contesté, Adfoot examine",
+  "clubSquadStatusEnded": "Rattachement terminé",
+  "clubSquadStatusUnknown": "État non reconnu par cette version",
+  "clubSquadNoPositions": "Poste non renseigné",
+  "clubSquadReviewRequired": "Adfoot a demandé un réexamen de ce rattachement.",
+  "clubSquadEmptyTitle": "Aucun joueur déclaré",
+  "clubSquadEmptyMessage": "Déclarez vos joueurs : ils confirmeront, et leur fiche deviendra visible des recruteurs.",
+  "clubSquadDeclareAction": "Déclarer un joueur",
+  "clubSquadEnrollmentMissing": "Votre club n’est pas encore habilité à déclarer des joueurs. Contactez Adfoot pour signer l’accord.",
+  "clubSquadEnrollmentExpired": "L’habilitation de votre club est arrivée à son terme. Contactez Adfoot pour la renouveler.",
+  "clubDeclareTitle": "Déclarer un joueur",
+  "clubDeclareIdentitySectionTitle": "Le joueur",
+  "clubDeclareIdentitySectionSubtitle": "Ce que vous saisissez n’apparaît nulle part avant que le joueur l’ait confirmé.",
+  "clubDeclareNameLabel": "Nom et prénom",
+  "clubDeclareNameRequired": "Le nom du joueur est requis.",
+  "clubDeclareEmailLabel": "Adresse e-mail du joueur",
+  "clubDeclareEmailHelper": "Son invitation partira à cette adresse. Si le joueur a déjà un compte, Adfoot vous le dira : proposez-lui un rattachement plutôt qu’une déclaration.",
+  "clubDeclareEmailRequired": "L’adresse e-mail du joueur est requise.",
+  "clubDeclareBirthDateLabel": "Date de naissance",
+  "clubDeclareBirthDateRequired": "La date de naissance est requise pour déclarer un joueur.",
+  "clubDeclareMinorNotice": "Adfoot doit enregistrer l’accord parental avant d’activer le compte et d’envoyer l’invitation.",
+  "clubDeclareFootballSectionTitle": "Son profil sportif",
+  "clubDeclareFootballSectionSubtitle": "Le poste et la nationalité conditionnent sa présence dans les recherches de recruteurs.",
+  "clubDeclareSubmitAction": "Déclarer et inviter",
+  "clubDeclareSubmitNotice": "Le joueur recevra une invitation, relira ce que vous avez saisi, et pourra le corriger avant de confirmer.",
+  "clubDeclareSuccessTitle": "Joueur déclaré",
+  "clubDeclareFailedTitle": "Déclaration impossible",
+  "clubSquadAddVideoAction": "Ajouter une vidéo de ce joueur",
+  "clubVideoConsentTitle": "Votre club a déposé une vidéo de vous",
+  "clubVideoConsentTitleMany": "Votre club a déposé {count} vidéos de vous",
+  "@clubVideoConsentTitleMany": {
+    "description": "count is the number of videos awaiting the player's answer.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "clubVideoConsentBody": "Rien n’est publié sans votre accord. En acceptant, la vidéo part en modération : c’est Adfoot qui décide ensuite de la publier.",
+  "clubVideoAcceptAction": "J’accepte",
+  "clubVideoRefuseAction": "Je refuse",
+  "clubVideoRefuseConfirmTitle": "Refuser cette vidéo",
+  "clubVideoRefuseConfirmMessage": "Cette vidéo ne sera pas publiée. Elle n’est pas supprimée : Adfoot la conserve en cas de désaccord avec votre club.",
+  "clubVideoAcceptedTitle": "Accord enregistré",
+  "clubVideoRefusedTitle": "Refus enregistré",
+  "clubVideoActionFailedTitle": "Action impossible",
+  "messagingMediatedTitle": "Les échanges passent par Adfoot",
+  "messagingMediatedMessage": "Pour protéger les joueurs, les messages directs entre comptes sont fermés. Écrivez à Adfoot : nous transmettons aux personnes concernées et vous recontactons.",
+  "favoritesTitle": "Mes favoris",
+  "favoritesListsButtonLabel": "Mes listes de favoris",
+  "favoritesListsButtonWithCount": "Mes listes de favoris ({count})",
+  "@favoritesListsButtonWithCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "favoritesSubtitleEmpty": "Suivi de recrutement",
+  "favoritesSubtitleOne": "1 joueur suivi",
+  "favoritesSubtitleOther": "{count} joueurs suivis",
+  "@favoritesSubtitleOther": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "favoritesAllFilter": "Tous ({count})",
+  "@favoritesAllFilter": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "favoritesCreateListAction": "Nouvelle liste",
+  "favoritesEditListAction": "Modifier la liste",
+  "favoritesDeleteListAction": "Supprimer la liste",
+  "favoritesListNameLabel": "Nom de la liste",
+  "favoritesListNameHint": "Ex : Mercato été, Ailiers U20",
+  "favoritesListNameRequired": "Saisissez un nom pour cette liste.",
+  "favoritesListNameDuplicate": "Une liste portant ce nom existe déjà.",
+  "favoritesListDescriptionLabel": "Description (optionnelle)",
+  "favoritesListDescriptionHint": "Ex : Profils gauchers à revoir avant juin",
+  "favoritesListSuggestionsLabel": "Suggestions rapides",
+  "favoritesListSuggestionPriority": "Prioritaires",
+  "favoritesListSuggestionWatch": "À revoir",
+  "favoritesListSuggestionMercato": "Mercato",
+  "favoritesListSuggestionTrials": "Essais & détections",
+  "favoritesListSaveButton": "Enregistrer la liste",
+  "favoritesListCreateButton": "Créer la liste",
+  "favoritesListLimitReached": "Vous avez atteint la limite de 30 listes de favoris.",
+  "favoritesListCreatedTitle": "Liste créée",
+  "favoritesListCreatedMessage": "La liste « {name} » est prête.",
+  "@favoritesListCreatedMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesListUpdatedTitle": "Liste mise à jour",
+  "favoritesListUpdatedMessage": "Les modifications ont été enregistrées.",
+  "favoritesListDeletedTitle": "Liste supprimée",
+  "favoritesListDeletedMessage": "La liste a été supprimée. Les joueurs restent dans Tous vos favoris.",
+  "favoritesSelectedListRemovedTitle": "Liste introuvable",
+  "favoritesSelectedListRemovedMessage": "La liste que vous consultiez a été supprimée. Affichage de « Tous vos favoris ».",
+  "favoritesDeleteListConfirmTitle": "Supprimer « {name} » ?",
+  "@favoritesDeleteListConfirmTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesDeleteListConfirmMessage": "Cette liste sera supprimée définitivement. Les joueurs qu’elle contient resteront accessibles dans « Tous » avec leurs notes privées.",
+  "favoritesAddAction": "Ajouter aux favoris",
+  "favoritesManageAction": "Gérer dans mes favoris",
+  "favoritesSheetTitleAdd": "Ajouter aux favoris",
+  "favoritesSheetTitleEdit": "Gérer le favori",
+  "favoritesSheetListsSection": "Classer dans vos listes",
+  "favoritesSheetNoListsHint": "Aucune liste créée pour le moment. Vous pouvez enregistrer ce joueur directement ou créer votre première liste.",
+  "favoritesSheetNoteLabel": "Note privée de scouting",
+  "favoritesSheetNoteHint": "Pied fort, points forts, match observé, disponibilité...",
+  "favoritesSheetNotePrivateHelper": "Visible uniquement par vous.",
+  "favoritesSheetSaveButton": "Enregistrer",
+  "favoritesSheetRemoveButton": "Retirer des favoris",
+  "favoritesAddedTitle": "Ajouté aux favoris",
+  "favoritesAddedMessage": "{name} a été enregistré dans vos favoris.",
+  "@favoritesAddedMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesUpdatedTitle": "Favori mis à jour",
+  "favoritesUpdatedMessage": "Vos listes et votre note ont été enregistrées.",
+  "favoritesRemovedTitle": "Retiré des favoris",
+  "favoritesRemovedMessage": "Ce joueur a été retiré de vos favoris.",
+  "favoritesActionErrorTitle": "Action impossible",
+  "favoritesActionErrorMessage": "Impossible d’enregistrer cette modification pour le moment.",
+  "favoritesSearchHint": "Rechercher par nom, club ou note...",
+  "favoritesOpenOnlyFilter": "Ouverts aux opportunités",
+  "favoritesAllPositionsFilter": "Tous les postes",
+  "favoritesEmptyAllTitle": "Aucun joueur en favori",
+  "favoritesEmptyAllMessage": "Ajoutez des joueurs depuis la recherche de talents, un profil ou une vidéo pour construire vos listes de recrutement.",
+  "favoritesEmptyListTitle": "Liste vide",
+  "favoritesEmptyListMessage": "Ajoutez des joueurs à « {name} » depuis leur profil ou depuis « Tous ».",
+  "@favoritesEmptyListMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "favoritesEmptyFilterTitle": "Aucun résultat",
+  "favoritesEmptyFilterMessage": "Aucun joueur de cette liste ne correspond à vos filtres actuels.",
+  "favoritesUnavailablePlayerTitle": "Profil indisponible",
+  "favoritesUnavailablePlayerMessage": "Ce profil n’est plus accessible ou a été masqué.",
+  "favoritesRemoveEntryAction": "Retirer",
+  "favoritesProfileBannerTitle": "Dans vos favoris",
+  "favoritesProfileBannerEdit": "Modifier",
+  "favoritesProfileBannerNoList": "Enregistré sans liste spécifique",
+  "favoritesLoadErrorTitle": "Favoris indisponibles",
+  "favoritesLoadErrorMessage": "Impossible de charger vos listes de favoris pour le moment.",
+  "favoritesVideoRailLabel": "Favori",
+  "favoritesVideoRailSavedLabel": "Suivi",
+  "favoritesVideoRailAddSemantic": "Ajouter ce joueur aux favoris",
+  "favoritesVideoRailManageSemantic": "Gérer ce joueur dans mes favoris"
 }

@@ -7,9 +7,15 @@ import {Timestamp} from "firebase-admin/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
+import {canReviewSubmittedAccount, isSupportInvitationTarget} from "./admin_account_permissions";
 import {auth, db, fieldValue, storage} from "./firebase";
 import {cvObjectPath} from "./cv_view";
+import {deleteAccountAuthOrQueue} from "./account_auth_deletion";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
+import {
+  ENROLLER_ROLE, MAX_ENROLLMENT_VALIDITY_MS, OPEN_LINK_STATUSES,
+} from "./club_enrollment";
+import {cascadeClubEnrollmentRevocation} from "./club_links";
 import {
   LOW_CPU_CALLABLE_OPTIONS,
   assertAdminCaller,
@@ -147,6 +153,28 @@ function assertSafeAdminMutation(
     throw new HttpsError(
       "permission-denied",
       "Les comptes avec claims admin ne peuvent pas etre modifies ici.",
+    );
+  }
+}
+
+/** Blocks disabling, deleting or re-roling the provisioned support inbox.
+ *
+ * Unlike assertSafeAdminMutation, this guard does not run for every managed
+ * mutation: resendManagedAccountInvite and updateManagedAccountProfile must
+ * still be able to target this account (see isSupportInvitationTarget /
+ * canReviewSubmittedAccount). Only the three actions below are irreversible
+ * or silently platform-wide -- mediatedMessagingEnabled() requires one
+ * config/messaging supportUids entry to still resolve to an active, 'fan'
+ * account, and nothing else in the product surfaces that failure.
+ * @param {ManagedTargetContext} target Loaded account the admin is acting on.
+ */
+function assertNotProtectedSupportTarget(target: ManagedTargetContext): void {
+  if (isSupportInvitationTarget(target.uid, target.role, target.userRecord?.email)) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Ce compte tient la messagerie médiatisée (config/messaging). " +
+        "Le désactiver ou le supprimer ici fermerait la messagerie pour " +
+        "tout le monde ; voir le runbook de production pour le procéder.",
     );
   }
 }
@@ -303,11 +331,20 @@ async function deleteDocsInChunks(
   }
 }
 
+async function accountVideos(uid: string) {
+  const [authored, featured] = await Promise.all([
+    db.collection("videos").where("uid", "==", uid).get(),
+    db.collection("videos").where("playerUid", "==", uid).get(),
+  ]);
+  return [...new Map([...authored.docs, ...featured.docs]
+    .map((doc) => [doc.id, doc])).values()];
+}
+
 async function deleteManagedVideos(uid: string): Promise<void> {
-  const snapshot = await db.collection("videos").where("uid", "==", uid).get();
+  const videos = await accountVideos(uid);
   const refs: FirebaseFirestore.DocumentReference[] = [];
 
-  for (const doc of snapshot.docs) {
+  for (const doc of videos) {
     refs.push(doc.ref);
     const paths = collectVideoStoragePaths(doc.data());
     for (const path of paths) {
@@ -330,9 +367,9 @@ export async function purgeMinorPublicMedia(
   uid: string,
   userData: Record<string, unknown>,
 ): Promise<void> {
-  const videos = await db.collection("videos").where("uid", "==", uid).get();
+  const videos = await accountVideos(uid);
   const paths = new Set<string>([`profilePhotos/${uid}`]);
-  for (const video of videos.docs) {
+  for (const video of videos) {
     for (const path of collectVideoStoragePaths(video.data())) paths.add(path);
   }
   const cvPath = cvObjectPath(userData.cvUrl, uid, storage.bucket().name);
@@ -341,14 +378,34 @@ export async function purgeMinorPublicMedia(
   // Enumerating the owner's namespace makes the retry complete as well.
   const [cvFiles] = await storage.bucket().getFiles({prefix: `cvs/${uid}/`});
   for (const file of cvFiles) paths.add(file.name);
+  const [passportFiles] = await storage.bucket().getFiles({
+    prefix: `identityDocuments/${uid}/passport_`,
+  });
+  for (const file of passportFiles) paths.add(file.name);
 
   // Firebase download tokens bypass Storage Rules, so delete the objects too.
   await Promise.all([...paths].map((path) =>
     storage.bucket().file(path).delete({ignoreNotFound: true})
   ));
-  if (videos.size > 0) {
-    await deleteDocsInChunks(videos.docs.map((video) => video.ref));
+  if (videos.length > 0) {
+    await deleteDocsInChunks(videos.map((video) => video.ref));
   }
+}
+
+export async function completePendingMinorMediaPurge(
+  uid: string,
+  purge = purgeMinorPublicMedia,
+  previousData: Record<string, unknown> = {},
+): Promise<void> {
+  const profile = await db.collection("users").doc(uid).get();
+  if (!profile.exists) throw new HttpsError("not-found", "Profil introuvable.");
+  if (profile.get("minorMediaPurgePending") !== true) return;
+  await purge(uid, {...profile.data(), ...previousData});
+  // A more recent withdrawal or profile edit requires a fresh review.
+  await profile.ref.update({
+    minorMediaPurgePending: false,
+    minorMediaPurgedAt: fieldValue.serverTimestamp(),
+  }, {lastUpdateTime: profile.updateTime!});
 }
 
 async function deleteOwnedDocs(
@@ -482,9 +539,67 @@ async function cleanupFollowReferences(uid: string): Promise<void> {
 export async function purgeAccountData(uid: string): Promise<void> {
   await deleteManagedVideos(uid);
   await deleteOwnedDocs("offres", "recruteur.uid", uid);
-  await deleteOwnedDocs("events", "organisateur.uid", uid);
+  const ownedEvents = await db
+    .collection("events")
+    .where("organisateur.uid", "==", uid)
+    .get();
+  if (!ownedEvents.empty) {
+    await Promise.all(
+      ownedEvents.docs.map((eventDoc) =>
+        storage.bucket().file(`eventFlyers/${eventDoc.id}`)
+          .delete({ignoreNotFound: true})
+          .catch(() => undefined),
+      ),
+    );
+    await deleteDocsInChunks(ownedEvents.docs.map((doc) => doc.ref));
+  }
   await deleteManagedConversations(uid);
+  await Promise.all([
+    deleteOwnedDocs("contact_intakes", "requesterUid", uid),
+    deleteOwnedDocs("contact_intakes", "targetUid", uid),
+    deleteOwnedDocs("contact_leak_reports", "ownerUid", uid),
+    deleteOwnedDocs("blocks", "blockerUid", uid),
+    deleteOwnedDocs("blocks", "blockedUid", uid),
+  ]);
   await cleanupFollowReferences(uid);
+  await deleteOwnedDocs("player_club_links", "playerUid", uid);
+  // Closing a club also closes its links without erasing a different club.
+  const clubLinks = await db.collection("player_club_links")
+    .where("clubUid", "==", uid).get();
+  for (const link of clubLinks.docs) {
+    await db.runTransaction(async (tx) => {
+      const playerRef = db.collection("users")
+        .doc(String(link.get("playerUid")));
+      const player = await tx.get(playerRef);
+      if (player.get("clubAffiliation.linkId") === link.id) {
+        tx.update(playerRef, {
+          clubAffiliation: fieldValue.delete(),
+          currentClubName: fieldValue.delete(),
+          ...(isProfileCurrentlyVerified(player.data() ?? {}) ? {
+            profileVerified: false,
+            profileVerificationStatus: "pending",
+            profileVerificationUpdatedAt: fieldValue.serverTimestamp(),
+            profileVerificationUpdatedBy: "system",
+            profileVerificationInvalidatedAt: fieldValue.serverTimestamp(),
+            profileVerificationInvalidatedBy: "system",
+            profileVerificationInvalidationReason: "club_account_deleted",
+          } : {}),
+          updatedAt: fieldValue.serverTimestamp(),
+        });
+      }
+      tx.delete(link.ref);
+    });
+  }
+  // Erasure removes private identity objects too; ordinary proof retention
+  // applies to reviews, not to a completed account-erasure request.
+  await Promise.all([
+    storage.bucket().deleteFiles({prefix: `identityDocuments/${uid}/`}),
+    storage.bucket().deleteFiles({prefix: `cvs/${uid}/`}),
+    storage.bucket().deleteFiles({prefix: `clubAgreements/${uid}/`}),
+    storage.bucket().file(`profilePhotos/${uid}`)
+      .delete({ignoreNotFound: true}),
+  ]);
+  await deleteOwnedDocs("contract_proof_purges", "uid", uid);
 
   // Deleting a document does NOT delete its subcollections in Firestore, so
   // users/{uid}/private/contact (phone, birthDate, email) and
@@ -500,6 +615,13 @@ export async function purgeAccountData(uid: string): Promise<void> {
     privateGuardianConsentRef(uid).delete(),
     db.collection("user_push_tokens").doc(uid).delete(),
     db.collection("public_profiles").doc(uid).delete(),
+    db.collection("contact_intake_limits").doc(uid).delete(),
+    db.collection("cv_view_limits").doc(uid).delete(),
+    db.collection("passport_view_limits").doc(uid).delete(),
+    db.collection("log_call_limits").doc(`logClientEvents_${uid}`).delete(),
+    db.collection("log_call_limits").doc(`videoActionLog_${uid}`).delete(),
+    db.collection("push_call_limits").doc(`directPush_${uid}`).delete(),
+    db.collection("push_call_limits").doc(`fanout_${uid}`).delete(),
   ]);
 
   await db.recursiveDelete(db.collection("users").doc(uid));
@@ -532,6 +654,23 @@ const TRUST_SENSITIVE_PROFILE_FIELDS = [
   "city",
   "region",
   "openToOpportunities",
+  "nationalities",
+  "positionCodes",
+  "strongFoot",
+  "heightCm",
+  "weightKg",
+  "contractStatus",
+  "contractEndDate",
+  "currentClubName",
+  "currentClubLevel",
+  "currentSeason",
+  "seasonHistory",
+  "clubLevel",
+  "clubAgeCategories",
+  "clubFederationId",
+  "agentLicenceNumber",
+  "agentLicenceCountry",
+  "agentCountries",
   "playerProfile",
   "clubProfile",
   "agentProfile",
@@ -561,10 +700,9 @@ function isMvpProfileComplete(
 
   switch (role) {
   case "joueur":
-    return (
-      trimmedString(data["position"]).length > 0 &&
-        trimmedString(data["team"]).length > 0
-    );
+    return trimmedString(data["currentClubName"]).length > 0 ||
+      trimmedString(data["team"]).length > 0 ||
+      trimmedString(data["clubActuel"]).length > 0;
   case "club":
     return trimmedString(data["ligue"]).length > 0;
   case "recruteur":
@@ -789,6 +927,28 @@ function applyFootballFields(
     }
   }
 
+  if ("contractEndDate" in patch) {
+    const raw = patch["contractEndDate"];
+    if (raw === null || raw === "") {
+      updates["contractEndDate"] = null;
+    } else {
+      const parsed = parseManagedBirthDate(raw);
+      if (!parsed) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Date de fin de contrat invalide.",
+        );
+      }
+      updates["contractEndDate"] = Timestamp.fromDate(
+        new Date(Date.UTC(
+          parsed.getUTCFullYear(),
+          parsed.getUTCMonth(),
+          parsed.getUTCDate(),
+        )),
+      );
+    }
+  }
+
   // La saison en cours et le parcours.
   //
   // Ni l'une ni l'autre n'etait corrigeable par l'administration : un dossier
@@ -861,6 +1021,7 @@ export const disableManagedAccountAuth = onCall(
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
+    assertNotProtectedSupportTarget(target);
 
     if (!target.userRecord) {
       throw new HttpsError(
@@ -870,22 +1031,36 @@ export const disableManagedAccountAuth = onCall(
     }
 
     const alreadyDisabled = target.userRecord.disabled === true;
+
+    await db.runTransaction(async (disableBatch) => {
+      const current = await disableBatch.get(target.userRef);
+      const related = await readProfileAccess(disableBatch, uid);
+      if (!current.exists) {
+        throw new HttpsError("not-found", "Compte introuvable.");
+      }
+      disableBatch.set(target.userRef, {
+        estActif: false,
+        authDisabled: true,
+        authDisabledBy: adminUid,
+        authDisabledAt: fieldValue.serverTimestamp(),
+        updatedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+      disableBatch.set(privateContactRef(uid), {
+        authDisabledReason: reason ?? fieldValue.delete(),
+      }, {merge: true});
+      disableBatch.delete(db.collection("public_profiles").doc(uid));
+      writeProfileAccess(disableBatch, uid, {
+        ...current.data(), estActif: false, authDisabled: true,
+      }, related);
+    });
+
+    // Meme ordre que enableManagedAccountAuth : la transaction Firestore
+    // commite avant la mutation Auth, pour qu'un document supprime entre la
+    // lecture initiale et la transaction echoue sans laisser l'identite Auth
+    // desactivee orpheline.
     if (!alreadyDisabled) {
       await auth.updateUser(uid, {disabled: true});
     }
-
-    const disableBatch = db.batch();
-    disableBatch.set(target.userRef, {
-      estActif: false,
-      authDisabled: true,
-      authDisabledBy: adminUid,
-      authDisabledAt: fieldValue.serverTimestamp(),
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
-    disableBatch.set(privateContactRef(uid), {
-      authDisabledReason: reason ?? fieldValue.delete(),
-    }, {merge: true});
-    await disableBatch.commit();
 
     return {
       success: true,
@@ -902,6 +1077,17 @@ export const disableManagedAccountAuth = onCall(
     };
   },
 );
+
+async function assertMinorAccessApproved(uid: string, data: FirebaseFirestore.DocumentData) {
+  const contact = await privateContactRef(uid).get();
+  const birth = parseManagedBirthDate(contact.get("birthDate"));
+  if (data.isMinorProfile || data.minorProtectionRequired || (birth && isUnderEighteen(birth))) {
+    const guardian = await privateGuardianConsentRef(uid).get();
+    if (data.minorProfileApproved !== true || guardian.get("status") !== "admin_recorded") {
+      throw new HttpsError("failed-precondition", "Enregistrez d’abord l’accord parental.");
+    }
+  }
+}
 
 export const enableManagedAccountAuth = onCall(
   LOW_CPU_CALLABLE_OPTIONS,
@@ -920,27 +1106,50 @@ export const enableManagedAccountAuth = onCall(
     }
 
     const alreadyEnabled = target.userRecord.disabled !== true;
-    if (!alreadyEnabled) {
-      await auth.updateUser(uid, {disabled: false});
-    }
-
     const estActif = computeAccountActiveState(target, {
       authDisabled: false,
     });
 
-    const enableBatch = db.batch();
-    enableBatch.set(target.userRef, {
-      estActif,
-      authDisabled: false,
-      authDisabledBy: fieldValue.delete(),
-      authDisabledAt: fieldValue.delete(),
-      updatedByAdmin: adminUid,
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
-    enableBatch.set(privateContactRef(uid), {
-      authDisabledReason: fieldValue.delete(),
-    }, {merge: true});
-    await enableBatch.commit();
+    await db.runTransaction(async (enableBatch) => {
+      const current = await enableBatch.get(target.userRef);
+      if (!current.exists) {
+        throw new HttpsError("not-found", "Compte introuvable.");
+      }
+      const currentData = current.data() ?? {};
+      const contact = await enableBatch.get(privateContactRef(uid));
+      const guardian = await enableBatch.get(privateGuardianConsentRef(uid));
+      const birth = parseManagedBirthDate(contact.get("birthDate"));
+      const isMinor = currentData.isMinorProfile === true ||
+        currentData.minorProtectionRequired === true ||
+        (birth != null && isUnderEighteen(birth));
+      if (isMinor &&
+        (currentData.minorProfileApproved !== true ||
+          guardian.get("status") !== "admin_recorded")) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Enregistrez d’abord l’accord parental.",
+        );
+      }
+      const related = await readProfileAccess(enableBatch, uid);
+      enableBatch.set(target.userRef, {
+        estActif,
+        authDisabled: false,
+        authDisabledBy: fieldValue.delete(),
+        authDisabledAt: fieldValue.delete(),
+        updatedByAdmin: adminUid,
+        updatedAt: fieldValue.serverTimestamp(),
+      }, {merge: true});
+      enableBatch.set(privateContactRef(uid), {
+        authDisabledReason: fieldValue.delete(),
+      }, {merge: true});
+      writeProfileAccess(enableBatch, uid, {
+        ...currentData, estActif, authDisabled: false,
+      }, related);
+    });
+
+    if (!alreadyEnabled) {
+      await auth.updateUser(uid, {disabled: false});
+    }
 
     return {
       success: true,
@@ -966,9 +1175,11 @@ export const resendManagedAccountInvite = onCall(
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
-    assertManagedTarget(target);
+    if (!isSupportInvitationTarget(uid, target.role, target.userRecord?.email)) {
+      assertManagedTarget(target);
+    }
 
-    const email = target.userRecord?.email ?? getString(target.userData, "email");
+    const email = target.userRecord?.email;
     if (!email) {
       throw new HttpsError(
         "failed-precondition",
@@ -976,20 +1187,44 @@ export const resendManagedAccountInvite = onCall(
       );
     }
 
+    if (target.userData.minorMediaPurgePending === true) {
+      try {
+        await completePendingMinorMediaPurge(uid);
+      } catch (error) {
+        logger.error("invite deferred during minor media purge", {uid, error});
+        throw new HttpsError("failed-precondition",
+          "Le traitement des médias reste en attente. Réessayez le renvoi de l’invitation.");
+      }
+    }
+    await assertMinorAccessApproved(uid, target.userData);
+    if (target.userRecord?.disabled || target.userData.authDisabled === true) {
+      throw new HttpsError("failed-precondition", "Activez le compte avant de renvoyer l’invitation.");
+    }
     const passwordSetupLink = await generateHostedPasswordResetLink(email);
     const emailVerificationLink =
       target.userRecord?.emailVerified === true ?
         null :
         await generateHostedEmailVerificationLink(email);
 
-    await target.userRef.set({
-      // Preserve the original creator; invitation resends have their own
-      // invitedBy/lastInviteAt audit fields.
-      invitedBy: adminUid,
-      invitedAt: fieldValue.serverTimestamp(),
-      lastInviteAt: fieldValue.serverTimestamp(),
-      updatedAt: fieldValue.serverTimestamp(),
-    }, {merge: true});
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(target.userRef);
+      if (!current.exists) throw new HttpsError("not-found", "Profil introuvable.");
+      if (current.get("authDisabled") === true ||
+          ((current.get("isMinorProfile") || current.get("minorProtectionRequired")) &&
+           current.get("minorProfileApproved") !== true)) {
+        throw new HttpsError("failed-precondition", "Invitation suspendue.");
+      }
+      if (current.get("minorMediaPurgePending") === true) {
+        throw new HttpsError("failed-precondition",
+          "Le traitement des médias est en attente. Réessayez le renvoi de l’invitation.");
+      }
+      tx.update(target.userRef, {
+        invitedBy: adminUid,
+        invitedAt: fieldValue.serverTimestamp(),
+        lastInviteAt: fieldValue.serverTimestamp(),
+        updatedAt: fieldValue.serverTimestamp(),
+      });
+    });
 
     // Same contract as provisioning: the links are returned whatever the
     // relay does, so "renvoyer l'invitation" degrades to what it does today
@@ -999,6 +1234,7 @@ export const resendManagedAccountInvite = onCall(
       displayName:
         target.userRecord?.displayName ?? getString(target.userData, "nom"),
       passwordSetupLink,
+      emailVerificationLink,
       resend: true,
     });
 
@@ -1044,34 +1280,62 @@ export const changeManagedAccountRole = onCall(
     // Reuses the existing profile's birthDate rather than asking the admin
     // portal for a new one — set it via updateManagedAccountProfile first
     // if it is missing.
-    if (nextRole === "joueur") {
-      const birthDate = parseManagedBirthDate(target.userData["birthDate"]);
-      if (!birthDate) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Une date de naissance valide est requise avant de passer ce " +
+    const previousRole = await db.runTransaction(async (tx) => {
+      const current = await tx.get(target.userRef);
+      const contact = await tx.get(privateContactRef(uid));
+      if (!current.exists) {
+        throw new HttpsError("not-found", "Compte introuvable.");
+      }
+      const role = normalizeRole(String(current.get("role") ?? ""));
+      if (role === nextRole) return role;
+      const openLinks = await tx.get(db.collection("player_club_links")
+        .where(role === "club" ? "clubUid" : "playerUid", "==", uid)
+        .where("status", "in", OPEN_LINK_STATUSES).limit(1));
+      if (!openLinks.empty) {
+        throw new HttpsError("failed-precondition",
+          "Clore les rattachements en cours avant de changer le role.");
+      }
+      if (nextRole === "joueur") {
+        const birthDate = parseManagedBirthDate(contact.get("birthDate"));
+        if (!birthDate) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Une date de naissance valide est requise avant de passer ce " +
             "compte en joueur. Renseignez-la via \"Modifier le profil\" " +
             "puis réessayez.",
-        );
+          );
+        }
+        if (isBelowMinimumPlayerAge(birthDate)) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Adfoot accueille les joueurs à partir de 13 ans.",
+          );
+        }
       }
-      if (isBelowMinimumPlayerAge(birthDate)) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Adfoot accueille les joueurs à partir de 13 ans.",
-        );
-      }
-    }
 
-    const roleChanged = target.role != nextRole;
-    if (roleChanged) {
-      await target.userRef.set({
+      const related = await readProfileAccess(tx, uid);
+      const updates = {
         role: nextRole,
+        ...(isProfileCurrentlyVerified(current.data() ?? {}) ? {
+          profileVerified: false,
+          profileVerificationStatus: "pending",
+          profileVerificationUpdatedAt: fieldValue.serverTimestamp(),
+          profileVerificationUpdatedBy: adminUid,
+          profileVerificationInvalidatedAt: fieldValue.serverTimestamp(),
+          profileVerificationInvalidatedBy: adminUid,
+          profileVerificationInvalidationReason: "profile_updated_by_admin",
+        } : {}),
+        ...(nextRole !== "club" ? {clubEnrollment: fieldValue.delete()} : {}),
         createdByAdmin: true,
         roleChangedBy: adminUid,
         roleChangedAt: fieldValue.serverTimestamp(),
         updatedAt: fieldValue.serverTimestamp(),
-      }, {merge: true});
-    }
+      };
+      tx.update(target.userRef, updates);
+      writeProfileAccess(tx, uid, {...current.data(), ...updates}, related);
+      return role;
+    });
+    const roleChanged = previousRole !== nextRole;
 
     return {
       success: true,
@@ -1083,7 +1347,7 @@ export const changeManagedAccountRole = onCall(
         "Le compte possède déjà ce rôle.",
       data: {
         ...buildManagedAccountSummary(target),
-        previousRole: target.role,
+        previousRole,
         role: nextRole,
       },
     };
@@ -1108,7 +1372,9 @@ export const updateManagedAccountProfile = onCall(
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
-    assertManagedTarget(target);
+    if (!canReviewSubmittedAccount(target.role, target.userData, rawPatch)) {
+      assertManagedTarget(target);
+    }
 
     const sanitizedPatch = sanitizeManagedProfilePatch(rawPatch);
     if (
@@ -1130,8 +1396,6 @@ export const updateManagedAccountProfile = onCall(
       );
     }
 
-    const accountActive = computeAccountActiveState(target);
-
     // The read that the profileVerified/invalidation decision below depends
     // on happens inside the transaction (tx.get()), not via the
     // loadManagedTarget() snapshot taken above — otherwise a concurrent
@@ -1144,9 +1408,22 @@ export const updateManagedAccountProfile = onCall(
     // already-mutated state.
     const updatedFields = await db.runTransaction(async (tx) => {
       const freshSnap = await tx.get(target.userRef);
+      if (!freshSnap.exists) {
+        throw new HttpsError("not-found", "Compte utilisateur introuvable.");
+      }
       const freshContactSnap = await tx.get(privateContactRef(uid));
       const related = await readProfileAccess(tx, uid);
       const freshData = freshSnap.exists ? freshSnap.data() ?? {} : {};
+      const currentRole = normalizeRole(getString(freshData, "role"));
+      if (currentRole !== target.role) {
+        throw new HttpsError("failed-precondition",
+          "Le role a change. Rechargez le profil avant de le modifier.");
+      }
+      if (freshData.createdByAdmin !== true && !isManagedRole(currentRole) &&
+          !canReviewSubmittedAccount(currentRole, freshData, rawPatch)) {
+        throw new HttpsError("failed-precondition",
+          "Cette décision de certification ne correspond plus au dossier.");
+      }
       const updates: Record<string, unknown> = {...sanitizedPatch};
       const nextBirthDate = "birthDate" in updates ? updates.birthDate :
         freshContactSnap.data()?.birthDate;
@@ -1196,11 +1473,31 @@ export const updateManagedAccountProfile = onCall(
       )) {
         updates["photoProfil"] = "";
         updates["cvUrl"] = fieldValue.delete();
+        updates["passportPhotoUrl"] = fieldValue.delete();
         updates["videosPubliees"] = [];
         updates["minorMediaPurgePending"] = true;
       }
 
-      const adminExplicitlySetVerification = "profileVerified" in updates;
+      if (
+        updates["profileVerified"] === false &&
+        updates["profileVerificationStatus"] === "verified"
+      ) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Statut de verification incoherent avec profileVerified=false.",
+        );
+      }
+      if (updates["profileVerificationStatus"] === "verified") {
+        updates["profileVerified"] = true;
+      } else if (
+        typeof updates["profileVerificationStatus"] === "string" &&
+        !("profileVerified" in updates)
+      ) {
+        updates["profileVerified"] = false;
+      }
+
+      const adminExplicitlySetVerification =
+        "profileVerified" in updates || "profileVerificationStatus" in updates;
       if (
         !adminExplicitlySetVerification &&
         isProfileCurrentlyVerified(freshData) &&
@@ -1223,7 +1520,8 @@ export const updateManagedAccountProfile = onCall(
         // writes bypass Security Rules entirely, so without this the
         // callable itself would happily verify an incomplete or inactive
         // profile if called directly.
-        if (!accountActive) {
+        if (freshData.authDisabled === true || freshData.estActif === false ||
+          !computeAccountActiveState({...target, userData: freshData})) {
           throw new HttpsError(
             "failed-precondition",
             "Le compte doit être actif (email vérifié, non désactivé) avant d’être certifié.",
@@ -1235,7 +1533,7 @@ export const updateManagedAccountProfile = onCall(
             "Un profil de joueur mineur ne peut pas être certifié avant ses 18 ans.",
           );
         }
-        if (!isMvpProfileComplete(target.role, {...freshData, ...updates})) {
+        if (!isMvpProfileComplete(currentRole, {...freshData, ...updates})) {
           throw new HttpsError(
             "failed-precondition",
             "Le profil ne contient pas encore les informations minimales requises pour être certifié.",
@@ -1390,6 +1688,7 @@ export const withdrawManagedMinorConsent = onCall(
         allowMessages: false,
         photoProfil: "",
         cvUrl: fieldValue.delete(),
+        passportPhotoUrl: fieldValue.delete(),
         videosPubliees: [],
         minorMediaPurgePending: true,
         minorConsentWithdrawnAt: fieldValue.serverTimestamp(),
@@ -1428,13 +1727,14 @@ export const withdrawManagedMinorConsent = onCall(
 );
 
 export const deleteManagedAccount = onCall(
-  LOW_CPU_CALLABLE_OPTIONS,
+  {...LOW_CPU_CALLABLE_OPTIONS, timeoutSeconds: 300},
   async (request) => {
     const adminUid = await assertAdminCaller(request);
     const uid = getTargetUid(request.data);
 
     const target = await loadManagedTarget(uid);
     assertSafeAdminMutation(target, adminUid);
+    assertNotProtectedSupportTarget(target);
 
     logger.info("account deletion started", {
       uid,
@@ -1444,18 +1744,18 @@ export const deleteManagedAccount = onCall(
 
     await purgeAccountData(uid);
 
-    if (target.userRecord) {
-      await auth.deleteUser(uid);
-    }
+    const authDeleted = await deleteAccountAuthOrQueue(uid);
 
     return {
       success: true,
-      code: "managed_account_deleted",
-      message: "Compte supprime.",
+      code: authDeleted ? "managed_account_deleted" : "managed_account_deleted_auth_pending",
+      message: authDeleted ? "Compte supprime." :
+        "Donnees supprimees. Finalisation du compte en cours.",
       data: {
         uid,
         role: target.role,
         deletedBy: adminUid,
+        authDeleted,
       },
     };
   },
@@ -1526,6 +1826,58 @@ function parseMembershipValidUntil(raw: unknown): Date | null {
 }
 
 /**
+ * Lit le terme d'une habilitation a enroler, qui est obligatoire.
+ *
+ * Contrairement a l'abonnement, qui accepte un droit sans terme, une
+ * habilitation sans date n'existe pas : elle adosse un accord signe, qui en a
+ * une, et un droit que personne ne revisite finit par survivre a l'accord
+ * qu'il represente.
+ *
+ * @param {unknown} raw Date ISO ou horodatage en millisecondes.
+ * @return {Date} Terme valide.
+ */
+function parseEnrollmentValidUntil(raw: unknown): Date {
+  if (raw === undefined || raw === null || raw === "") {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil est requis : une habilitation a toujours un terme.",
+    );
+  }
+
+  let parsed: Date | null = null;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    parsed = new Date(raw);
+  } else if (typeof raw === "string") {
+    const candidate = new Date(raw.trim());
+    if (!Number.isNaN(candidate.getTime())) parsed = candidate;
+  }
+
+  if (!parsed || Number.isNaN(parsed.getTime())) {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil doit etre une date ISO ou un horodatage en millisecondes.",
+    );
+  }
+
+  const now = Date.now();
+  if (parsed.getTime() <= now) {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil doit etre dans le futur. Pour retirer le droit, " +
+        "appelez avec granted: false.",
+    );
+  }
+  if (parsed.getTime() - now > MAX_ENROLLMENT_VALIDITY_MS) {
+    throw new HttpsError(
+      "invalid-argument",
+      "validUntil ne peut pas depasser cinq ans.",
+    );
+  }
+
+  return parsed;
+}
+
+/**
  * Enregistre — ou retire — les droits d'accès d'un compte.
  *
  * Callable dédié plutôt qu'un champ ajouté à updateManagedAccountProfile :
@@ -1571,15 +1923,18 @@ export const setManagedAccountMembership = onCall(
       // Effacé, et non ramené à une forme "expirée" : un compte sans dossier
       // doit être indiscernable d'un compte qui n'en a jamais eu, sinon chaque
       // garde-fou devrait apprendre un troisième état dont il n'a pas besoin.
-      await target.userRef.set(
-        {
+      await db.runTransaction(async (tx) => {
+        const current = await tx.get(target.userRef);
+        if (!current.exists) {
+          throw new HttpsError("not-found", "Compte introuvable.");
+        }
+        tx.update(target.userRef, {
           membership: fieldValue.delete(),
           membershipUpdatedAt: fieldValue.serverTimestamp(),
           membershipUpdatedBy: adminUid,
           updatedAt: fieldValue.serverTimestamp(),
-        },
-        {merge: true},
-      );
+        });
+      });
 
       return {
         success: true,
@@ -1589,8 +1944,12 @@ export const setManagedAccountMembership = onCall(
       };
     }
 
-    await target.userRef.set(
-      {
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(target.userRef);
+      if (!current.exists) {
+        throw new HttpsError("not-found", "Compte introuvable.");
+      }
+      tx.update(target.userRef, {
         membership: {
           tier,
           startedAt: fieldValue.serverTimestamp(),
@@ -1600,9 +1959,8 @@ export const setManagedAccountMembership = onCall(
         membershipUpdatedAt: fieldValue.serverTimestamp(),
         membershipUpdatedBy: adminUid,
         updatedAt: fieldValue.serverTimestamp(),
-      },
-      {merge: true},
-    );
+      });
+    });
 
     return {
       success: true,
@@ -1614,6 +1972,221 @@ export const setManagedAccountMembership = onCall(
         ...buildManagedAccountSummary(target),
         tier,
         validUntil: validUntil ? validUntil.toISOString() : null,
+      },
+    };
+  },
+);
+
+/* -------------------------------------------------------------------------- */
+/* HABILITATION A ENROLER DES JOUEURS                                         */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Accorde ou retire a un club le droit de declarer ses joueurs.
+ *
+ * Callable distinct de setManagedAccountMembership, et la distinction est le
+ * fond du sujet, pas un detail de rangement.
+ *
+ * L'enrolement ne s'achete pas. Un club qui declare quarante joueurs fait le
+ * travail de saisie a la place d'Adfoot, et facturer ce service-la serait
+ * facturer un fournisseur. L abonnement professionnel achete autre chose :
+ * publier des opportunites, chercher, recevoir des mises en relation. Un club
+ * peut donc declarer son effectif gratuitement et pour toujours, et payer le
+ * jour ou il veut recruter.
+ *
+ * Ces deux habilitations ne doivent jamais se conditionner l'une l'autre, ce
+ * qui est aussi la raison pour laquelle ce callable ne lit ni n ecrit
+ * membership.
+ *
+ * Le droit ne vient jamais du role : voir club_enrollment.ts, ou
+ * assertEnrollerCaller l'exige explicitement. Tous les clubs n'auront pas
+ * le meme accord, donc l'habilitation porte la reference de celui qui a
+ * ete signe,
+ * et elle a un terme.
+ *
+ * Comme pour labonnement, aucun montant nentre ici. Laccord est un document
+ * interne, televerse par le portail dans clubAgreements/, et
+ * l'application mobile n'en dit rien a personne.
+ */
+export const setClubEnrollmentRight = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const adminUid = await assertAdminCaller(request);
+    const uid = getTargetUid(request.data);
+
+    const granted = (request.data as Record<string, unknown> | undefined)?.
+      ["granted"] === true;
+
+    const target = await loadManagedTarget(uid);
+    assertSafeAdminMutation(target, adminUid);
+    assertManagedTarget(target);
+
+    if (target.role !== ENROLLER_ROLE) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Seul un compte club peut etre habilite a declarer des joueurs.",
+      );
+    }
+
+    // Une seule porte pour retirer le droit, et c'est revokeClubEnrollment.
+    //
+    // Ce callable a d'abord accepte `granted: false`, ce qui donnait deux
+    // chemins de retrait dont un seul applique la cascade sur ce que le club a
+    // declare pendant qu'il etait habilite. Deux chemins dont l'un oublie
+    // l'essentiel est exactement le genre de choix qui se paie une fois en
+    // production : l'operateur prend celui qui ne cascade pas, les
+    // declarations non confirmees continuent de vivre, et personne ne voit
+    // l'ecart avant qu'un joueur apparaisse rattache a un club sans accord.
+    if (!granted) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Pour retirer l'habilitation, utilisez revokeClubEnrollment : le " +
+          "retrait doit aussi traiter ce que le club a deja declare.",
+      );
+    }
+
+    const agreementRef = getString(request.data, "agreementRef")
+      .trim()
+      .slice(0, 120);
+    if (!agreementRef) {
+      throw new HttpsError(
+        "invalid-argument",
+        "agreementRef est requis : l'habilitation doit pointer vers " +
+          "l'accord signe avec ce club.",
+      );
+    }
+
+    const validUntil = parseEnrollmentValidUntil(
+      (request.data as Record<string, unknown> | undefined)?.["validUntil"],
+    );
+
+    await db.runTransaction(async (tx) => {
+      const club = await tx.get(target.userRef);
+      if (club.get("role") !== ENROLLER_ROLE ||
+        club.get("clubEnrollmentRevocation.state") === "pending") {
+        throw new HttpsError("failed-precondition",
+          "Le club doit avoir terminé tout retrait avant une habilitation.");
+      }
+      tx.update(target.userRef, {
+        clubEnrollmentRevocation: fieldValue.delete(),
+        clubEnrollment: {
+          grantedAt: fieldValue.serverTimestamp(),
+          grantedBy: adminUid,
+          agreementRef,
+          validUntil: Timestamp.fromDate(validUntil),
+        },
+        clubEnrollmentUpdatedAt: fieldValue.serverTimestamp(),
+        clubEnrollmentUpdatedBy: adminUid,
+        updatedAt: fieldValue.serverTimestamp(),
+      });
+    });
+
+    logger.info("club enrollment right granted", {
+      uid,
+      adminUid,
+      validUntil: validUntil.toISOString(),
+    });
+
+    return {
+      success: true,
+      code: "club_enrollment_granted",
+      message:
+        `Habilitation accordee jusqu'au ${validUntil.toISOString().slice(0, 10)}.`,
+      data: {
+        ...buildManagedAccountSummary(target),
+        granted: true,
+        agreementRef,
+        validUntil: validUntil.toISOString(),
+      },
+    };
+  },
+);
+
+/**
+ * Retire a un club son habilitation, et traite ce qu'il a deja declare.
+ *
+ * C'est le levier qui rend la delegation sure. Habiliter dix clubs a creer des
+ * comptes sans pouvoir revenir dessus serait un cheque en blanc ; pouvoir
+ * retirer l'habilitation d'un seul geste, et voir cette decision s'appliquer a
+ * ce qui a ete declare, en fait une delegation surveillee.
+ *
+ * Le detail des trois traitements est dans
+ * cascadeClubEnrollmentRevocation, et le resume tient en trois phrases. Une
+ * declaration non confirmee est annulee, elle n'a jamais commence. Une
+ * affiliation confirmee n'est pas defaite, le joueur l'ayant acceptee, mais
+ * elle est signalee pour reexamen et la fiche cesse d'etre presentee comme
+ * adossee a un club habilite. Une contestation est laissee a
+ * l'administration, qui l'examinait deja.
+ *
+ * Le compte du club n'est pas touche, et celui des joueurs encore moins : ils
+ * appartiennent aux joueurs. Ce callable retire un droit, il ne supprime
+ * personne.
+ */
+export const revokeClubEnrollment = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const adminUid = await assertAdminCaller(request);
+    const uid = getTargetUid(request.data);
+    const reason = getString(request.data, "reason").trim().slice(0, 500);
+
+    const target = await loadManagedTarget(uid);
+    assertSafeAdminMutation(target, adminUid);
+    assertManagedTarget(target);
+
+    if (target.role !== ENROLLER_ROLE) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Seul un compte club porte une habilitation a declarer des joueurs.",
+      );
+    }
+
+    const operationId = await db.runTransaction(async (tx) => {
+      const club = await tx.get(target.userRef);
+      if (club.get("role") !== ENROLLER_ROLE) {
+        throw new HttpsError("failed-precondition", "Ce compte a changé.");
+      }
+      const previous = club.get("clubEnrollmentRevocation.id");
+      if (previous && !club.get("clubEnrollment")) return String(previous);
+      const id = db.collection("users").doc().id;
+      const stamp = fieldValue.serverTimestamp();
+      tx.update(target.userRef, {
+        clubEnrollment: fieldValue.delete(),
+        clubEnrollmentUpdatedAt: stamp, clubEnrollmentUpdatedBy: adminUid,
+        clubEnrollmentRevokedAt: stamp, clubEnrollmentRevokedBy: adminUid,
+        clubEnrollmentRevokedReason: reason || null, updatedAt: stamp,
+        clubEnrollmentRevocationPendingAt: stamp,
+        clubEnrollmentRevocation: {id, state: "pending", cursor: null,
+          counts: {cancelled: 0, flaggedForReview: 0, leftContested: 0}},
+      });
+      return id;
+    });
+    let cascade;
+    try {
+      cascade = await cascadeClubEnrollmentRevocation(uid, operationId);
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      logger.error("club revocation cascade interrupted", {uid, error});
+      cascade = {cascadePending: true};
+    }
+    if (cascade.cascadePending) {
+      return {success: true, code: "club_enrollment_revocation_pending",
+        message: "Habilitation retirée. Le traitement des rattachements " +
+          "est en attente de reprise.",
+        data: {...buildManagedAccountSummary(target), granted: false, ...cascade}};
+    }
+
+    logger.info("club enrollment revoked", {uid, adminUid, ...cascade});
+
+    return {
+      success: true,
+      code: "club_enrollment_revoked",
+      message:
+        `Habilitation retiree. ${cascade.cancelled} declaration(s) annulee(s), ` +
+        `${cascade.flaggedForReview} affiliation(s) a reexaminer.`,
+      data: {
+        ...buildManagedAccountSummary(target),
+        granted: false,
+        ...cascade,
       },
     };
   },

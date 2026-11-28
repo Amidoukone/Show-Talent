@@ -8,16 +8,27 @@ import {join} from "path";
 import {existsSync, unlinkSync} from "node:fs";
 import * as fsp from "node:fs/promises";
 import {spawn} from "node:child_process";
+import {randomUUID} from "node:crypto";
+import {trackContractProofDraft} from "./contract_proof_actions";
 import {onObjectFinalized, StorageObjectData} from "firebase-functions/v2/storage";
 import {CloudEvent} from "firebase-functions/v2";
 
 import {db, fieldValue} from "./firebase";
+import {
+  commitOptimizationUpdate,
+  claimOptimizationRun,
+  releaseOptimizationRun,
+  optimizationCanProceed,
+  optimizationContextMatches,
+  readOptimizationContext,
+} from "./video_optimization_state";
 import {
   buildStorageDownloadUrl,
   ensureDownloadToken,
   resolveThumbnailDownloadUrl,
 } from "./storage_download_url";
 import {REGION} from "./function_runtime";
+import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
 import {
   createUploadSession,
   finalizeUpload,
@@ -174,19 +185,20 @@ const COMPANION_MIN_SOURCE_BITRATE = parsePositiveIntEnv(
 );
 type StorageClient = {
   bucket: (name: string) => {
-    file: (path: string) => {
+    file: (path: string, options?: {generation: string | number}) => {
       getMetadata: () => Promise<[unknown]>;
       setMetadata: (metadata: Record<string, unknown>) => Promise<unknown>;
       download: (
         options: {destination: string} | {start: number; end: number},
       ) => Promise<[Buffer]>;
       exists: () => Promise<[boolean]>;
-      delete: () => Promise<unknown>;
+      delete: (options?: {ignoreNotFound?: boolean}) => Promise<unknown>;
     };
     upload: (
       path: string,
-      options: {destination: string; metadata: Record<string, unknown>},
-    ) => Promise<unknown>;
+      options: {destination: string; metadata: Record<string, unknown>;
+        preconditionOpts?: {ifGenerationMatch: string | number}},
+    ) => Promise<[{metadata?: {generation?: string | number}}, unknown?]>;
   };
 };
 type FfmpegBuilder = {
@@ -758,10 +770,13 @@ async function robustDownload(
   bucketName: string,
   srcPath: string,
   destPath: string,
-  attempts = 3
+  attempts = 3,
+  generation?: string | number,
 ): Promise<void> {
   const storage = await getStorage();
-  const file = storage.bucket(bucketName).file(srcPath);
+  const file = storage.bucket(bucketName).file(srcPath,
+    generation == null ? undefined : {generation},
+  );
   let lastErr: unknown = null;
 
   for (let i = 1; i <= attempts; i++) {
@@ -785,6 +800,14 @@ async function robustDownload(
 /* MP4 Optimization                                                            */
 /* -------------------------------------------------------------------------- */
 
+export const trackUploadedContractProof = onObjectFinalized(
+  {region: OPTIMIZE_TRIGGER_REGION, bucket: STORAGE_BUCKET, retry: true},
+  async ({data, time}) => {
+    if (!data?.name || !data?.bucket) return;
+    await trackContractProofDraft(data.bucket, data.name, new Date(data.timeCreated ?? time));
+  },
+);
+
 export const optimizeMp4Video = onObjectFinalized(
   OPTIMIZE_TRIGGER_OPTIONS,
   async (event: CloudEvent<StorageObjectData>) => {
@@ -795,23 +818,48 @@ export const optimizeMp4Video = onObjectFinalized(
 
     console.log("🎯 Optimize trigger:", filePath);
 
+    const videoPathMatch = /^videos\/([A-Za-z0-9_-]+)\.mp4$/i.exec(filePath);
     if (
       !filePath.startsWith("videos/") ||
-      !filePath.endsWith(".mp4") ||
+      !videoPathMatch ||
       !contentType.startsWith("video/")
     ) {
       console.log("⛔️ Ignoré (non MP4)");
       return null;
     }
 
-    const fileName = filePath.split("/").pop();
-    if (!fileName) {
-      console.log("⛔️ Ignoré (fileName introuvable)");
+    const videoId = videoPathMatch[1];
+    const fileName = `${videoId}.mp4`;
+    const videoRef = db.collection("videos").doc(videoId);
+    // Output events arrive before the worker commits its complete playback
+    // contract. They must not mark an unfinished submission as optimized.
+    if (object.metadata?.optimized === "true") return null;
+    const initialVideo = await videoRef.get();
+    const initialData = initialVideo.data();
+    const expectedStoragePath = typeof initialData?.storagePath === "string" &&
+      initialData.storagePath.trim() ?
+      initialData.storagePath.trim() :
+      `videos/${videoId}.mp4`;
+    if (expectedStoragePath !== filePath) {
+      console.log("⛔️ Ignoré (chemin source inattendu):", filePath);
       return null;
     }
-
-    const videoId = fileName.replace(/\.mp4$/i, "");
-    const videoRef = db.collection("videos").doc(videoId);
+    let optimizationContext = readOptimizationContext(initialData);
+    if (!optimizationContext ||
+      !optimizationCanProceed(initialData, optimizationContext)) {
+      return null;
+    }
+    const inputStorage = await getStorage();
+    const [rawSourceMetadata] = await inputStorage.bucket(bucketName)
+      .file(filePath).getMetadata();
+    const sourceMetadata = rawSourceMetadata as {
+      generation?: string | number; metadata?: Record<string, unknown>;
+    };
+    const sourceGeneration = sourceMetadata.generation;
+    if (sourceGeneration == null) throw new Error("Missing source generation.");
+    if ((object.generation != null &&
+      String(object.generation) !== String(sourceGeneration)) ||
+      sourceMetadata.metadata?.optimized === "true") return null;
     const objectSize = Number.parseInt(String(object.size ?? "0"), 10);
 
     if (
@@ -821,19 +869,22 @@ export const optimizeMp4Video = onObjectFinalized(
       console.warn(
         `⛔ File too large for optimization (${objectSize} bytes): ${filePath}`,
       );
-      await videoRef.set(
+      const marked = await commitOptimizationUpdate(videoRef, optimizationContext,
         {
           status: "error",
           optimized: false,
           optimizationError: "file_too_large",
           updatedAt: fieldValue.serverTimestamp(),
         },
-        {merge: true},
       );
-      const storage = await getStorage();
-      await storage.bucket(bucketName).file(filePath).delete().catch((error) => {
-        console.warn("⚠️ Oversized file deletion skipped:", (error as Error).message);
-      });
+      if (marked) {
+        const storage = await getStorage();
+        await storage.bucket(bucketName).file(filePath,
+          {generation: sourceGeneration},
+        ).delete().catch((error) => {
+          console.warn("⚠️ Oversized file deletion skipped:", (error as Error).message);
+        });
+      }
       return null;
     }
 
@@ -844,46 +895,55 @@ export const optimizeMp4Video = onObjectFinalized(
     // file format). A cheap ranged read here avoids running ffmpeg on
     // attacker-controlled bytes and avoids the full download below.
     const earlyStorage = await getStorage();
-    const earlyFile = earlyStorage.bucket(bucketName).file(filePath);
-    const [magicBytesHeader] = await earlyFile.download({start: 0, end: 11});
-    const looksLikeMp4 = magicBytesHeader.length >= 8 &&
-      magicBytesHeader.subarray(4, 8).toString("ascii") === "ftyp";
+    const earlyFile = earlyStorage.bucket(bucketName).file(filePath,
+      {generation: sourceGeneration},
+    );
+    let looksLikeMp4 = false;
+    if (Number.isFinite(objectSize) && objectSize >= 12) {
+      try {
+        const [magicBytesHeader] = await earlyFile.download({start: 0, end: 11});
+        looksLikeMp4 = magicBytesHeader.length >= 8 &&
+          magicBytesHeader.subarray(4, 8).toString("ascii") === "ftyp";
+      } catch (headerErr) {
+        console.warn("⚠️ Header byte read failed:", (headerErr as Error).message);
+        looksLikeMp4 = false;
+      }
+    }
 
     if (!looksLikeMp4) {
       console.warn(`⛔ Rejected upload that isn't a real MP4: ${filePath}`);
-      await videoRef.set(
+      const marked = await commitOptimizationUpdate(videoRef, optimizationContext,
         {
           status: "error",
           optimized: false,
           optimizationError: "invalid_file_format",
           updatedAt: fieldValue.serverTimestamp(),
         },
-        {merge: true},
       );
-      await earlyFile.delete().catch((error) => {
-        console.warn("⚠️ Invalid file deletion skipped:", (error as Error).message);
-      });
-      return null;
-    }
-
-    // ✅ garder le comportement existant : si déjà optimisée via metadata, on marque Firestore
-    if (object.metadata?.optimized === "true") {
-      console.log("ℹ️ Déjà optimisée (metadata)");
-      await videoRef.set({optimized: true}, {merge: true});
+      if (marked) {
+        await earlyFile.delete().catch((error) => {
+          console.warn("⚠️ Invalid file deletion skipped:", (error as Error).message);
+        });
+      }
       return null;
     }
 
     const storage = await getStorage();
     const bucket = storage.bucket(bucketName);
-    const tempInput = join(tmpdir(), fileName);
-    const optimizedFile = join(tmpdir(), `optimized_${fileName}`);
+    const jobId = randomUUID();
+    if (!await claimOptimizationRun(videoRef, optimizationContext, jobId)) return null;
+    optimizationContext = {...optimizationContext, runId: jobId};
+    const ownedOutputs = new Map<string, string | number>();
+    const tempInput = join(tmpdir(), `${jobId}_${fileName}`);
+    const optimizedFile = join(tmpdir(), `${jobId}_optimized_${fileName}`);
     // Named here so the `finally` below can reclaim it whether the companion
     // encode succeeded, failed halfway, or never ran.
     let companionFile: string | null = null;
 
     try {
-      await robustDownload(bucketName, filePath, tempInput);
+      await robustDownload(bucketName, filePath, tempInput, 3, sourceGeneration);
       const videoSnap = await videoRef.get();
+      if (!optimizationCanProceed(videoSnap.data(), optimizationContext)) return null;
       const videoDoc = videoSnap.data() as VideoDoc | undefined;
       const persistedWidth = asPositiveInt(videoDoc?.width) ?? null;
       const persistedHeight = asPositiveInt(videoDoc?.height) ?? null;
@@ -892,12 +952,11 @@ export const optimizeMp4Video = onObjectFinalized(
       const sourceHeight = probedMedia?.height ?? persistedHeight;
 
       if (probedMedia) {
-        await videoRef.set(
+        await commitOptimizationUpdate(videoRef, optimizationContext,
           {
             width: sourceWidth,
             height: sourceHeight,
           },
-          {merge: true}
         );
 
         console.log(
@@ -944,14 +1003,27 @@ export const optimizeMp4Video = onObjectFinalized(
       }
 
       console.log("⬆️ Upload optimisé…");
-      await bucket.upload(optimizedFile, {
+      const currentVideoData = (await videoRef.get()).data();
+      if (!optimizationCanProceed(currentVideoData, optimizationContext)) return null;
+      const subjectUid = videoSubjectUid(currentVideoData);
+      const subjectSnap = subjectUid ?
+        await db.collection("users").doc(subjectUid).get() : null;
+      const videoCacheControl = subjectSnap?.exists &&
+        publicVideoAudience(subjectSnap.data(), currentVideoData ?? {}) ?
+        "public,max-age=86400" :
+        "private, no-store";
+      const [uploaded] = await bucket.upload(optimizedFile, {
         destination: filePath,
+        preconditionOpts: {ifGenerationMatch: sourceGeneration},
         metadata: {
           contentType: "video/mp4",
-          cacheControl: "public,max-age=86400",
+          cacheControl: videoCacheControl,
           metadata: {optimized: "true"},
         },
       });
+      if (uploaded.metadata?.generation != null) {
+        ownedOutputs.set(filePath, uploaded.metadata.generation);
+      }
 
       console.log("Uploading canonical MP4 contract...");
       const videoToken = await ensureDownloadToken(bucketName, filePath);
@@ -1000,7 +1072,7 @@ export const optimizeMp4Video = onObjectFinalized(
           );
           companionFile = join(
             tmpdir(),
-            `companion_${companionRendition.actualHeight}p_${fileName}`,
+            `${jobId}_companion_${companionRendition.actualHeight}p_${fileName}`,
           );
           await transcodeMp4Rendition(
             tempInput,
@@ -1012,32 +1084,48 @@ export const optimizeMp4Video = onObjectFinalized(
             videoId,
             companionRendition.outputFileName,
           );
-          await bucket.upload(companionFile, {
-            destination: companionPath,
-            metadata: {
-              contentType: "video/mp4",
-              cacheControl: "public,max-age=86400",
-              // Belt and braces: `mp4/` is outside the trigger prefix, but a
-              // future trigger widening must not turn this into a loop.
-              metadata: {optimized: "true"},
-            },
-          });
+          let uploadedCompanionGeneration: string | number | null = null;
+          try {
+            const [companion] = await bucket.upload(companionFile, {
+              destination: companionPath,
+              metadata: {
+                contentType: "video/mp4",
+                cacheControl: videoCacheControl,
+                // Belt and braces: `mp4/` is outside the trigger prefix, but a
+                // future trigger widening must not turn this into a loop.
+                metadata: {optimized: "true"},
+              },
+            });
+            if (companion.metadata?.generation != null) {
+              uploadedCompanionGeneration = companion.metadata.generation;
+              ownedOutputs.set(companionPath, uploadedCompanionGeneration);
+            }
 
-          const companionToken = await ensureDownloadToken(
-            bucketName,
-            companionPath,
-          );
-          const companionSource = buildMp4PlaybackSource(
-            buildStorageDownloadUrl(bucketName, companionPath, companionToken),
-            companionPath,
-            companionRendition,
-          );
-          // Appended, never prepended: `playback.fallback`, `sourceAsset` and
-          // any consumer reading `sources.first` must keep resolving to the
-          // full-quality asset exactly as they do today. Only the adaptive
-          // selector, which sorts by height itself, looks further.
-          mp4Sources.push(companionSource);
-          console.log(`Companion rendition published: ${companionPath}`);
+            const companionToken = await ensureDownloadToken(
+              bucketName,
+              companionPath,
+            );
+            const companionSource = buildMp4PlaybackSource(
+              buildStorageDownloadUrl(bucketName, companionPath, companionToken),
+              companionPath,
+              companionRendition,
+            );
+            // Appended, never prepended: `playback.fallback`, `sourceAsset` and
+            // any consumer reading `sources.first` must keep resolving to the
+            // full-quality asset exactly as they do today. Only the adaptive
+            // selector, which sorts by height itself, looks further.
+            mp4Sources.push(companionSource);
+            console.log(`Companion rendition published: ${companionPath}`);
+          } catch (uploadOrTokenError) {
+            if (uploadedCompanionGeneration != null) {
+              ownedOutputs.delete(companionPath);
+              await bucket
+                .file(companionPath, {generation: uploadedCompanionGeneration})
+                .delete({ignoreNotFound: true})
+                .catch(() => {});
+            }
+            throw uploadOrTokenError;
+          }
         } catch (companionError) {
           console.warn(
             "⚠️ Companion rendition skipped:",
@@ -1055,14 +1143,22 @@ export const optimizeMp4Video = onObjectFinalized(
 
       // Best effort, and no longer the only chance: finalizeUpload resolves
       // the same still afterwards, so losing the race here costs nothing.
-      const thumbnail = await resolveThumbnailDownloadUrl({
-        bucketName,
-        videoId,
-      });
+      let thumbnail = "";
+      try {
+        thumbnail = await resolveThumbnailDownloadUrl({
+          bucketName,
+          videoId,
+        });
+      } catch (thumbnailError) {
+        console.warn(
+          "⚠️ Resolution miniature ignoree:",
+          (thumbnailError as Error).message,
+        );
+      }
 
       /* ---------------------- Firestore write ---------------------- */
 
-      await videoRef.set(
+      const applied = await commitOptimizationUpdate(videoRef, optimizationContext,
         {
           videoUrl,
           playback,
@@ -1076,21 +1172,36 @@ export const optimizeMp4Video = onObjectFinalized(
           updatedAt: fieldValue.serverTimestamp(),
           submittedForReviewAt: fieldValue.serverTimestamp(),
         },
-        {merge: true}
       );
 
-      console.log("✅ Vidéo prête");
+      console.log(applied ? "✅ Vidéo prête" : "Optimisation ignoree : soumission remplacee ou supprimee.");
     } catch (error) {
+      if ([404, 412].includes(Number((error as {code?: unknown}).code))) {
+        console.warn("Optimisation interrompue : objet source supprime ou remplace.");
+        return null;
+      }
       console.error("❌ Erreur optimisation:", (error as Error).message);
-      await videoRef.set(
+      await commitOptimizationUpdate(videoRef, optimizationContext,
         {
           status: "error",
           optimized: false,
           updatedAt: fieldValue.serverTimestamp(),
         },
-        {merge: true}
       );
     } finally {
+      try {
+        const current = await videoRef.get();
+        if (!optimizationContextMatches(current.data(), optimizationContext)) {
+          for (const [path, generation] of ownedOutputs) {
+            await bucket.file(path, {generation}).delete({ignoreNotFound: true});
+          }
+        }
+      } catch (cleanupError) {
+        console.warn("Nettoyage des sorties abandonnees incomplet:", cleanupError);
+      }
+      await releaseOptimizationRun(videoRef, optimizationContext).catch((error) => {
+        console.warn("Liberation du traitement video differee:", error);
+      });
       const tempFiles = [tempInput, optimizedFile];
       if (companionFile) {
         tempFiles.push(companionFile);
@@ -1119,10 +1230,20 @@ export {
   cleanupUnverifiedUsers,
   reapAbandonedUploadSessions,
   retryPendingAccountDeletions,
+  retryPendingClubEnrollmentRevocations,
   migrateLegacyFcmTokens,
   migrateLegacyCvUrls,
   backfillPublicProfiles,
   backfillConversationSortDates,
+  // Reprojette les fiches deja publiees : un declencheur ne voit que les
+  // ecritures, et une fiche en ligne garderait son statut contractuel non
+  // verifie jusqu'a ce que son titulaire modifie quelque chose.
+  backfillContractStatusVisibility,
+  // Maintient publiees les fiches qui l'etaient avant que la soumission
+  // existe. Sans lui, le deploiement de L2 depublie d'un coup tout compte qui
+  // n'est ni verifie ni « pending », sur une application deja en production.
+  backfillGrandfatheredProfileSubmissions,
+  cleanupDeletedConversationMessages,
 } from "./cleanup";
 
 /* -------------------------------------------------------------------------- */
@@ -1134,6 +1255,7 @@ export {
   reportVideo,
   deleteVideo,
   saveUserFcmToken,
+  clearUserFcmToken,
   sendUserPush,
   sendOfferFanout,
   sendEventFanout,
@@ -1154,6 +1276,14 @@ export {
   updateManagedAccountProfile,
   withdrawManagedMinorConsent,
   setManagedAccountMembership,
+  // Habilitation a enroler des joueurs. Volontairement distincte de
+  // l'abonnement juste au-dessus : l'enrolement ne s'achete pas, un club qui
+  // declare ses joueurs faisant le travail de saisie a la place d'Adfoot.
+  // Voir club_enrollment.ts.
+  setClubEnrollmentRight,
+  // Seule porte de retrait : elle traite aussi ce que le club a declare
+  // pendant qu'il etait habilite. setClubEnrollmentRight n'accorde que.
+  revokeClubEnrollment,
 } from "./admin_account_actions";
 export {
   adminDeleteVideo,
@@ -1188,6 +1318,38 @@ export {
   syncPublicProfileOnContactWrite,
   syncPublicProfileOnUserWrite,
 } from "./public_profile_projection";
+// Cycle de vie du rattachement club-joueur. Le club declare, le joueur
+// confirme, conteste ou clot. Aucune ecriture cliente n'est permise sur
+// player_club_links : ces callables sont les seuls a connaitre les
+// transitions autorisees.
+export {
+  enrollClubPlayer,
+  proposeClubLink,
+  confirmClubLink,
+  contestClubLink,
+  endClubLink,
+  // Une video deposee par un club ne vaut pas consentement du joueur : il
+  // repond ici, et adminSetVideoStatus refuse de publier sans sa reponse.
+  respondToClubVideo,
+} from "./club_links";
+// Le statut contractuel publie sur piece approuvee. Le joueur depose,
+// l'administration examine, la purge detruit au terme de conservation.
+// Aucune ecriture cliente sur `contractStatusProof` : voir
+// contract_status_proof.ts.
+export {
+  submitContractStatusProof,
+  reviewContractStatusProof,
+  purgeExpiredContractProofs,
+} from "./contract_proof_actions";
+// Les coordonnees dans une offre ou un evenement. Le lot L1 avait ferme les
+// champs libres du profil ; ces deux descriptions, lisibles par tout compte
+// connecte, n'avaient aucun controle, et le bloc d'auteur recopie dans le
+// document aucune liste blanche de cles.
+export {
+  redactOfferContactDetails,
+  redactEventContactDetails,
+  backfillOpportunityContactRedaction,
+} from "./opportunity_moderation";
 export {notifyContactIntakeCreated} from "./contact_intake_notifications";
 export {syncVideoAudience} from "./profile_access_sync";
 

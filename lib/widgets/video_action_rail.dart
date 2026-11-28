@@ -33,6 +33,9 @@ class VideoActionRail extends StatelessWidget {
     required this.onAddVideo,
     required this.onOpenProfile,
     required this.onFollowPublisher,
+    this.showFavoriteAction = false,
+    this.isFavorited = false,
+    this.onToggleFavorite,
   });
 
   static const double rightInset = 12;
@@ -63,13 +66,25 @@ class VideoActionRail extends StatelessWidget {
   final Future<void> Function()? onAddVideo;
   final Future<void> Function()? onOpenProfile;
   final Future<void> Function()? onFollowPublisher;
+  final bool showFavoriteAction;
+  final bool isFavorited;
+  final Future<void> Function()? onToggleFavorite;
 
   @override
   Widget build(BuildContext context) {
-    final isOwner = video.uid == currentUser.uid;
-    final isFollowing = currentUser.followingsList.contains(video.uid);
+    final subjectUid = video.subjectUid;
+    final isOwner = subjectUid == currentUser.uid;
+    final canDelete =
+        video.uid == currentUser.uid || video.playerUid == currentUser.uid;
+    final isFollowing = currentUser.followingsList.contains(subjectUid);
     final isLiked = video.likes.contains(currentUser.uid);
     final hasReported = video.reports.contains(currentUser.uid);
+    final effectiveActionSpacing = showFavoriteAction && actionSpacing > 12
+        ? actionSpacing - 4
+        : actionSpacing;
+    final effectiveSectionSpacing = showFavoriteAction && sectionSpacing > 14
+        ? sectionSpacing - 4
+        : sectionSpacing;
 
     return Positioned(
       right: rightInset + safeRightInset,
@@ -94,7 +109,7 @@ class VideoActionRail extends StatelessWidget {
                   : VideoUiStrings.likeVideo,
               semanticValue: VideoUiStrings.likeCountValue(video.likes.length),
             ),
-            SizedBox(height: actionSpacing),
+            SizedBox(height: effectiveActionSpacing),
             _VideoRailActionButton(
               icon: Icons.share_rounded,
               color: isShareLoading ? Colors.white70 : Colors.white,
@@ -104,14 +119,31 @@ class VideoActionRail extends StatelessWidget {
               semanticLabel: VideoUiStrings.shareVideo,
               semanticValue: VideoUiStrings.shareCountValue(video.shareCount),
             ),
+            if (showFavoriteAction) ...[
+              SizedBox(height: effectiveActionSpacing),
+              _VideoRailActionButton(
+                icon: isFavorited
+                    ? Icons.bookmark_rounded
+                    : Icons.bookmark_border_rounded,
+                color: isFavorited ? AdColors.brand : AdColors.white,
+                label: isFavorited
+                    ? VideoUiStrings.favoritesVideoRailSavedLabel
+                    : VideoUiStrings.favoritesVideoRailLabel,
+                onTap: () => _run(onToggleFavorite),
+                emphasized: isFavorited,
+                semanticLabel: isFavorited
+                    ? VideoUiStrings.favoritesVideoRailManageSemantic
+                    : VideoUiStrings.favoritesVideoRailAddSemantic,
+              ),
+            ],
             if (showProfileAction) ...[
-              SizedBox(height: sectionSpacing),
+              SizedBox(height: effectiveSectionSpacing),
               _buildProfileAction(isOwner: isOwner, isFollowing: isFollowing),
             ],
-            SizedBox(height: actionSpacing),
+            SizedBox(height: effectiveActionSpacing),
             _buildMoreAction(
               context: context,
-              isOwner: isOwner,
+              canDelete: canDelete,
               hasReported: hasReported,
             ),
           ],
@@ -214,7 +246,7 @@ class VideoActionRail extends StatelessWidget {
 
   Widget _buildMoreAction({
     required BuildContext context,
-    required bool isOwner,
+    required bool canDelete,
     required bool hasReported,
   }) {
     return _VideoRailActionButton(
@@ -223,7 +255,7 @@ class VideoActionRail extends StatelessWidget {
       label: VideoUiStrings.moreVideoActions,
       onTap: () => _showMoreActions(
         context: context,
-        isOwner: isOwner,
+        canDelete: canDelete,
         hasReported: hasReported,
       ),
       semanticLabel: VideoUiStrings.moreVideoActionsSemantic,
@@ -232,7 +264,7 @@ class VideoActionRail extends StatelessWidget {
 
   void _showMoreActions({
     required BuildContext context,
-    required bool isOwner,
+    required bool canDelete,
     required bool hasReported,
   }) {
     unawaited(
@@ -321,7 +353,7 @@ class VideoActionRail extends StatelessWidget {
                                   _run(onReport);
                                 },
                         ),
-                        if (showDeleteAction && isOwner)
+                        if (showDeleteAction && canDelete)
                           _VideoMoreActionTile(
                             icon: Icons.delete_forever_rounded,
                             label: VideoUiStrings.deleteVideoSemantic,

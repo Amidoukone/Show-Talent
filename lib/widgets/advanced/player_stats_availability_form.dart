@@ -169,11 +169,16 @@ class PlayerStatsAvailabilityFormState
       'openToOpportunities': _openToTrials,
       // Une saison entierement vide est effacee plutot qu'ecrite comme une
       // coquille de champs nuls, qui se lirait comme « renseigne, mais a
-      // zero ».
-      'currentSeason': season.isEmpty ? null : season.toMap(),
-      'seasonHistory': _history
-          .map((archived) => archived.toMap())
-          .toList(growable: false),
+      // zero ». `ProfileController.deleteField` evite que `_sanitizePatch`
+      // n'ignore le `null` ou la liste vide.
+      'currentSeason': season.isEmpty
+          ? ProfileController.deleteField
+          : season.toMap(),
+      'seasonHistory': _history.isEmpty
+          ? ProfileController.deleteField
+          : _history
+                .map((archived) => archived.toMap())
+                .toList(growable: false),
     };
   }
 
@@ -265,6 +270,7 @@ class PlayerStatsAvailabilityFormState
 
             TextFormField(
               controller: _seasonController,
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText: l10n.profileSeasonLabel,
                 hintText: l10n.advancedFormSeasonHint,
@@ -274,6 +280,7 @@ class PlayerStatsAvailabilityFormState
 
             TextFormField(
               controller: _competitionController,
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText: l10n.advancedFormCompetitionLabel,
                 hintText: l10n.advancedFormCompetitionHint,
@@ -314,6 +321,7 @@ class PlayerStatsAvailabilityFormState
 
             const SizedBox(height: 20),
             SwitchListTile(
+              tileColor: Colors.transparent,
               contentPadding: EdgeInsets.zero,
               value: _openToTrials,
               title: Text(l10n.profileOpenToOpportunitiesLabel),
@@ -434,6 +442,7 @@ class PlayerStatsAvailabilityFormState
 
     return TextFormField(
       controller: controller,
+      onChanged: (_) => setState(() {}),
       decoration: InputDecoration(labelText: label),
       keyboardType: TextInputType.number,
       validator: (value) {

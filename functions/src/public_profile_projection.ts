@@ -7,6 +7,11 @@ import {db} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
 import {deriveBirthYearAndMinorStatus} from "./user_search_fields";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
+import {
+  findContactLeakFields,
+  redactProjectionFreeText,
+} from "./contact_redaction";
+import {publishedContractStatus} from "./contract_status_proof";
 
 const DIRECTORY_FIELDS = [
   "nom",
@@ -38,9 +43,25 @@ const PUBLIC_PROFILE_FIELDS = [
   "strongFoot",
   "heightCm",
   "weightKg",
-  "contractStatus",
-  "contractEndDate",
+  // contractStatus et contractEndDate ne sont volontairement pas ici : ils
+  // n'entrent dans la projection que sur piece approuvee, par
+  // applyPublishedContractStatus() plus bas. Les remettre dans cette liste
+  // republierait un statut que personne n'a verifie.
   "currentClubName",
+  // La provenance de la declaration, et non seulement le nom du club.
+  //
+  // C'est la moitie du garde-fou qui rend la delegation aux clubs tenable :
+  // une declaration fausse doit etre attribuable publiquement, sinon il ne
+  // reste que la confirmation du joueur. `clubAffiliation` etait ecrit sur le
+  // document interne par confirmClubLink et publie nulle part, donc la
+  // provenance n'existait pour personne, pas meme pour l'administration.
+  //
+  // Le document ne porte rien de prive : l'identifiant et le nom du club, qui
+  // sont publics, l'identifiant du rattachement, qui n'ouvre aucun acces, et
+  // le drapeau de provenance revoquee pose par la cascade. La branche mineur
+  // ne le recopie volontairement pas : sa fiche est reduite aux faits
+  // sportifs, et nommer son club y ajouterait une donnee de localisation.
+  "clubAffiliation",
   "currentClubLevel",
   "currentSeason",
   "seasonHistory",
@@ -186,6 +207,107 @@ function copyField(
   }
 }
 
+/** Eligibility for the adult public projection and its protected documents.
+ * Older already-published records lack profileSubmissionRequired. Retain
+ * those identities until a review decision is recorded.
+ * @param {FirebaseFirestore.DocumentData} source Internal user document.
+ * @return {boolean} Whether the adult profile may be published.
+ */
+export function hasSubmittedProfileForReview(
+  source: FirebaseFirestore.DocumentData,
+): boolean {
+  const status = String(source.profileVerificationStatus ?? "")
+    .trim().toLowerCase();
+  if (source.isMinorProfile === true && source.minorProfileApproved === true &&
+      source.profileSubmittedAt != null) return true;
+  if (status === "rejected" || status === "pending") return false;
+  if (source.profileVerified === true || status === "verified") return true;
+  return source.profileSubmissionRequired !== true &&
+    source.profileSubmittedAt != null;
+}
+
+/**
+ * Si une fiche etait publiee avant que la soumission devienne la porte.
+ *
+ * Pose a cote de hasSubmittedProfileForReview() parce que c'est sa transition,
+ * et que les deux doivent se lire ensemble : celle-la decide de la
+ * publication, celle-ci dit qui a deja ete publie sous l'ancienne regle.
+ *
+ * La regle est celle que le lot L2 enonce lui-meme : jusqu'ici chaque compte
+ * existait parce qu'un administrateur l'avait cree, donc l'invitation etait la
+ * decision de publication. Un compte cree avant le rattrapage garde donc sa
+ * fiche, un compte cree apres passe par la porte.
+ *
+ * Trois refus, et chacun porte une raison :
+ *
+ * - un dossier deja soumis n'a rien a rattraper, et le redater effacerait un
+ *   delai de traitement reel ;
+ * - un dossier « rejected » a ete decide, et decide contre ;
+ * - un compte cree apres l'instant de reference arrive apres la fermeture de
+ *   la porte, ce qui est tout l'objet du lot : un joueur declare par un club
+ *   attend sa propre confirmation.
+ *
+ * Aucune visibilite nouvelle n'est accordee ici. authDisabled, estActif et la
+ * branche mineur sont evalues avant la soumission dans
+ * buildPublicProfileProjection, donc un compte desactive, inactif ou mineur
+ * reste exactement ou il etait.
+ *
+ * @param {FirebaseFirestore.DocumentData} source Document utilisateur.
+ * @param {Date} startedAt Instant du premier passage du rattrapage.
+ * @return {boolean} Si ce compte doit etre considere comme soumis.
+ */
+export function shouldGrandfatherSubmission(
+  source: FirebaseFirestore.DocumentData,
+  startedAt: Date,
+): boolean {
+  if (source.profileSubmittedAt != null) return false;
+  if (source.profileSubmissionRequired === true ||
+    source.provisionedBy?.kind === "club") return false;
+
+  const status = String(source.profileVerificationStatus ?? "")
+    .trim()
+    .toLowerCase();
+  if (status === "rejected") return false;
+
+  const created = source.dateInscription;
+  if (created != null &&
+    typeof (created as {toDate?: unknown}).toDate === "function") {
+    const date = (created as {toDate: () => Date}).toDate();
+    if (!Number.isNaN(date.getTime()) &&
+      date.getTime() > startedAt.getTime()) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Publie le statut contractuel, et seulement sur piece approuvee.
+ *
+ * La decision elle-meme vit dans contract_status_proof.ts, qui en est la
+ * seule autorite ; ce qui se passe ici est l'ecriture de ses deux champs.
+ *
+ * Rien n'est ecrit quand il n'y a rien a publier : pas de chaine vide, pas de
+ * mention « non verifie ». Un champ absent ne ment pas, la ou une etiquette
+ * prudente inquiete le recruteur et devalorise le joueur, et c'est ce que le
+ * document de conception demande en toutes lettres.
+ *
+ * @param {FirebaseFirestore.DocumentData} source Document utilisateur.
+ * @param {FirebaseFirestore.DocumentData} projection Projection en cours.
+ */
+function applyPublishedContractStatus(
+  source: FirebaseFirestore.DocumentData,
+  projection: FirebaseFirestore.DocumentData,
+): void {
+  const published = publishedContractStatus(source);
+  if (published == null) return;
+  projection.contractStatus = published.contractStatus;
+  if (published.contractEndDate !== undefined) {
+    projection.contractEndDate = published.contractEndDate;
+  }
+}
+
 /**
  * Builds the only user shape mobile clients may read for another account.
  * Private profiles keep a small messaging directory identity; their profile,
@@ -204,16 +326,19 @@ export function buildPublicProfileProjection(
   if (source.authDisabled === true || source.estActif === false) return null;
   if (isMinor) {
     if (
-      source.minorProfileApproved !== true || source.profilePublic === false
+      source.minorProfileApproved !== true || source.profilePublic !== true
     ) {
       return null;
     }
+    const minorMediaAllowed = source.minorMediaConsentApproved === true &&
+      source.minorMediaPurgePending !== true;
     const minorProjection: FirebaseFirestore.DocumentData = {
       uid,
       nom: source.nom,
       role: "joueur",
       profilePublic: true,
       isMinorProfile: true,
+      minorMediaConsentApproved: minorMediaAllowed,
       allowMessages: false,
       profileVerified: false,
       profileVerificationStatus: "unverified",
@@ -226,15 +351,14 @@ export function buildPublicProfileProjection(
       "nationalities",
       "birthYear",
       "clubLevel",
+      "currentClubLevel",
     ]) copyField(source, minorProjection, field);
-    if (
-      source.minorMediaConsentApproved === true &&
-      source.minorMediaPurgePending !== true
-    ) {
+    if (minorMediaAllowed) {
       copyField(source, minorProjection, "photoProfil");
       copyField(source, minorProjection, "cvUrl");
       copyField(source, minorProjection, "passportPhotoUrl");
     }
+    redactProjectionFreeText(minorProjection);
     minorProjection.searchPrefixes = buildSearchPrefixes({
       positionCodes: source.positionCodes,
       nationalities: source.nationalities,
@@ -242,19 +366,48 @@ export function buildPublicProfileProjection(
     return minorProjection;
   }
 
+  // Aucune projection avant soumission du dossier. Un profil non soumis
+  // n'existe pas publiquement : il n'est ni liste dans l'annuaire, ni
+  // consultable par son uid, ni joignable par messagerie, puisque
+  // canReceiveMessages() exige justement l'existence de cette projection.
+  //
+  // La branche mineur au-dessus n'a pas besoin de ce controle : elle exige
+  // deja minorProfileApproved, qui est une decision d'administration, donc une
+  // decision de publication plus forte que la soumission.
+  if (!hasSubmittedProfileForReview(source)) return null;
+
   const projection: FirebaseFirestore.DocumentData = {uid};
   for (const field of DIRECTORY_FIELDS) copyField(source, projection, field);
+  projection.emailVerified = source.emailVerified === true;
   projection.isMinorProfile = false;
 
   const isPublic = source.profilePublic !== false;
   projection.profilePublic = isPublic;
   projection.allowMessages = source.allowMessages !== false;
-  projection.directoryPrefixes = buildSearchPrefixes({nom: source.nom});
   if (isPublic) {
     for (const field of PUBLIC_PROFILE_FIELDS) {
       copyField(source, projection, field);
     }
-    projection.searchPrefixes = buildSearchPrefixes(source);
+    applyPublishedContractStatus(source, projection);
+  }
+
+  // Le retrait des coordonnees precede la construction des index de
+  // recherche, et les index se construisent sur la projection expurgee et non
+  // sur `source`.
+  //
+  // Un numero retire du champ mais laisse dans `searchPrefixes` resterait
+  // trouvable en tapant ce numero dans la recherche : le champ serait propre
+  // et l'annuaire repondrait quand meme. Chercher un joueur par son numero
+  // est precisement le contournement que ce controle existe pour fermer.
+  //
+  // Le verdict n'est volontairement pas reporte ici. Il se calcule a part,
+  // dans syncPublicProfile, et s'ecrit sur le document interne : la
+  // projection est lisible par tout le monde, et le fait qu'un utilisateur
+  // ait tente de publier son numero releve de la moderation.
+  redactProjectionFreeText(projection);
+  projection.directoryPrefixes = buildSearchPrefixes({nom: projection.nom});
+  if (isPublic) {
+    projection.searchPrefixes = buildSearchPrefixes(projection);
   } else {
     projection.isSearchable = false;
   }
@@ -273,11 +426,18 @@ export function publicProfileChanged(
   before: FirebaseFirestore.DocumentData | null,
   after: FirebaseFirestore.DocumentData | null,
 ): boolean {
+  if (!isDeepStrictEqual(before?.profileSubmittedAt,
+    after?.profileSubmittedAt)) return true;
   const oldProjection = before ?
-    buildPublicProfileProjection(uid, before) : null;
+    buildPublicProfileProjection(uid, before, before.isMinorProfile === true) :
+    null;
   const newProjection = after ?
-    buildPublicProfileProjection(uid, after) : null;
+    buildPublicProfileProjection(uid, after, after.isMinorProfile === true) :
+    null;
   const oldProtectionState = before ? [
+    before.authDisabled === true,
+    before.estActif === false,
+    before.profilePublic === false,
     before.minorProfileApproved === true,
     before.isMinorProfile === true,
     before.minorProtectionRequired === true,
@@ -285,14 +445,56 @@ export function publicProfileChanged(
     before.minorMediaPurgePending === true,
   ] : null;
   const newProtectionState = after ? [
+    after.authDisabled === true,
+    after.estActif === false,
+    after.profilePublic === false,
     after.minorProfileApproved === true,
     after.isMinorProfile === true,
     after.minorProtectionRequired === true,
     after.minorMediaConsentApproved === true,
     after.minorMediaPurgePending === true,
   ] : null;
+  // Le verdict de retrait entre dans la comparaison, sans quoi le
+  // signalement ne serait jamais ecrit dans le cas le plus courant.
+  //
+  // Une biographie « Attaquant rapide » qui devient « Attaquant rapide
+  // 76123456 » produit la meme projection expurgee qu'avant : le document
+  // public est protege, mais publicProfileChanged repondait faux, la
+  // synchronisation ne tournait pas, et l'administration n'apprenait rien.
+  // Le verdict est la seule chose qui ait change, donc il doit etre ce que
+  // l'on compare.
+  const oldLeaks = before ? findContactLeakFields(before) : null;
+  const newLeaks = after ? findContactLeakFields(after) : null;
+  // Pre-backfill edits on grandfathered unverified adult accounts: both
+  // buildPublicProfileProjection calls return null before profileSubmittedAt
+  // is stamped. Compare the would-be projections so syncPublicProfile can
+  // apply inline grandfathering and propagate the edit instead of dropping it.
+  let grandfatheredProjectionChanged = false;
+  if (
+    before &&
+    after &&
+    oldProjection === null &&
+    newProjection === null &&
+    after.profileSubmissionRequired !== true &&
+    !hasSubmittedProfileForReview(after)
+  ) {
+    const syntheticBefore = buildPublicProfileProjection(uid, {
+      ...before,
+      profileSubmittedAt: before.dateInscription ?? 1,
+    });
+    const syntheticAfter = buildPublicProfileProjection(uid, {
+      ...after,
+      profileSubmittedAt: after.dateInscription ?? 1,
+    });
+    grandfatheredProjectionChanged = !isDeepStrictEqual(
+      syntheticBefore,
+      syntheticAfter,
+    );
+  }
   return !isDeepStrictEqual(oldProjection, newProjection) ||
-    !isDeepStrictEqual(oldProtectionState, newProtectionState);
+    grandfatheredProjectionChanged ||
+    !isDeepStrictEqual(oldProtectionState, newProtectionState) ||
+    !isDeepStrictEqual(oldLeaks, newLeaks);
 }
 
 /**
@@ -310,7 +512,28 @@ export async function syncPublicProfile(
     const user = await tx.get(userRef);
     const contact = await tx.get(userRef.collection("private").doc("contact"));
     const userData = user.data() ?? {};
+    const previousProjection = await tx.get(ref);
     const related = await readProfileAccess(tx, uid);
+    // Preserve an existing public/directory identity in the very write that
+    // activates the new gate, before any scheduled backfill can run.
+    if (user.exists && userData.profileSubmissionRequired === true &&
+      userData.profileSubmittedAt != null && userData.isMinorProfile !== true &&
+      userData.profileVerified !== true &&
+      (!userData.profileVerificationStatus ||
+        userData.profileVerificationStatus === "unverified") &&
+      !userData.profileVerificationUpdatedAt) {
+      userData.profileVerificationStatus = "pending";
+      tx.update(userRef, {profileVerificationStatus: "pending"});
+    }
+    const now = new Date();
+    if (user.exists && previousProjection.exists &&
+      shouldGrandfatherSubmission(userData, now)) {
+      userData.profileSubmittedAt = userData.dateInscription ?? now;
+      tx.update(userRef, {
+        profileSubmittedAt: userData.profileSubmittedAt,
+        profileSubmissionGrandfathered: true,
+      });
+    }
     const birthDate = contact.data()?.birthDate;
     const age = deriveBirthYearAndMinorStatus(birthDate);
     const isMinor = age?.isMinor === true ||
@@ -327,6 +550,30 @@ export async function syncPublicProfile(
       // The scheduled v5 backfill also materializes this marker on legacy
       // user documents. Storage and CV access fail closed until it is set.
       tx.set(userRef, {isMinorProfile: isMinor}, {merge: true});
+    }
+
+    // Signalement de moderation, sur le document interne et non sur la
+    // projection : users/ est en lecture proprietaire et administration, ce
+    // qui est exactement la bonne audience pour « cet utilisateur a tente de
+    // publier des coordonnees ».
+    //
+    // Reecrit seulement quand le verdict change. La fonction est declenchee
+    // par une ecriture sur ce meme document, donc une ecriture
+    // inconditionnelle la relancerait ; la garde d'egalite ferme la boucle,
+    // et ces deux champs n'entrent dans aucun des calculs que
+    // publicProfileChanged compare, donc le tour suivant s'arrete de
+    // lui-meme.
+    if (user.exists) {
+      const leaks = findContactLeakFields(userData);
+      const storedLeaks = Array.isArray(userData.contactLeakFields) ?
+        userData.contactLeakFields : [];
+      if (!isDeepStrictEqual(leaks, storedLeaks)) {
+        tx.set(
+          userRef,
+          {contactLeakFields: leaks, contactLeakFlagged: leaks.length > 0},
+          {merge: true},
+        );
+      }
     }
     if (projection) tx.set(ref, projection);
     else tx.delete(ref);

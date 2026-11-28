@@ -11,6 +11,8 @@ import * as logger from "firebase-functions/logger";
 import {auth, db, fieldValue, storage} from "./firebase";
 import {resolveCallableAuth} from "./callable_auth";
 import {LOW_CPU_REGION_OPTIONS, MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
+import {hasSubmittedProfileForReview} from "./public_profile_projection";
+import {isBlockedPair} from "./admin_account_support";
 
 const CV_TICKET_LIFETIME_MS = 5 * 60_000;
 const MAX_CV_BYTES = 5 * 1024 * 1024;
@@ -51,34 +53,78 @@ function hasAdminClaim(claims: Record<string, unknown> | null | undefined): bool
     claims?.platformAdmin === true || claims?.superAdmin === true;
 }
 
+function isAllowedCvContentType(raw: unknown): boolean {
+  if (raw == null || raw === "") return true;
+  if (typeof raw !== "string") return false;
+  const normalized = raw.trim().toLowerCase();
+  return /^application\/pdf(;.*)?$/.test(normalized) ||
+    normalized === "application/x-pdf" ||
+    normalized === "application/acrobat" ||
+    normalized === "application/vnd.pdf" ||
+    normalized === "text/pdf" ||
+    normalized === "text/x-pdf" ||
+    normalized === "application/octet-stream";
+}
+
 async function authorizedCvPath(
   ownerUid: string,
   viewerUid: string,
   claims: Record<string, unknown> | null | undefined,
 ): Promise<string | null> {
-  const [owner, viewer] = await Promise.all([
+  const [owner, viewer, blocked] = await Promise.all([
     db.collection("users").doc(ownerUid).get(),
     db.collection("users").doc(viewerUid).get(),
+    isBlockedPair(ownerUid, viewerUid),
   ]);
   const ownerData = owner.data();
+  if (!ownerData) return null;
+
+  if (hasAdminClaim(claims)) {
+    return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
+  }
+
   const viewerData = viewer.data();
-  if (!ownerData || !viewerData ||
-      viewerData.authDisabled === true || viewerData.estActif === false ||
-      ownerData.role !== "joueur") return null;
+  if (!viewerData || viewerData.authDisabled === true) return null;
+
+  if (viewerUid === ownerUid) {
+    return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
+  }
+
+  if (blocked) {
+    return null;
+  }
+
+  if (viewerData.estActif === false || ownerData.role !== "joueur") {
+    return null;
+  }
+
   const isVerifiedRecruiter =
     (viewerData.role === "recruteur" || viewerData.role === "club") &&
     (viewerData.profileVerified === true ||
       viewerData.profileVerificationStatus === "verified");
   const ownerIsMinor = ownerData.isMinorProfile === true;
+  // isVerifiedRecruiter est exige de tout lecteur tiers, majeur comme mineur.
+  //
+  // Miroir exact de canReadCv() dans storage.rules, ou le raisonnement complet
+  // est consigne : un CV porte le telephone et l'e-mail en clair, et ces deux
+  // donnees ont ete retirees de toute surface publique. Servir le PDF plus
+  // largement que la fiche reviendrait a annuler cette decision.
+  //
+  // Les deux implementations doivent bouger ensemble. Ce callable n'est pas un
+  // raccourci pratique au-dessus de la regle : il delivre un ticket signe qui
+  // contourne Storage, donc il est la seule autorisation effective sur ce
+  // chemin pour le flux mobile reel.
   const mayReadPublishedProfile = ownerData.profilePublic === true &&
     ownerData.authDisabled !== true && ownerData.estActif !== false &&
+    hasSubmittedProfileForReview(ownerData) &&
+    isVerifiedRecruiter &&
     (ownerIsMinor ?
-      ownerData.minorProfileApproved === true &&
+      ownerData.profilePublic === true &&
+        ownerData.minorProfileApproved === true &&
         ownerData.minorMediaPurgePending !== true &&
-        ownerData.minorMediaConsentApproved === true && isVerifiedRecruiter :
+        ownerData.minorMediaConsentApproved === true :
       ownerData.isMinorProfile === false);
-  const mayRead = viewerUid === ownerUid || hasAdminClaim(claims) ||
-    mayReadPublishedProfile;
+  const mayRead = mayReadPublishedProfile;
   if (!mayRead) return null;
   return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
 }
@@ -151,7 +197,7 @@ export const createCvViewLink = onCall(
     try {
       const [metadata] = await file.getMetadata();
       const size = Number(metadata.size);
-      if (metadata.contentType !== "application/pdf" ||
+      if (!isAllowedCvContentType(metadata.contentType) ||
           !Number.isFinite(size) || size < 1 || size > MAX_CV_BYTES) {
         throw new Error("invalid CV metadata");
       }

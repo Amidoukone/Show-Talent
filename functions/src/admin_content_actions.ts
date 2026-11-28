@@ -12,6 +12,7 @@ import {
   getString,
 } from "./admin_account_support";
 import {normalizeNotificationText} from "./notification_text";
+import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
 import {
   APNS_ALERT_OPTIONS,
   getUserPushToken,
@@ -56,7 +57,7 @@ type DeleteContentConfig = {
   deletedMessage: string;
   alreadyDeletedCode: "offer_already_deleted" | "event_already_deleted";
   alreadyDeletedMessage: string;
-  collectStoragePaths: (data: Record<string, unknown>) => string[];
+  collectStoragePaths: (contentId: string, data: Record<string, unknown>) => string[];
 };
 
 function normalizeOfferStatus(rawStatus: string): string {
@@ -191,35 +192,84 @@ function extractStoragePathFromUrl(url: string): string | null {
   return null;
 }
 
-function addStoragePath(
+function extractOwnedBucketStoragePath(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const expectedBucket = storage.bucket().name;
+
+  if (trimmed.startsWith("gs://")) {
+    const withoutPrefix = trimmed.slice(5);
+    const slashIndex = withoutPrefix.indexOf("/");
+    if (slashIndex <= 0 || slashIndex >= withoutPrefix.length - 1) return null;
+    const bucket = withoutPrefix.slice(0, slashIndex);
+    if (expectedBucket && bucket !== expectedBucket) return null;
+    return withoutPrefix.slice(slashIndex + 1);
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname !== "firebasestorage.googleapis.com"
+    ) {
+      return null;
+    }
+    const match = /^\/v0\/b\/([^/]+)\/o\/(.+)$/.exec(parsed.pathname);
+    if (!match) return null;
+    if (expectedBucket && match[1] !== expectedBucket) return null;
+    return decodeURIComponent(match[2]);
+  } catch (_) {
+    return null;
+  }
+}
+
+function addScopedStoragePath(
   value: unknown,
   out: Set<string>,
+  allowedPrefixes: readonly string[],
+  exactAllowedPaths: readonly string[] = [],
 ): void {
   if (typeof value !== "string") return;
   const trimmed = value.trim();
   if (!trimmed) return;
 
-  const directPath = trimmed.includes("://") ?
-    extractStoragePathFromUrl(trimmed) :
-    trimmed;
+  const candidate = trimmed.includes("://") ?
+    extractOwnedBucketStoragePath(trimmed) :
+    trimmed.replace(/^\/+/, "");
+  if (!candidate || candidate.includes("..")) return;
 
-  if (directPath) {
-    out.add(directPath);
+  const matchesExact = exactAllowedPaths.includes(candidate);
+  const matchesPrefix = allowedPrefixes.some((prefix) =>
+    candidate.startsWith(prefix),
+  );
+  if (matchesExact || matchesPrefix) {
+    out.add(candidate);
   }
 }
 
-function collectOfferStoragePaths(data: Record<string, unknown>): string[] {
+function collectOfferStoragePaths(
+  offerId: string,
+  data: Record<string, unknown>,
+): string[] {
+  if (!offerId || offerId.includes("/") || offerId.includes("..")) return [];
   const paths = new Set<string>();
-  addStoragePath(data["pieceJointeUrl"], paths);
-  addStoragePath(data["pieceJointePath"], paths);
+  const prefixes = [`offres/${offerId}/`, `offerAttachments/${offerId}/`];
+  addScopedStoragePath(data["pieceJointeUrl"], paths, prefixes);
+  addScopedStoragePath(data["pieceJointePath"], paths, prefixes);
   return [...paths];
 }
 
-function collectEventStoragePaths(data: Record<string, unknown>): string[] {
+function collectEventStoragePaths(
+  eventId: string,
+  data: Record<string, unknown>,
+): string[] {
+  if (!eventId || eventId.includes("/") || eventId.includes("..")) return [];
   const paths = new Set<string>();
-  addStoragePath(data["flyerUrl"], paths);
-  addStoragePath(data["flyerPath"], paths);
-  addStoragePath(data["streamingUrl"], paths);
+  const exactFlyer = `eventFlyers/${eventId}`;
+  // Never parse `streamingUrl` as a Storage path, and never delete outside
+  // this event's own `eventFlyers/{eventId}` object.
+  addScopedStoragePath(data["flyerUrl"], paths, [`${exactFlyer}/`], [exactFlyer]);
+  addScopedStoragePath(data["flyerPath"], paths, [`${exactFlyer}/`], [exactFlyer]);
   return [...paths];
 }
 
@@ -426,7 +476,7 @@ async function deleteContentWithAdminRights(
 
     const contentData = contentSnap.data() ?? {};
     const ownerUid = getNestedString(contentData, config.ownerPath);
-    const assetPaths = config.collectStoragePaths(contentData);
+    const assetPaths = config.collectStoragePaths(contentId, contentData);
     const deletedAssetPaths = await deleteStoragePaths(assetPaths, {
       collectionName: config.collectionName,
       contentId,
@@ -547,14 +597,18 @@ async function countPublicPlayerVideos(
     return 0;
   }
 
-  const snapshot = await transaction.get(
+  const [authored, featured] = await Promise.all([transaction.get(
     db.collection("videos")
       .where("uid", "==", ownerUid)
       .where("status", "==", "ready"),
-  );
+  ), transaction.get(db.collection("videos")
+    .where("playerUid", "==", ownerUid)
+    .where("status", "==", "ready"))]);
+  const docs = [...new Map([...authored.docs, ...featured.docs]
+    .map((doc) => [doc.id, doc])).values()];
 
   let count = 0;
-  for (const doc of snapshot.docs) {
+  for (const doc of docs) {
     const data = {id: doc.id, ...(doc.data() ?? {})};
     if (isPublicPlayerVideoData(data, excludeVideoId)) {
       count += 1;
@@ -616,6 +670,10 @@ async function notifyVideoOwner(params: {
     const userSnap = await db.collection("users").doc(params.ownerUid).get();
     if (!userSnap.exists) {
       logger.warn("video moderation notification skipped: owner gone", logContext);
+      return "owner_missing";
+    }
+    if (userSnap.data()?.authDisabled === true) {
+      logger.info("video moderation notification skipped: owner disabled", logContext);
       return "owner_missing";
     }
 
@@ -681,7 +739,7 @@ async function notifyVideoOwner(params: {
   }
 }
 
-async function recordVideoModerationDecision(params: {
+type VideoModerationDecisionParams = {
   videoId: string;
   ownerUid: string;
   decision: string;
@@ -689,10 +747,14 @@ async function recordVideoModerationDecision(params: {
   adminUid: string;
   videoData: Record<string, unknown>;
   deletedAssetPaths?: string[];
-}): Promise<void> {
-  await db.collection("videoModerationDecisions").doc(params.videoId).set({
+};
+
+function videoModerationDecisionData(params: VideoModerationDecisionParams) {
+  const subjectUid = videoSubjectUid(params.videoData);
+  return {
     videoId: params.videoId,
     ownerUid: params.ownerUid || null,
+    playerUid: subjectUid || null,
     decision: params.decision,
     reason: params.reason?.trim() || null,
     title: resolveVideoTitle(params.videoData),
@@ -700,7 +762,12 @@ async function recordVideoModerationDecision(params: {
     reviewedAt: fieldValue.serverTimestamp(),
     updatedAt: fieldValue.serverTimestamp(),
     deletedAssetPaths: params.deletedAssetPaths ?? [],
-  }, {merge: true});
+  };
+}
+
+async function recordVideoModerationDecision(params: VideoModerationDecisionParams): Promise<void> {
+  await db.collection("videoModerationDecisions").doc(params.videoId)
+    .set(videoModerationDecisionData(params), {merge: true});
 }
 
 async function rejectVideoWithAdminRights(params: {
@@ -745,14 +812,33 @@ async function rejectVideoWithAdminRights(params: {
 
   await videoRef.delete();
 
-  const notifyOutcome = await notifyVideoOwner({
-    ownerUid,
-    videoId: params.videoId,
-    decision: "rejected",
-    title: "Vidéo refusée",
-    body: params.reason?.trim() ||
-      "Votre vidéo n'a pas été retenue après examen. Vous pouvez en publier une autre.",
-  });
+  const subjectUid = videoSubjectUid(videoData) ?? ownerUid;
+  const rejectionBody = params.reason?.trim() ||
+    "Votre vidéo n'a pas été retenue après examen. Vous pouvez en publier une autre.";
+  // Les deux destinataires (sujet et club declarant) sont independants l'un
+  // de l'autre : rien n'exige que la notification du club attende celle du
+  // joueur. Seule la premiere alimente notifyOutcome, la seconde n'a jamais
+  // ete lue.
+  const notifications: Promise<Awaited<ReturnType<typeof notifyVideoOwner>>>[] = [
+    notifyVideoOwner({
+      ownerUid: subjectUid,
+      videoId: params.videoId,
+      decision: "rejected",
+      title: "Vidéo refusée",
+      body: rejectionBody,
+    }),
+  ];
+  if (ownerUid && ownerUid !== subjectUid) {
+    notifications.push(notifyVideoOwner({
+      ownerUid,
+      videoId: params.videoId,
+      decision: "rejected",
+      title: "Vidéo refusée",
+      body: params.reason?.trim() ||
+        "La vidéo déposée pour votre joueur n'a pas été retenue après examen.",
+    }));
+  }
+  const [notifyOutcome] = await Promise.all(notifications);
   const notified = notifyOutcome === "sent";
 
   logger.info("admin video rejected and deleted", {
@@ -825,21 +911,64 @@ export const adminSetVideoStatus = onCall(
         );
       }
 
+      // Une video deposee par un club ne vaut pas consentement du joueur.
+      //
+      // C'est ecrit noir sur blanc au point 7 du document strategique, et
+      // c'est le seul endroit ou la regle peut tenir : la moderation est la
+      // derniere porte avant la publication. Sans ce controle, un club
+      // pourrait publier la video d'un joueur qui ne l'a jamais vue, et
+      // l'interesse la decouvrirait sur sa propre fiche.
+      //
+      // Le controle ne s'applique qu'aux depots de club : une video que le
+      // joueur a deposee lui-meme porte son consentement par construction, et
+      // lui demander de consentir a son propre geste serait absurde.
+      if (
+        status === "approved" &&
+        videoData.playerConsentRequired === true &&
+        videoData.playerConsentAt == null
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Le joueur concerne n'a pas encore accepte la publication de " +
+            "cette video.",
+        );
+      }
+
       const ownerUid = getString(videoData, "uid");
 
-      const nextStatus = status === "approved" ?
-        "ready" :
-        status === "pending" ?
-          (videoData.optimized === true ? "under_review" : "processing") :
-          status;
       const moderationStatus = status === "pending" ? "pending" : status;
       const isPublic = status === "approved";
 
-      await db.runTransaction(async (transaction) => {
+      const nextStatus = await db.runTransaction(async (transaction) => {
+        const fresh = await transaction.get(videoRef);
+        if (!fresh.exists) {
+          throw new HttpsError("not-found", "Video introuvable.");
+        }
+        const current = fresh.data() ?? {};
+        const subjectUid = videoSubjectUid(current);
+        const subject = subjectUid ? await transaction.get(
+          db.collection("users").doc(subjectUid),
+        ) : null;
         if (status === "approved") {
+          if (current.optimized !== true ||
+            (current.playerConsentRequired === true &&
+              current.playerConsentAt == null)) {
+            throw new HttpsError("failed-precondition",
+              "La video doit etre optimisee et acceptee par le joueur.");
+          }
+          const profile = subject?.data();
+          if (!profile || profile.authDisabled === true ||
+            profile.estActif === false || profile.profilePublic === false ||
+            (profile.isMinorProfile !== false &&
+              (profile.minorProfileApproved !== true ||
+                profile.minorMediaConsentApproved !== true ||
+                profile.minorMediaPurgePending === true))) {
+            throw new HttpsError("failed-precondition",
+              "Le profil ne permet pas la publication de medias.");
+          }
           const publicVideoCount = await countPublicPlayerVideos(
             transaction,
-            ownerUid,
+            subjectUid ?? "",
             videoId,
           );
           if (publicVideoCount >= MAX_PUBLIC_PLAYER_VIDEOS) {
@@ -850,11 +979,18 @@ export const adminSetVideoStatus = onCall(
           }
         }
 
+        const committedStatus = status === "approved" ? "ready" :
+          status === "pending" ?
+            (current.optimized === true ? "under_review" : "processing") :
+            status;
         transaction.set(videoRef, {
-          status: nextStatus,
+          status: committedStatus,
           moderationStatus,
           visibility: isPublic ? "public" : "private",
           isPublic,
+          publicFeedVisible: isPublic ?
+            publicVideoAudience(subject?.data(), current) :
+            false,
           updatedByAdmin: adminUid,
           updatedAt: fieldValue.serverTimestamp(),
           lastModeratedAt: fieldValue.serverTimestamp(),
@@ -880,28 +1016,41 @@ export const adminSetVideoStatus = onCall(
             removedAt: fieldValue.serverTimestamp(),
           } : {}),
         }, {merge: true});
+        if (status === "approved") {
+          transaction.set(db.collection("videoModerationDecisions").doc(videoId),
+            videoModerationDecisionData({
+              videoId,
+              ownerUid: getString(current, "uid"),
+              decision: "approved",
+              adminUid,
+              videoData: current,
+            }), {merge: true});
+        }
+        return committedStatus;
       });
 
       // Reported back to the caller, not just logged. "Vidéo approuvée" on
       // the admin screen used to be the whole story even when the author was
       // never told -- the only outcome the player actually experiences.
+      const subjectUidForNotify = videoSubjectUid(videoData) ?? ownerUid;
       let notifyOutcome: VideoOwnerNotifyOutcome | null = null;
       if (status === "approved") {
-        await recordVideoModerationDecision({
-          videoId,
-          ownerUid,
-          decision: "approved",
-          adminUid,
-          videoData,
-        });
-
         notifyOutcome = await notifyVideoOwner({
-          ownerUid,
+          ownerUid: subjectUidForNotify,
           videoId,
           decision: "approved",
           title: "Vidéo approuvée",
           body: "Votre vidéo est en ligne. Les clubs et les recruteurs peuvent maintenant la voir.",
         });
+        if (ownerUid && ownerUid !== subjectUidForNotify) {
+          await notifyVideoOwner({
+            ownerUid,
+            videoId,
+            decision: "approved",
+            title: "Vidéo approuvée",
+            body: "La vidéo déposée pour votre joueur est maintenant en ligne.",
+          });
+        }
       }
 
       logger.info("admin video status updated", {

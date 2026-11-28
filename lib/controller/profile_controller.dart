@@ -1117,6 +1117,53 @@ class ProfileController extends GetxController {
     }
   }
 
+  /// Dépose la pièce qui justifie le statut contractuel, et la soumet.
+  ///
+  /// Pas de garde de consentement du mineur, contrairement à
+  /// [uploadPassportPhoto] : ces conditions existent pour ce qui est publié,
+  /// et une pièce de statut ne l'est jamais. Un joueur mineur doit pouvoir
+  /// justifier son statut comme un autre.
+  ///
+  /// N'invalide pas le badge vérifié non plus. La pièce ne change aucun fait
+  /// footballistique : elle en justifie un que le joueur a déjà saisi, et
+  /// c'est cette saisie, elle, qui remet la vérification à zéro.
+  Future<bool> submitContractStatusProof(String uid, String filePath) async {
+    try {
+      await _profileRepository.submitContractStatusProof(uid, filePath);
+      await _safeRefreshCurrentUser();
+
+      AdFeedback.success(
+        'profileContractProofSavedTitle'.tr,
+        'profileContractProofSavedMessage'.tr,
+      );
+      return true;
+    } catch (e, st) {
+      if (e is ContractProofUploadValidationException) {
+        AdFeedback.error(
+          'profileContractProofRejectedTitle'.tr,
+          e.messageKey.tr,
+          duration: const Duration(seconds: 6),
+        );
+        return false;
+      }
+      AppLogger.warning(
+        'submitContractStatusProof error: $e\n$st',
+        source: 'ProfileController.submitContractStatusProof',
+        error: e,
+        stackTrace: st,
+      );
+      if (_isAccessDenied(e)) {
+        unawaited(_handleProtectedAccessDenied());
+        throw const ProfileAccessRevokedException();
+      }
+      AdFeedback.error(
+        'profileContractProofAddFailedTitle'.tr,
+        'profileContractProofAddUnavailableMessage'.tr,
+      );
+      return false;
+    }
+  }
+
   Future<void> deletePassportPhoto(String uid) async {
     try {
       await _profileRepository.deletePassportPhoto(

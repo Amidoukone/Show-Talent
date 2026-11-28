@@ -254,12 +254,13 @@ void main() {
     const contextKey = 'feed-bandwidth-test';
     const activeUrl = 'https://cdn.example.com/active.mp4';
 
-    setUp(() {
+    setUp(() async {
       SharedPreferences.setMockInitialValues({});
       manager = VideoManager();
       manager.resetNetworkProfileStateForTests(
         networkProfileService: _StubNetworkProfileService(),
       );
+      await manager.warmNetworkProfile();
     });
 
     tearDown(() async {

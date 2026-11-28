@@ -98,8 +98,17 @@ function resolveCredentialsPath(args, projectId) {
   );
 }
 
-async function getAccessToken(credentialsPath) {
+async function getAccessToken(credentialsPath, expectedProjectId) {
   const serviceAccount = await readJsonFile(credentialsPath, 'service account');
+  if (
+    expectedProjectId &&
+    serviceAccount.project_id &&
+    serviceAccount.project_id !== expectedProjectId
+  ) {
+    throw new Error(
+      `Service account project mismatch: expected ${expectedProjectId}, got ${serviceAccount.project_id} (${credentialsPath}).`,
+    );
+  }
   const credential = cert(serviceAccount);
   const token = await credential.getAccessToken();
   if (!token?.access_token) {
@@ -164,7 +173,7 @@ async function main() {
   const config = await readJsonFile(configPath, 'mobile config');
   const projectId = requireConfigValue(config, 'FIREBASE_PROJECT_ID', configPath);
   const credentialsPath = resolveCredentialsPath(args, projectId);
-  const accessToken = await getAccessToken(credentialsPath);
+  const accessToken = await getAccessToken(credentialsPath, projectId);
   const baseUrl = 'https://firebaserules.googleapis.com/v1';
 
   const releasesResponse = await fetchJson(

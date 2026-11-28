@@ -115,5 +115,56 @@ void main() {
         ),
       );
     });
+
+    // Le CV porte le telephone et l'e-mail en clair. Ces deux donnees ont ete
+    // retirees de la projection publique, de toEmbeddedMap() et de toute
+    // lecture tierce de users/ : servir le PDF a un public plus large que la
+    // fiche annulerait cette decision, la donnee sortant par le document au
+    // lieu de sortir par le champ.
+    //
+    // Trois endroits portent la meme condition et doivent bouger ensemble.
+    // Deux sont des autorisations serveur, et le flux mobile reel passe par le
+    // callable, pas par Storage : oublier cv_view.ts laisserait donc la
+    // permissivite intacte la ou elle compte, avec une regle d'apparence
+    // durcie. Le troisieme est l'affichage, qui ne doit pas promettre un
+    // document que le serveur refuse.
+    test('reading a CV is restricted to the owner, admins and verified '
+        'recruiters, in all three places', () {
+      final rules = File('storage.rules').readAsStringSync();
+      final callable = File('functions/src/cv_view.ts').readAsStringSync();
+      final screen = File('lib/screens/profile_screen.dart').readAsStringSync();
+
+      final canReadCv = rules.substring(
+        rules.indexOf('function canReadCv(uid)'),
+        rules.indexOf('function canReadPassportPhoto(uid)'),
+      );
+
+      // Hors de la branche mineur : exige de tout lecteur tiers, et pas
+      // seulement du lecteur d'une fiche de mineur.
+      expect(canReadCv, contains('isVerifiedRecruiter()'));
+      expect(
+        canReadCv.indexOf('isVerifiedRecruiter()'),
+        lessThan(canReadCv.indexOf('minorProfileApproved')),
+        reason: 'isVerifiedRecruiter() doit preceder la branche mineur, sinon '
+            'il ne contraint plus la lecture du CV d\'un joueur majeur',
+      );
+      // Le miroir serveur, seule autorisation effective du flux mobile.
+      final mayRead = callable.substring(
+        callable.indexOf('const mayReadPublishedProfile'),
+        callable.indexOf('const mayRead ='),
+      );
+      expect(mayRead, contains('isVerifiedRecruiter &&'));
+      expect(
+        mayRead.indexOf('isVerifiedRecruiter &&'),
+        lessThan(mayRead.indexOf('ownerIsMinor ?')),
+        reason: 'meme invariant que canReadCv : le controle precede la '
+            'branche mineur',
+      );
+
+      // L'affichage, qui ne doit pas proposer une action vouee a echouer.
+      expect(screen, contains('bool _canViewerOpenCv(AppUser user)'));
+      expect(screen, contains('currentUser.isVerifiedRecruiter'));
+      expect(screen, contains('user.cvUrl != null && _canViewerOpenCv(user)'));
+    });
   });
 }
