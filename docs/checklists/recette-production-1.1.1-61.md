@@ -8,6 +8,8 @@ Cet APK utilise Firebase **production**. Le 27 novembre 2026, les neuf fonctions
 
 Au contrôle après déploiement, un dossier adulte soumis était dans la file de validation et sa fiche était absente du répertoire public. Les deux vidéos avaient `publicFeedVisible: true`. Ces nombres décrivent l’état au moment du contrôle et peuvent évoluer pendant la recette.
 
+Le message du commit `231b5c8` (28 novembre 2026, fix du dépassement de budget de lecture des règles sur le premier message à Adfoot Support) indiquait « adfoot-production reste à déployer », sans qu'aucun commit ou document ultérieur ne confirme le déploiement. Vérifié le 3 décembre 2026 directement auprès de l'API Firebase Rules (`firebaserules.googleapis.com`) : la règle active sur `adfoot-production` est identique octet pour octet au `firestore.rules` du dépôt, et la release porte `updateTime: 2026-11-28T15:07:30Z` — quatre minutes après le commit. Le fix était donc bien en production ; seule la trace écrite manquait.
+
 | Parcours à tester sur appareil | Résultat attendu |
 | --- | --- |
 | Premier démarrage sur réseau lent, puis lecture sur une bonne connexion | Avant la mesure du débit, le lecteur privilégie une source légère et réserve la connexion à la vidéo courante. Noter l’appareil, le réseau, la vidéo, le délai avant la première image et les pauses pendant les 30 premières secondes. |
