@@ -2,13 +2,11 @@ import Flutter
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    GeneratedPluginRegistrant.register(with: self)
-
     // Why this app has to ask for the APNs device token itself.
     //
     // FlutterFire normally does it. FLTFirebaseMessagingPlugin registers for
@@ -55,5 +53,14 @@ import UIKit
     }
 
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  // The window is now created by SceneDelegate (see its file comment), so the
+  // FlutterEngine behind `self` no longer exists at didFinishLaunching time.
+  // This is the engine's own hook for registering plugins against whichever
+  // engine ends up being created implicitly -- see
+  // https://docs.flutter.dev/release/breaking-changes/uiscenedelegate.
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
   }
 }
