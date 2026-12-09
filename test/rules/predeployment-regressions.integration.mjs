@@ -1924,6 +1924,115 @@ try {
       'the declaration history itself is kept',
     );
   });
+  await check('R97', 'Deleting a stale contact_intake record alone must not take down the shared support conversation with it', async () => {
+    const requester = 'pass-intake-shared-requester';
+    const target = 'pass-intake-shared-target';
+    const supportUid = 'adfoot-support';
+    await db.collection('config').doc('messaging').set({mediatedOnly: true, supportUids: [supportUid]});
+    try {
+      const conversationRef = db.collection('conversations').doc('pass-shared-support-conversation');
+      await conversationRef.set({utilisateurIds: [requester, supportUid], createdVia: 'guided_first_contact'});
+      await conversationRef.collection('messages').doc('m1').set({
+        expediteurId: requester, destinataireId: supportUid, contenu: 'Bonjour', dateEnvoi: new Date(),
+      });
+      const staleIntakeRef = db.collection('contact_intakes').doc('pass-stale-intake');
+      await staleIntakeRef.set({
+        requesterUid: requester, targetUid: target, status: 'new', agencyFollowUpStatus: 'closed',
+        conversationId: conversationRef.id, contactReason: 'trial', introMessage: 'Vieille demande',
+      });
+
+      await contactIntakes.adminDeleteContactIntake.run(
+        request('audit-admin', {contactIntakeId: staleIntakeRef.id}, true),
+      );
+
+      assert.equal((await staleIntakeRef.get()).exists, false, 'the stale intake record itself must still be removed');
+      assert.equal((await conversationRef.get()).exists, true, 'the shared support thread must survive');
+      assert.equal(
+        (await conversationRef.collection('messages').doc('m1').get()).exists,
+        true,
+        'messages unrelated to the cleaned-up request must survive',
+      );
+    } finally {
+      await db.collection('config').doc('messaging').delete();
+    }
+  });
+  await check('R98', 'Explicitly deleting a conversation shared with support is refused outright', async () => {
+    const requester = 'pass-intake-shared-requester-2';
+    const target = 'pass-intake-shared-target-2';
+    const supportUid = 'adfoot-support';
+    await db.collection('config').doc('messaging').set({mediatedOnly: true, supportUids: [supportUid]});
+    try {
+      const conversationRef = db.collection('conversations').doc('pass-shared-support-conversation-2');
+      await conversationRef.set({utilisateurIds: [requester, supportUid], createdVia: 'guided_first_contact'});
+      await conversationRef.collection('messages').doc('m1').set({
+        expediteurId: requester, destinataireId: supportUid, contenu: 'Bonjour', dateEnvoi: new Date(),
+      });
+      const intakeRef = db.collection('contact_intakes').doc('pass-active-intake');
+      await intakeRef.set({
+        requesterUid: requester, targetUid: target, status: 'new', agencyFollowUpStatus: 'new',
+        conversationId: conversationRef.id, contactReason: 'trial', introMessage: 'Demande active',
+      });
+
+      await assert.rejects(
+        contactIntakes.adminDeleteContactIntakeConversation.run(
+          request('audit-admin', {contactIntakeId: intakeRef.id}, true),
+        ),
+        (error) => {
+          assert.equal(error.code, 'failed-precondition');
+          return true;
+        },
+      );
+
+      assert.equal((await conversationRef.get()).exists, true, 'refused: the conversation must be untouched');
+      assert.equal((await conversationRef.collection('messages').doc('m1').get()).exists, true);
+      assert.equal((await intakeRef.get()).exists, true, 'the intake record itself is untouched by the refused action');
+    } finally {
+      await db.collection('config').doc('messaging').delete();
+    }
+  });
+  await check('R99', 'Approving a managed player\'s declaration is refused once the structure has already archived them', async () => {
+    const clubUid = 'pass-managed-archived-race-club';
+    await users.doc(clubUid).set(base(clubUid, 'club', {
+      clubEnrollment: {validUntil: future, agreementRef: 'AUDIT', managedPlayerLimit: 5},
+    }));
+    const declared = await managedPlayers.declareManagedPlayer.run(request(clubUid, {
+      nom: 'Joueur archive avant examen', birthDate: '2010-01-01',
+      declaredFacts: {positionCodes: ['ST']},
+    }));
+    const {managedPlayerUid, declarationId} = declared.data;
+    const playerBefore = await users.doc(managedPlayerUid).get();
+    assert.equal(playerBefore.get('isMinorProfile'), true, 'fixture must be a minor to exercise the reactivation path');
+
+    // The structure stops managing the player while admin review is still
+    // pending -- archiveManagedPlayer mirrors onto the latest declaration
+    // without cancelling it, so it stays "pending_review".
+    await managedPlayers.archiveManagedPlayer.run(request(clubUid, {playerUid: managedPlayerUid}));
+    assert.equal(
+      (await db.collection('managed_player_declarations').doc(declarationId).get()).get('status'),
+      'pending_review',
+      'archiving must not itself resolve the declaration',
+    );
+
+    await assert.rejects(
+      managedPlayers.reviewManagedPlayerDeclaration.run(request('audit-admin', {
+        declarationId,
+        decision: 'approve',
+        guardianConsent: {
+          guardianName: 'Parent Audit', relationship: 'parent', method: 'oral_confirmation',
+          mediaAllowed: true, confirmed: true,
+        },
+      }, true)),
+      (error) => {
+        assert.equal(error.code, 'failed-precondition');
+        return true;
+      },
+    );
+
+    const playerAfter = await users.doc(managedPlayerUid).get();
+    assert.equal(playerAfter.get('authDisabled'), true, 'a refused approval must not reactivate the archived player');
+    assert.equal(playerAfter.get('estActif'), false);
+    assert.equal(playerAfter.get('minorProfileApproved'), false, 'a refused approval must not grant guardian consent either');
+  });
 } finally {
   for (const stub of stubs) stub.mock.restore();
   await env.cleanup();

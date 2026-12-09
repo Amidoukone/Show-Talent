@@ -214,14 +214,58 @@ async function clearActiveConversationForParticipants(
   return clearedCount;
 }
 
+/** Uids allowed to hold the shared, multi-intake support conversation.
+ *
+ * Mirrors `messagingConfig().get("supportUids", [])` in firestore.rules --
+ * same `config/messaging` document, same field. A conversation that
+ * includes one of these uids is never 1:1 with a single contact_intakes
+ * document, unlike every other guided conversation.
+ * @return {Promise<string[]>} The configured support uids, or none.
+ */
+async function readSupportMessagingUids(): Promise<string[]> {
+  const snap = await db.collection("config").doc("messaging").get();
+  const raw = snap.data()?.["supportUids"];
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter((value): value is string => typeof value === "string");
+}
+
+/** Whether another contact_intakes document still points at this
+ * conversation.
+ *
+ * Capped at 2 results: the only thing that matters is "more than just the
+ * one being acted on", never the exact count.
+ * @param {string} conversationId The shared conversation under review.
+ * @param {string} excludingIntakeId The intake currently being deleted.
+ * @return {Promise<boolean>} Whether another intake still references it.
+ */
+async function hasOtherContactIntakesLinkedTo(
+  conversationId: string,
+  excludingIntakeId: string,
+): Promise<boolean> {
+  const snap = await db.collection("contact_intakes")
+    .where("conversationId", "==", conversationId)
+    .limit(2)
+    .get();
+  return snap.docs.some((doc) => doc.id !== excludingIntakeId);
+}
+
 async function deleteLinkedContactIntakeConversation({
   contactIntakeId,
   intakeData,
   requestedConversationId,
+  intent,
 }: {
   contactIntakeId: string;
   intakeData: FirebaseFirestore.DocumentData;
   requestedConversationId: string;
+  /** "delete_conversation": the admin explicitly asked to erase this
+   * conversation. "delete_intake" : the conversation is only a side effect
+   * of removing the intake record -- a shared conversation is preserved
+   * instead of refused, since removing the intake itself is always safe.
+   */
+  intent: "delete_conversation" | "delete_intake";
 }): Promise<{
   conversationId: string;
   conversationDeleted: boolean;
@@ -271,6 +315,36 @@ async function deleteLinkedContactIntakeConversation({
   }
 
   const participants = readParticipants(conversationData);
+
+  // A shared conversation never stamps `contactIntakeId` (it would mislead,
+  // since several unrelated requests from the same user route through it) --
+  // the check above never catches it. Detect it directly instead: either the
+  // support inbox is a participant, or another contact_intakes document
+  // still points here.
+  const supportUids = await readSupportMessagingUids();
+  const isSharedConversation =
+    participants.some((uid) => supportUids.includes(uid)) ||
+    await hasOtherContactIntakesLinkedTo(conversationId, contactIntakeId);
+
+  if (isSharedConversation) {
+    if (intent === "delete_conversation") {
+      throw new HttpsError(
+        "failed-precondition",
+        "Cette conversation est partagée avec d’autres demandes (messagerie " +
+          "support ou une autre mise en relation en cours) : elle ne se " +
+          "supprime pas isolément.",
+      );
+    }
+    // intent === "delete_intake" : removing the intake record itself is
+    // always safe, it just must not take the shared thread down with it.
+    return {
+      conversationId,
+      conversationDeleted: false,
+      deletedMessageCount: 0,
+      activeConversationClearedCount: 0,
+    };
+  }
+
   const messageSnapshot = await conversationRef.collection("messages").get();
   const deletedMessageCount = await deleteDocsInChunks(
     messageSnapshot.docs.map((doc) => doc.ref),
@@ -751,6 +825,7 @@ export const adminDeleteContactIntakeConversation = onCall(
         contactIntakeId,
         intakeData: intakeSnap.data() ?? {},
         requestedConversationId,
+        intent: "delete_conversation",
       });
 
       await intakeRef.set({
@@ -848,6 +923,7 @@ export const adminDeleteContactIntake = onCall(
         contactIntakeId,
         intakeData: intakeSnap.data() ?? {},
         requestedConversationId,
+        intent: "delete_intake",
       });
 
       await intakeRef.delete();

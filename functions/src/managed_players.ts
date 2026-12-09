@@ -411,6 +411,21 @@ export const reviewManagedPlayerDeclaration = onCall(
         throw new HttpsError("failed-precondition", "Joueur gere introuvable.");
       }
       const playerData = playerSnap.data() ?? {};
+      // Without this, an admin examining a request that has been open for
+      // a while can approve it after the club has already archived this
+      // player -- the declaration's own `status` stays "pending_review"
+      // (archiveManagedPlayer only mirrors managedPlayerArchived onto it,
+      // never cancels it), so the guard above never catches this. Approving
+      // would then revive an authDisabled/estActif:false player the
+      // structure deliberately stopped managing, and for a minor never yet
+      // approved, reactivate their account outright.
+      if (playerData["managedPlayerArchived"] === true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "La structure a retire ce joueur de sa gestion ; cette " +
+            "declaration ne peut plus etre examinee.",
+        );
+      }
       const isFirstDecision = playerData["profileSubmittedAt"] == null;
       const stamp = fieldValue.serverTimestamp();
 
