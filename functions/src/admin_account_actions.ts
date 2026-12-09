@@ -9,11 +9,13 @@ import * as logger from "firebase-functions/logger";
 
 import {canReviewSubmittedAccount, isSupportInvitationTarget} from "./admin_account_permissions";
 import {auth, db, fieldValue, storage} from "./firebase";
+import {withheldProjection} from "./public_profile_projection";
 import {cvObjectPath} from "./cv_view";
 import {deleteAccountAuthOrQueue} from "./account_auth_deletion";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
 import {
   ENROLLER_ROLE, MAX_ENROLLMENT_VALIDITY_MS, OPEN_LINK_STATUSES,
+  readClubEnrollmentRight,
 } from "./club_enrollment";
 import {cascadeClubEnrollmentRevocation} from "./club_links";
 import {
@@ -590,6 +592,62 @@ export async function purgeAccountData(uid: string): Promise<void> {
       tx.delete(link.ref);
     });
   }
+  // Un joueur gere n'a pas de player_club_links : sa propre quarantaine
+  // vit dans managed_player_declarations, a nettoyer de la meme facon
+  // quand c'est lui qui est supprime.
+  await deleteOwnedDocs(
+    "managed_player_declarations", "managedPlayerUid", uid,
+  );
+  // Fermer une structure met aussi fin a la gestion de ses joueurs geres :
+  // sans ce geste, leur document resterait avec un managedByClubUid
+  // pointant vers un compte qui n'existe plus, et plus personne -- ni la
+  // structure disparue, ni une autre -- ne pourrait plus jamais le
+  // retirer. Archive comme archiveManagedPlayer le ferait, pas une
+  // suppression : la fiche du joueur reste un enregistrement d'Adfoot,
+  // meme quand la structure qui l'a declaree disparait. L'historique de
+  // ses declarations reste donc intact, lui.
+  const managedPlayers = await db.collection("users")
+    .where("managedByClubUid", "==", uid)
+    .where("isManagedProfile", "==", true)
+    .get();
+  for (const managedPlayer of managedPlayers.docs) {
+    const managedPlayerUid = managedPlayer.id;
+    await db.runTransaction(async (tx) => {
+      const playerRef = db.collection("users").doc(managedPlayerUid);
+      const player = await tx.get(playerRef);
+      if (!player.exists || player.get("managedPlayerArchived") === true) {
+        return;
+      }
+      // Meme mirroir que archiveManagedPlayer, et pour la meme raison : la
+      // structure (une autre, si celle-ci ferme) n'a que cette collection
+      // pour savoir qu'un joueur gere a ete retire.
+      const latestDeclaration = await tx.get(
+        db.collection("managed_player_declarations")
+          .where("managedPlayerUid", "==", managedPlayerUid)
+          .orderBy("declaredAt", "desc")
+          .limit(1),
+      );
+      const related = await readProfileAccess(tx, managedPlayerUid);
+      const updates = {
+        managedPlayerArchived: true,
+        managedPlayerArchivedAt: fieldValue.serverTimestamp(),
+        managedPlayerArchivedBy: "system",
+        authDisabled: true,
+        estActif: false,
+        updatedAt: fieldValue.serverTimestamp(),
+      };
+      tx.update(playerRef, updates);
+      writeProfileAccess(
+        tx, managedPlayerUid, {...player.data(), ...updates}, related,
+      );
+      if (!latestDeclaration.empty) {
+        tx.update(latestDeclaration.docs[0].ref, {
+          managedPlayerArchived: true,
+          updatedAt: fieldValue.serverTimestamp(),
+        });
+      }
+    });
+  }
   // Erasure removes private identity objects too; ordinary proof retention
   // applies to reviews, not to a completed account-erasure request.
   await Promise.all([
@@ -633,7 +691,7 @@ export async function purgeAccountData(uid: string): Promise<void> {
 // trust-sensitive field on an already-verified profile invalidates the
 // verification) has to be reimplemented here explicitly, or an admin edit
 // could silently leave a stale "verified" badge on materially changed data.
-const TRUST_SENSITIVE_PROFILE_FIELDS = [
+export const TRUST_SENSITIVE_PROFILE_FIELDS = [
   "nom",
   "phone",
   "languages",
@@ -679,7 +737,9 @@ const TRUST_SENSITIVE_PROFILE_FIELDS = [
   "cvUrl",
 ];
 
-function isProfileCurrentlyVerified(data: Record<string, unknown>): boolean {
+export function isProfileCurrentlyVerified(
+  data: Record<string, unknown>,
+): boolean {
   return data["profileVerified"] === true ||
     data["profileVerificationStatus"] === "verified";
 }
@@ -1048,7 +1108,24 @@ export const disableManagedAccountAuth = onCall(
       disableBatch.set(privateContactRef(uid), {
         authDisabledReason: reason ?? fieldValue.delete(),
       }, {merge: true});
-      disableBatch.delete(db.collection("public_profiles").doc(uid));
+      // Masquer immediatement, dans la meme transaction, plutot que
+      // d'attendre le trigger asynchrone -- voir le commentaire plus bas
+      // sur l'ordre des ecritures. Un adulte desactive est withheld (voir
+      // withheldProjection() dans public_profile_projection.ts) ; un mineur
+      // reste une absence pure, exactement comme avant ce lot : sa
+      // publication exige deja minorProfileApproved, une decision
+      // d'administration plus forte que ce simple interrupteur.
+      const currentData = current.data() ?? {};
+      if (currentData["isMinorProfile"] === true) {
+        disableBatch.delete(db.collection("public_profiles").doc(uid));
+      } else {
+        disableBatch.set(db.collection("public_profiles").doc(uid), {
+          ...withheldProjection(
+            uid, "account_disabled", getString(currentData, "role"),
+          ),
+          updatedAt: fieldValue.serverTimestamp(),
+        });
+      }
       writeProfileAccess(disableBatch, uid, {
         ...current.data(), estActif: false, authDisabled: true,
       }, related);
@@ -1836,6 +1913,37 @@ function parseMembershipValidUntil(raw: unknown): Date | null {
  * @param {unknown} raw Date ISO ou horodatage en millisecondes.
  * @return {Date} Terme valide.
  */
+/**
+ * Plafond de joueurs geres que ce club peut declarer sans compte.
+ *
+ * Distinct du droit d'enroler lui-meme : un club habilite a enroler des
+ * joueurs a compte n'a pas automatiquement celui de declarer des joueurs
+ * geres, qui engage Adfoot differemment (aucun titulaire ne peut jamais
+ * confirmer ni consentir a sa place). Le plafond vient du meme accord
+ * signe que le reste de l'habilitation, donc il vit dans le meme objet
+ * clubEnrollment plutot que dans un second, et il se renouvelle avec elle.
+ *
+ * Omis a un renouvellement, il est preserve et non remis a zero : un
+ * administrateur qui prolonge juste le terme ne doit pas, sans le savoir,
+ * retirer la capacite de declarer de nouveaux joueurs geres.
+ *
+ * @param {unknown} raw Valeur fournie, ou absente.
+ * @param {number} fallback Plafond actuel, lu dans la transaction.
+ * @return {number} Plafond a ecrire.
+ */
+function parseManagedPlayerLimit(raw: unknown, fallback: number): number {
+  if (raw === undefined || raw === null) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) ||
+    parsed < 0 || parsed > 5000) {
+    throw new HttpsError(
+      "invalid-argument",
+      "managedPlayerLimit doit etre un entier entre 0 et 5000.",
+    );
+  }
+  return parsed;
+}
+
 function parseEnrollmentValidUntil(raw: unknown): Date {
   if (raw === undefined || raw === null || raw === "") {
     throw new HttpsError(
@@ -2060,13 +2168,18 @@ export const setClubEnrollmentRight = onCall(
       (request.data as Record<string, unknown> | undefined)?.["validUntil"],
     );
 
-    await db.runTransaction(async (tx) => {
+    const managedPlayerLimit = await db.runTransaction(async (tx) => {
       const club = await tx.get(target.userRef);
       if (club.get("role") !== ENROLLER_ROLE ||
         club.get("clubEnrollmentRevocation.state") === "pending") {
         throw new HttpsError("failed-precondition",
           "Le club doit avoir terminé tout retrait avant une habilitation.");
       }
+      const limit = parseManagedPlayerLimit(
+        (request.data as Record<string, unknown> | undefined)?.
+          ["managedPlayerLimit"],
+        readClubEnrollmentRight(club.data()).managedPlayerLimit,
+      );
       tx.update(target.userRef, {
         clubEnrollmentRevocation: fieldValue.delete(),
         clubEnrollment: {
@@ -2074,11 +2187,13 @@ export const setClubEnrollmentRight = onCall(
           grantedBy: adminUid,
           agreementRef,
           validUntil: Timestamp.fromDate(validUntil),
+          managedPlayerLimit: limit,
         },
         clubEnrollmentUpdatedAt: fieldValue.serverTimestamp(),
         clubEnrollmentUpdatedBy: adminUid,
         updatedAt: fieldValue.serverTimestamp(),
       });
+      return limit;
     });
 
     logger.info("club enrollment right granted", {
@@ -2097,6 +2212,7 @@ export const setClubEnrollmentRight = onCall(
         granted: true,
         agreementRef,
         validUntil: validUntil.toISOString(),
+        managedPlayerLimit,
       },
     };
   },

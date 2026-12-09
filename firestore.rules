@@ -57,6 +57,14 @@ service cloud.firestore {
       return hasUserDoc(uid) && userDoc(uid).data.isMinorProfile == true;
     }
 
+    // Un joueur gere n'a personne pour repondre a un contact direct, mineur
+    // ou pas : voir le meme usage dans canReceiveMessages et
+    // conversationParticipantsCanMessage.
+    function targetIsManagedProfile(uid) {
+      return hasUserDoc(uid) &&
+        userDoc(uid).data.get("isManagedProfile", false) == true;
+    }
+
     // Miroir de hasSubmittedProfileForReview() dans
     // functions/src/public_profile_projection.ts. Un profil jamais soumis n'a
     // pas de projection publique et n'est decouvrable nulle part dans l'app ;
@@ -101,6 +109,12 @@ service cloud.firestore {
       let profilePath =
         /databases/$(database)/documents/public_profiles/$(uid);
       return hasUserDoc(uid) && userDoc(uid).data.isMinorProfile == false &&
+        // Un joueur gere n'a personne pour lire ni repondre : il n'a pas de
+        // compte Auth. Meme chemin que le mineur juste au-dessus, et meme
+        // document deja charge par userDoc(uid) -- aucun get()
+        // supplementaire, le budget de cette fonction reste celui mesure
+        // empiriquement (voir le commentaire plus haut).
+        userDoc(uid).data.get("isManagedProfile", false) != true &&
         ((mediatedMessagingEnabled() &&
             (isAdfootSupportUid(uid) || isAdfootSupportUid(request.auth.uid)) &&
             hasActiveAccount(uid) && userDoc(uid).data.get("allowMessages", true) == true) ||
@@ -176,8 +190,10 @@ service cloud.firestore {
       return utilisateurIds is list && utilisateurIds.size() == 2 &&
         hasUserDoc(utilisateurIds[0]) &&
         userDoc(utilisateurIds[0]).data.isMinorProfile == false &&
+        userDoc(utilisateurIds[0]).data.get("isManagedProfile", false) != true &&
         hasUserDoc(utilisateurIds[1]) &&
-        userDoc(utilisateurIds[1]).data.isMinorProfile == false;
+        userDoc(utilisateurIds[1]).data.isMinorProfile == false &&
+        userDoc(utilisateurIds[1]).data.get("isManagedProfile", false) != true;
     }
 
     // Gate is the signed custom claim only — the Firestore `role` field is
@@ -1689,12 +1705,21 @@ service cloud.firestore {
         request.resource.data.contactReason.size() <= 120 &&
         request.resource.data.introMessage is string &&
         request.resource.data.introMessage.size() <= 3000 &&
+        // Mineur ou joueur gere : personne pour repondre directement, donc
+        // le meme filtre que le contact mineur -- recruteur verifie, et la
+        // fiche visible comme pour tout autre joueur de cette categorie.
+        // Un joueur gere adulte n'a pas minorProfileApproved (champ
+        // mineur uniquement) : sa porte est hasSubmittedProfileForReview,
+        // la meme que celle qui pilote sa decouvrabilite partout ailleurs.
         (targetUserIsMinor(request.resource.data.targetUid) ?
           isVerifiedRecruiter() &&
             userDoc(request.resource.data.targetUid).data.get("minorProfileApproved", false) == true &&
             userDoc(request.resource.data.targetUid).data.get("profilePublic", false) == true :
-          hasUserDoc(request.resource.data.targetUid) &&
-            userDoc(request.resource.data.targetUid).data.isMinorProfile == false) &&
+          targetIsManagedProfile(request.resource.data.targetUid) ?
+            isVerifiedRecruiter() &&
+              hasSubmittedProfileForReview(request.resource.data.targetUid) :
+            hasUserDoc(request.resource.data.targetUid) &&
+              userDoc(request.resource.data.targetUid).data.isMinorProfile == false) &&
         contactIntakeCooldownOk();
       allow update, delete: if isAdminOperator();
     }
@@ -1730,6 +1755,27 @@ service cloud.firestore {
       allow list: if signedInAndActive() &&
         (
           resource.data.playerUid == request.auth.uid ||
+          resource.data.clubUid == request.auth.uid ||
+          isAdminOperator()
+        );
+      allow write: if false;
+    }
+
+    // Declarations de joueurs geres. Meme gabarit que player_club_links
+    // juste au-dessus : zone de quarantaine, aucune ecriture cliente, seuls
+    // les callables de functions/src/managed_players.ts connaissent les
+    // transitions autorisees. Pas de troisieme partie a autoriser en
+    // lecture : il n'y a pas de joueur, seulement la structure declarante
+    // et l'administration qui examine.
+    match /managed_player_declarations/{declarationId} {
+      allow get: if signedInAndActive() &&
+        (
+          resource == null ||
+          resource.data.clubUid == request.auth.uid ||
+          isAdminOperator()
+        );
+      allow list: if signedInAndActive() &&
+        (
           resource.data.clubUid == request.auth.uid ||
           isAdminOperator()
         );

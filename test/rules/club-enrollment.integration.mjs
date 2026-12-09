@@ -186,11 +186,20 @@ export async function checkClubEnrollment(check) {
       // qui referme la publication tant que le statut reste "pending".
       assert.equal(player.profileVerificationStatus, 'pending');
       await syncPublicProfile(createdUid);
+      // Un dossier en attente de certification n'est plus un document
+      // absent (voir withheldProjection() dans
+      // functions/src/public_profile_projection.ts) : il porte un tombstone
+      // minimal avec la raison, et ce tombstone n'a pas de champ factuel.
+      const pendingProjection =
+        (await db.collection('public_profiles').doc(createdUid).get());
       assert.equal(
-        (await db.collection('public_profiles').doc(createdUid).get()).exists,
-        false,
-        'un dossier en attente de certification ne doit pas se publier',
+        pendingProjection.exists,
+        true,
+        'un dossier en attente de certification porte un tombstone, pas une absence',
       );
+      assert.equal(pendingProjection.get('profileState'), 'withheld');
+      assert.equal(pendingProjection.get('profileWithholdReason'), 'pending_review');
+      assert.equal(pendingProjection.get('positionCodes'), undefined);
 
       await updateManagedAccountProfile.run({
         auth: {uid: 'admin_operator_1', token: {admin: true}},
@@ -200,10 +209,17 @@ export async function checkClubEnrollment(check) {
         },
       });
       await syncPublicProfile(createdUid);
+      const publishedProjection =
+        (await db.collection('public_profiles').doc(createdUid).get());
       assert.equal(
-        (await db.collection('public_profiles').doc(createdUid).get()).exists,
+        publishedProjection.exists,
         true,
         'la certification admin doit debloquer la publication',
+      );
+      assert.equal(
+        publishedProjection.get('profileState'),
+        'published',
+        'la certification admin doit publier, pas seulement exister',
       );
     });
 

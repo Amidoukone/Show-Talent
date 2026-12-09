@@ -371,6 +371,77 @@ Le portail admin appelle les deux depuis « Gestion des utilisateurs » (action
 `$requiredCallables` de `scripts/check-admin-mobile-contract.ps1`, avec leurs
 entrees dans `lib/utils/admin_callable_action_catalog.dart` cote admin.
 
+### Joueurs geres : `declareManagedPlayer`, `submitManagedPlayerDeclaration`,
+### `reviewManagedPlayerDeclaration`, `archiveManagedPlayer`
+
+Un second cas de delegation aux clubs, additif au rattachement decrit plus
+haut et qui reste inchange : un joueur **sans aucun compte Firebase Auth**,
+declare et entierement pilote par sa structure (club, academie, centre de
+formation). Different du rattachement sur le point qui en est la raison
+d etre : il n y a personne pour confirmer une declaration, ni pour consentir
+a une video. La structure en est l unique titulaire, de facon directe et
+exclusive.
+
+Le joueur gere est un document `users/{autoId}` ordinaire, sans `UserRecord`
+Auth derriere -- `updateManagedAccountProfile`/`loadManagedTarget` le
+supportent deja (`createdByAdmin: true` suffit). Champs distinctifs :
+`isManagedProfile: true`, `managedByClubUid`, `managedPlayerArchived`
+(toujours pose, jamais absent -- sert au comptage du plafond),
+`futureAuthClaimUid` (reserve pour une eventuelle conversion future vers un
+compte propre, non lu par aucun code aujourd hui).
+
+**Plafond contractuel.** `clubEnrollment.managedPlayerLimit` (entier, 0 par
+defaut y compris pour un club habilite avant que ce champ n existe) plafonne
+le nombre de joueurs geres actifs simultanement. Distinct du droit
+d enroler lui-meme : un club habilite a declarer des joueurs a compte n a pas
+automatiquement celui de declarer des joueurs geres. Pose par
+`setClubEnrollmentRight` (parametre optionnel `managedPlayerLimit` ; omis a
+un renouvellement, il est preserve et non remis a zero).
+
+**Quarantaine.** `managed_player_declarations/{declarationId}` reprend le
+gabarit de `player_club_links` : `allow write: if false`, lecture restreinte
+a `clubUid == request.auth.uid || isAdminOperator()` -- pas de troisieme
+partie, il n y a pas de joueur. Champs : `managedPlayerUid`, `clubUid`,
+`managedPlayerNom` (reference seule, pour que la structure retrouve qui est
+qui avant toute premiere approbation -- jamais fusionne dans le profil),
+`declaredFacts` (meme forme que pour le rattachement, via
+`sanitizeDeclaredFacts`), `status` (`pending_review` / `approved` /
+`rejected`).
+
+- `declareManagedPlayer` (club habilite ou admin pour son compte) : cree le
+  joueur et sa premiere declaration. Charge utile : `{clubUid?, nom,
+  birthDate, declaredFacts?}`. `birthDate` part immediatement dans
+  `users/{uid}/private/contact`, et `isMinorProfile`/`authDisabled` sont
+  derives a la creation (pas de trigger asynchrone pour une classification
+  de securite) : un mineur nait `authDisabled: true`, en attente de
+  `reviewManagedPlayerDeclaration`.
+- `submitManagedPlayerDeclaration` (structure proprietaire) : corrige les
+  faits sportifs d un joueur deja declare. Jamais une reecriture directe,
+  toujours une nouvelle declaration `pending_review` -- refuse s il en existe
+  deja une en attente.
+- `reviewManagedPlayerDeclaration` (**admin seul**) : approuve ou refuse.
+  Approuver fait ce que `confirmClubLink` fait pour un joueur a compte --
+  publier les faits acceptes et valoir soumission du dossier -- sauf qu il
+  n y a personne d autre pour le faire. Pour un mineur pas encore approuve,
+  exige `guardianConsent` au meme format que partout ailleurs dans ce depot
+  (`validateGuardianConsent` dans `minor_consent.ts`) : c est le moment ou
+  l administration consigne que la structure, responsable de l avoir obtenu
+  par son accord signe, l a effectivement obtenu -- jamais une case cochee
+  dans la declaration elle-meme. Charge utile : `{declarationId, decision:
+  "approve"|"reject", rejectionReason?, guardianConsent?}`.
+- `archiveManagedPlayer` (structure proprietaire ou admin) : met fin a la
+  gestion. Le document reste, en historique ; `authDisabled: true` /
+  `estActif: false` le font disparaitre de la recherche et des favoris
+  exactement comme un compte desactive, et liberent la place sur le plafond.
+
+**Pas encore dans le portail admin.** Ces quatre callables ne sont pas dans
+`$requiredCallables` de `scripts/check-admin-mobile-contract.ps1` : la regle
+de ce garde-fou (voir son commentaire) est qu un callable y entre quand le
+portail a une interface qui l appelle, pas a sa creation. L ecran de revue
+des `managed_player_declarations` (appelant `reviewManagedPlayerDeclaration`)
+reste a construire cote admin ; l ajouter au catalogue avant cet ecran ferait
+echouer le garde-fou pour rien.
+
 ### Liste verifiee par le garde-fou
 
 Ces 18 callables sont la liste complete et doivent rester en phase avec

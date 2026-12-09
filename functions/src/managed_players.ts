@@ -1,0 +1,618 @@
+/* eslint-disable linebreak-style */
+
+/**
+ * Le joueur gere : declare et entierement pilote par sa structure, sans
+ * jamais avoir de compte propre.
+ *
+ * Different du rattachement (club_links.ts) sur le point qui en est la
+ * raison d'etre : il n'y a personne pour confirmer un rattachement, ni pour
+ * consentir a une video. La structure en est l'unique titulaire, de facon
+ * directe et exclusive, et c'est son accord signe avec Adfoot -- celui-la
+ * meme qui porte clubEnrollment -- qui l'engage a avoir recueilli l'accord
+ * des parents avant de declarer un mineur. Adfoot ne recollecte pas cet
+ * accord auprès du parent lui-meme : il n'existe aucun canal pour le faire
+ * sans compte joueur ni portail parent. Ce que ce fichier reproduit en
+ * revanche, c'est la meme formalite d'enregistrement que pour tout autre
+ * joueur mineur enrole par un club (voir validateGuardianConsent) : une
+ * attestation structuree, horodatee et imputable, que l'administration
+ * consigne au moment de valider la fiche -- pas une case cochee par la
+ * structure elle-meme dans sa propre declaration.
+ *
+ * Le joueur gere est un document `users/{autoId}` ordinaire, sans
+ * UserRecord Auth derriere : updateManagedAccountProfile et
+ * assertManagedTarget supportent deja ce cas (createdByAdmin suffit, voir
+ * managed_accounts.ts). Aucune nouvelle collection "joueur" n'etait donc
+ * necessaire -- hasSubmittedProfileForReview, canFavoritePlayer et la
+ * projection publique traitent deja l'uid comme une chaine opaque.
+ *
+ * Ce que la structure declare ne touche jamais le profil directement : ses
+ * faits vivent en quarantaine dans `managed_player_declarations`, exactement
+ * comme player_club_links le fait pour le rattachement, jusqu'a ce que
+ * l'administration les examine. `allow write: if false` sur cette
+ * collection : tout passe par les callables d'ici.
+ */
+
+import {HttpsError, onCall} from "firebase-functions/v2/https";
+import * as logger from "firebase-functions/logger";
+import {isDeepStrictEqual} from "node:util";
+
+import {db, fieldValue} from "./firebase";
+import {
+  LOW_CPU_CALLABLE_OPTIONS,
+  assertAdminCaller,
+  getPlainObject,
+  getString,
+  isSafeDocumentId,
+  privateContactRef,
+  privateGuardianConsentRef,
+} from "./admin_account_support";
+import {resolveCallableAuth} from "./callable_auth";
+import {assertEnrollerCaller, readClubEnrollmentRight} from "./club_enrollment";
+import {sanitizeDeclaredFacts} from "./club_links";
+import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
+import {
+  isProfileCurrentlyVerified,
+  TRUST_SENSITIVE_PROFILE_FIELDS,
+} from "./admin_account_actions";
+import {
+  isBelowMinimumPlayerAge,
+  isUnderEighteen,
+  MINOR_CONSENT_POLICY_VERSION,
+  parseManagedBirthDate,
+  validateGuardianConsent,
+} from "./minor_consent";
+
+/** Collection de quarantaine des declarations de joueurs geres. */
+export const MANAGED_PLAYER_DECLARATIONS_COLLECTION =
+  "managed_player_declarations";
+
+/**
+ * Un club peut avoir au plus ce nombre de joueurs geres actifs a la fois.
+ * @param {FirebaseFirestore.Transaction} tx Transaction de declaration.
+ * @param {string} clubUid uid de la structure declarante.
+ * @param {Record<string, unknown>} clubData Document de la structure.
+ * @return {Promise<void>} Rien, ou une erreur si le plafond est atteint.
+ */
+async function assertUnderManagedPlayerLimit(
+  tx: FirebaseFirestore.Transaction,
+  clubUid: string,
+  clubData: Record<string, unknown>,
+): Promise<void> {
+  const limit = readClubEnrollmentRight(clubData).managedPlayerLimit;
+  if (limit <= 0) {
+    throw new HttpsError(
+      "permission-denied",
+      "Votre structure n'a pas de plafond de joueurs geres dans son accord " +
+        "avec Adfoot. Contactez Adfoot pour l'ouvrir.",
+    );
+  }
+  const countSnap = await tx.get(
+    db.collection("users")
+      .where("managedByClubUid", "==", clubUid)
+      .where("isManagedProfile", "==", true)
+      .where("managedPlayerArchived", "==", false)
+      .count(),
+  );
+  if (countSnap.data().count >= limit) {
+    throw new HttpsError(
+      "resource-exhausted",
+      `Le plafond de ${limit} joueur(s) gere(s) prevu par votre accord ` +
+        "avec Adfoot est atteint.",
+    );
+  }
+}
+
+/**
+ * Une structure declare un nouveau joueur sans compte propre.
+ *
+ * La date de naissance est requise ici et nulle part ailleurs dans ce
+ * fichier : c'est le seul moment ou elle est connue, et elle determine tout
+ * le reste (minorProfileApproved, authDisabled initial). Elle part dans le
+ * document prive de contact, au meme endroit que pour tout autre compte,
+ * pour que isMinorProfile soit correct des le premier instant plutot que
+ * suspendu a un trigger asynchrone.
+ */
+export const declareManagedPlayer = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await assertEnrollerCaller(request);
+    const clubUid = caller.isAdmin ?
+      getString(request.data, "clubUid") :
+      caller.clubUid;
+    if (!isSafeDocumentId(clubUid)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "clubUid est requis quand l'administration declare pour une structure.",
+      );
+    }
+
+    const nom = getString(request.data, "nom").trim().slice(0, 120);
+    if (!nom) {
+      throw new HttpsError("invalid-argument", "Le nom du joueur est requis.");
+    }
+
+    const birthDate = parseManagedBirthDate(
+      (request.data as Record<string, unknown> | undefined)?.["birthDate"],
+    );
+    if (!birthDate) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Une date de naissance valide est requise.",
+      );
+    }
+    if (isBelowMinimumPlayerAge(birthDate)) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Adfoot accueille les joueurs à partir de 13 ans.",
+      );
+    }
+    const isMinor = isUnderEighteen(birthDate);
+
+    const declaredFacts = sanitizeDeclaredFacts(
+      getPlainObject(request.data, "declaredFacts"),
+    );
+
+    const playerRef = db.collection("users").doc();
+    const declarationRef = db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
+      .doc();
+
+    await db.runTransaction(async (tx) => {
+      const club = await tx.get(db.collection("users").doc(clubUid));
+      if (!club.exists || club.get("role") !== "club" ||
+        club.get("authDisabled") === true) {
+        throw new HttpsError("permission-denied", "Structure indisponible.");
+      }
+      const clubData = club.data() ?? {};
+      if (!caller.isAdmin && !readClubEnrollmentRight(clubData).active) {
+        throw new HttpsError("permission-denied", "Habilitation inactive.");
+      }
+      await assertUnderManagedPlayerLimit(tx, clubUid, clubData);
+      // Jamais necessaire pour un uid que cette meme transaction vient de
+      // minter -- aucune video ni conversation ne peut encore le
+      // referencer -- mais appele quand meme : c'est le reflexe que toute
+      // autre mutation de ce depot applique sans distinguer les cas ou il
+      // ne peut rien trouver, et un code qui raisonne au cas par cas sur
+      // "ca ne peut pas arriver ici" est exactement celui qui casse au
+      // premier refactor. Voir provisionAccountCore,
+      // updateManagedAccountProfile.
+      const related = await readProfileAccess(tx, playerRef.id);
+
+      const stamp = fieldValue.serverTimestamp();
+      const playerProfile = {
+        uid: playerRef.id,
+        nom,
+        role: "joueur",
+        isManagedProfile: true,
+        managedByClubUid: clubUid,
+        managedPlayerArchived: false,
+        managedPlayerDeclaredUnderAgreementRef:
+          caller.enrollment?.agreementRef ?? null,
+        // Reserve pour une eventuelle conversion future vers un compte
+        // propre. Aucun code ne lit ce champ aujourd'hui.
+        futureAuthClaimUid: null,
+        createdByAdmin: true,
+        provisionedBy: {uid: clubUid, kind: "club"},
+        estActif: !isMinor,
+        authDisabled: isMinor,
+        emailVerified: true,
+        profilePublic: true,
+        allowMessages: false,
+        isMinorProfile: isMinor,
+        minorProfileApproved: false,
+        minorMediaConsentApproved: false,
+        profileSubmissionRequired: true,
+        followers: 0,
+        followings: 0,
+        followersList: [],
+        followingsList: [],
+        dateInscription: stamp,
+        dernierLogin: stamp,
+        updatedAt: stamp,
+      };
+      tx.set(playerRef, playerProfile);
+      writeProfileAccess(tx, playerRef.id, playerProfile, related);
+      tx.set(privateContactRef(playerRef.id), {birthDate});
+      tx.set(declarationRef, {
+        id: declarationRef.id,
+        managedPlayerUid: playerRef.id,
+        clubUid,
+        // Reference seule, pour que la structure retrouve qui est qui dans
+        // sa propre liste : elle ne peut pas relire users/{uid} (reserve a
+        // l'administration), et public_profiles/{uid} n'existe pas encore
+        // avant la premiere approbation. Deja ecrit sur le joueur lui-meme
+        // a la creation ; ce doublon ne nourrit jamais le profil.
+        managedPlayerNom: nom,
+        declaredFacts,
+        declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
+        status: "pending_review",
+        declaredAt: stamp,
+        declaredBy: caller.uid,
+        reviewedAt: null,
+        reviewedBy: null,
+        rejectionReason: null,
+        updatedAt: stamp,
+      });
+    });
+
+    logger.info("managed player declared", {
+      clubUid,
+      playerUid: playerRef.id,
+      declarationId: declarationRef.id,
+      isMinor,
+      byAdmin: caller.isAdmin,
+    });
+
+    return {
+      success: true,
+      code: "managed_player_declared",
+      message: "Joueur declare. Adfoot va examiner sa fiche.",
+      data: {
+        managedPlayerUid: playerRef.id,
+        declarationId: declarationRef.id,
+        status: "pending_review",
+      },
+    };
+  },
+);
+
+/**
+ * La structure corrige les faits sportifs d'un joueur qu'elle gere.
+ *
+ * Jamais une reecriture du document live : exactement la meme doctrine que
+ * pour le rattachement, une nouvelle declaration en attente d'examen. Ne
+ * touche pas a l'identite (nom, date de naissance), hors de portee de ce
+ * callable -- une correction d'identite change le statut mineur et doit
+ * rester un geste d'administration.
+ */
+export const submitManagedPlayerDeclaration = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const {uid: callerUid} = await resolveCallableAuth(request);
+    const playerUid = getString(request.data, "playerUid");
+    if (!isSafeDocumentId(playerUid)) {
+      throw new HttpsError("invalid-argument", "playerUid est requis.");
+    }
+
+    const declaredFacts = sanitizeDeclaredFacts(
+      getPlainObject(request.data, "declaredFacts"),
+    );
+    if (Object.keys(declaredFacts).length === 0) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Aucun fait sportif valide n'a ete fourni.",
+      );
+    }
+
+    const playerRef = db.collection("users").doc(playerUid);
+    const declarationRef = db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
+      .doc();
+
+    await db.runTransaction(async (tx) => {
+      const player = await tx.get(playerRef);
+      if (!player.exists || player.get("isManagedProfile") !== true) {
+        throw new HttpsError("not-found", "Joueur gere introuvable.");
+      }
+      if (player.get("managedByClubUid") !== callerUid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Ce joueur n'est pas gere par votre structure.",
+        );
+      }
+      if (player.get("managedPlayerArchived") === true) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Ce joueur n'est plus gere par votre structure.",
+        );
+      }
+      const pending = await tx.get(
+        db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
+          .where("managedPlayerUid", "==", playerUid)
+          .where("status", "==", "pending_review")
+          .limit(1),
+      );
+      if (!pending.empty) {
+        throw new HttpsError(
+          "already-exists",
+          "Une declaration est deja en attente d'examen pour ce joueur.",
+        );
+      }
+
+      const stamp = fieldValue.serverTimestamp();
+      tx.set(declarationRef, {
+        id: declarationRef.id,
+        managedPlayerUid: playerUid,
+        clubUid: callerUid,
+        managedPlayerNom: player.get("nom"),
+        declaredFacts,
+        declaredUnderAgreementRef:
+          player.get("managedPlayerDeclaredUnderAgreementRef") ?? null,
+        status: "pending_review",
+        declaredAt: stamp,
+        declaredBy: callerUid,
+        reviewedAt: null,
+        reviewedBy: null,
+        rejectionReason: null,
+        updatedAt: stamp,
+      });
+    });
+
+    logger.info("managed player declaration submitted", {
+      playerUid,
+      declarationId: declarationRef.id,
+      clubUid: callerUid,
+    });
+
+    return {
+      success: true,
+      code: "managed_player_declaration_submitted",
+      message: "Correction envoyee. Adfoot va l'examiner.",
+      data: {declarationId: declarationRef.id, status: "pending_review"},
+    };
+  },
+);
+
+/**
+ * L'administration examine une declaration : approuve ou refuse.
+ *
+ * Approuver fait exactement ce que confirmClubLink fait pour un joueur a
+ * compte -- publier les faits acceptes et valoir soumission du dossier --
+ * sauf qu'il n'y a personne d'autre pour le faire ici. Pour un mineur,
+ * approuver exige l'accord parental au meme format que partout ailleurs
+ * dans ce depot (validateGuardianConsent) : c'est le moment ou
+ * l'administration consigne que la structure, responsable de l'avoir
+ * obtenu par son accord signe, l'a effectivement obtenu -- jamais une
+ * simple case cochee dans la declaration elle-meme.
+ */
+export const reviewManagedPlayerDeclaration = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const adminUid = await assertAdminCaller(request);
+    const declarationId = getString(request.data, "declarationId");
+    if (!isSafeDocumentId(declarationId)) {
+      throw new HttpsError("invalid-argument", "declarationId est requis.");
+    }
+    const payload = (request.data ?? {}) as Record<string, unknown>;
+    const decision = payload["decision"];
+    if (decision !== "approve" && decision !== "reject") {
+      throw new HttpsError(
+        "invalid-argument",
+        "decision doit etre 'approve' ou 'reject'.",
+      );
+    }
+    const rejectionReason = getString(request.data, "rejectionReason")
+      .trim().slice(0, 500);
+    if (decision === "reject" && !rejectionReason) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Un motif est requis pour refuser une declaration.",
+      );
+    }
+
+    const declarationRef = db
+      .collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
+      .doc(declarationId);
+
+    const result = await db.runTransaction(async (tx) => {
+      const declarationSnap = await tx.get(declarationRef);
+      if (!declarationSnap.exists) {
+        throw new HttpsError("not-found", "Declaration introuvable.");
+      }
+      const declaration = declarationSnap.data() ?? {};
+      if (declaration["status"] !== "pending_review") {
+        throw new HttpsError(
+          "failed-precondition",
+          "Cette declaration a deja ete examinee.",
+        );
+      }
+      const playerUid = String(declaration["managedPlayerUid"] ?? "");
+      const playerRef = db.collection("users").doc(playerUid);
+      const playerSnap = await tx.get(playerRef);
+      if (!playerSnap.exists || playerSnap.get("isManagedProfile") !== true) {
+        throw new HttpsError("failed-precondition", "Joueur gere introuvable.");
+      }
+      const playerData = playerSnap.data() ?? {};
+      const isFirstDecision = playerData["profileSubmittedAt"] == null;
+      const stamp = fieldValue.serverTimestamp();
+
+      if (decision === "reject") {
+        tx.update(declarationRef, {
+          status: "rejected",
+          reviewedAt: stamp,
+          reviewedBy: adminUid,
+          rejectionReason,
+          updatedAt: stamp,
+        });
+        if (isFirstDecision) {
+          tx.update(playerRef, {
+            profileVerificationStatus: "rejected",
+            profileVerificationUpdatedAt: stamp,
+            profileVerificationUpdatedBy: adminUid,
+            updatedAt: stamp,
+          });
+        }
+        return {status: "rejected" as const, playerUid};
+      }
+
+      // Lu avant toute mutation : seule l'approbation d'un mineur peut
+      // changer authDisabled/estActif (voir plus bas), et seulement a la
+      // toute premiere decision -- mais le lire ici plutot que de
+      // raisonner au cas par cas garde cette fonction correcte si cette
+      // logique evolue un jour. Les corrections ulterieures ne touchent
+      // que des faits sportifs, hors criteres de publicVideoAudience.
+      const related = await readProfileAccess(tx, playerUid);
+
+      const declaredFacts = sanitizeDeclaredFacts(declaration["declaredFacts"]);
+      const isMinor = playerData["isMinorProfile"] === true;
+      const guardianAlreadyApproved =
+        playerData["minorProfileApproved"] === true;
+      const guardianConsent = isMinor && !guardianAlreadyApproved ?
+        validateGuardianConsent(payload["guardianConsent"]) :
+        null;
+
+      const verifiedBefore = isProfileCurrentlyVerified(playerData);
+      const factsChanged = Object.entries(declaredFacts).some(([key, value]) =>
+        !isDeepStrictEqual(playerData[key], value));
+
+      const updates: Record<string, unknown> = {
+        ...declaredFacts,
+        updatedAt: stamp,
+      };
+      if (isFirstDecision) {
+        updates["profileSubmissionRequired"] = false;
+        updates["profileSubmittedAt"] = stamp;
+        if (!isMinor) updates["profileVerificationStatus"] = "unverified";
+      }
+      if (guardianConsent) {
+        updates["minorProfileApproved"] = true;
+        updates["minorMediaConsentApproved"] = guardianConsent.mediaAllowed;
+        updates["authDisabled"] = false;
+        updates["estActif"] = true;
+      }
+      if (
+        factsChanged && verifiedBefore &&
+        Object.keys(declaredFacts).some((key) =>
+          TRUST_SENSITIVE_PROFILE_FIELDS.includes(key))
+      ) {
+        updates["profileVerified"] = false;
+        updates["profileVerificationStatus"] = "pending";
+        updates["profileVerificationUpdatedAt"] = stamp;
+        updates["profileVerificationUpdatedBy"] = adminUid;
+        updates["profileVerificationInvalidatedAt"] = stamp;
+        updates["profileVerificationInvalidatedBy"] = adminUid;
+        updates["profileVerificationInvalidationReason"] =
+          "profile_updated_by_admin";
+      }
+
+      tx.update(playerRef, updates);
+      writeProfileAccess(tx, playerUid, {...playerData, ...updates}, related);
+      tx.update(declarationRef, {
+        status: "approved",
+        reviewedAt: stamp,
+        reviewedBy: adminUid,
+        updatedAt: stamp,
+      });
+      if (guardianConsent) {
+        tx.set(privateGuardianConsentRef(playerUid), {
+          ...guardianConsent,
+          status: "admin_recorded",
+          consentScope: {
+            footballProfileVisibleToVerifiedRecruiters: true,
+            contactMediatedByAdmin: true,
+            mediaAllowed: guardianConsent.mediaAllowed,
+          },
+          recordedByAdminUid: adminUid,
+          recordedAt: stamp,
+          policyVersion: MINOR_CONSENT_POLICY_VERSION,
+        }, {merge: true});
+      }
+      return {status: "approved" as const, playerUid};
+    });
+
+    logger.info("managed player declaration reviewed", {
+      declarationId,
+      adminUid,
+      ...result,
+    });
+
+    return {
+      success: true,
+      code: result.status === "approved" ?
+        "managed_player_declaration_approved" :
+        "managed_player_declaration_rejected",
+      message: result.status === "approved" ?
+        "Declaration approuvee. Le joueur est visible comme les autres." :
+        "Declaration refusee.",
+      data: result,
+    };
+  },
+);
+
+/**
+ * Met fin a la gestion d'un joueur par sa structure.
+ *
+ * La structure le fait quand le joueur part, l'administration en cas de
+ * litige. Contrairement a endClubLink, aucune reciprocite n'est possible :
+ * il n'y a personne d'autre qui pourrait s'y opposer. Le document reste --
+ * l'historique est conserve -- mais il repasse par le meme mecanisme que
+ * tout compte desactive (authDisabled), donc il disparait de la recherche
+ * et des favoris exactement comme un compte reel qu'on desactiverait, et
+ * libere la place qu'il occupait sur le plafond de la structure.
+ */
+export const archiveManagedPlayer = onCall(
+  LOW_CPU_CALLABLE_OPTIONS,
+  async (request) => {
+    const {uid: callerUid, token} = await resolveCallableAuth(request);
+    const playerUid = getString(request.data, "playerUid");
+    if (!isSafeDocumentId(playerUid)) {
+      throw new HttpsError("invalid-argument", "playerUid est requis.");
+    }
+    const claims = token as Record<string, unknown> | null;
+    const isAdmin = claims?.["admin"] === true ||
+      claims?.["platformAdmin"] === true ||
+      claims?.["superAdmin"] === true;
+
+    const playerRef = db.collection("users").doc(playerUid);
+    await db.runTransaction(async (tx) => {
+      const player = await tx.get(playerRef);
+      if (!player.exists || player.get("isManagedProfile") !== true) {
+        throw new HttpsError("not-found", "Joueur gere introuvable.");
+      }
+      if (!isAdmin && player.get("managedByClubUid") !== callerUid) {
+        throw new HttpsError(
+          "permission-denied",
+          "Seule la structure qui gere ce joueur, ou Adfoot, peut y mettre " +
+            "fin.",
+        );
+      }
+      if (player.get("managedPlayerArchived") === true) return;
+
+      // Sans ceci, la structure continuerait de voir "Corriger" et
+      // "Ajouter une video" sur une fiche qu'elle vient elle-meme de
+      // retirer : managed_player_declarations est tout ce qu'elle peut
+      // relire (users/{uid} lui est ferme), et rien n'y signalait jusqu'ici
+      // qu'un joueur avait ete archive. Un mirroir, pas une reecriture des
+      // faits ou du statut d'examen : ce que la declaration dit rester
+      // vrai historiquement, seul l'etat courant du joueur change.
+      const latestDeclaration = await tx.get(
+        db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
+          .where("managedPlayerUid", "==", playerUid)
+          .orderBy("declaredAt", "desc")
+          .limit(1),
+      );
+
+      // Sans ceci, les videos deja publiees de ce joueur restent visibles
+      // dans le fil public indefiniment : rien d'autre ne les retouche une
+      // fois son profil desactive -- syncVideoAudience ne se declenche que
+      // sur une ecriture du document video lui-meme, jamais sur celle de
+      // son proprietaire. Meme geste que disableManagedAccountAuth.
+      const related = await readProfileAccess(tx, playerUid);
+      const updates = {
+        managedPlayerArchived: true,
+        managedPlayerArchivedAt: fieldValue.serverTimestamp(),
+        managedPlayerArchivedBy: callerUid,
+        authDisabled: true,
+        estActif: false,
+        updatedAt: fieldValue.serverTimestamp(),
+      };
+      tx.update(playerRef, updates);
+      writeProfileAccess(
+        tx, playerUid, {...player.data(), ...updates}, related,
+      );
+      if (!latestDeclaration.empty) {
+        tx.update(latestDeclaration.docs[0].ref, {
+          managedPlayerArchived: true,
+          updatedAt: fieldValue.serverTimestamp(),
+        });
+      }
+    });
+
+    logger.info("managed player archived", {playerUid, by: callerUid, isAdmin});
+
+    return {
+      success: true,
+      code: "managed_player_archived",
+      message: "Joueur retire de la gestion de la structure.",
+      data: {playerUid},
+    };
+  },
+);

@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {checkManagedProfiles} from './managed-profile.integration.mjs';
 import {checkClubEnrollment} from './club-enrollment.integration.mjs';
+import {checkManagedPlayers} from './managed-players.integration.mjs';
 import {
   initializeTestEnvironment,
   assertSucceeds,
@@ -226,8 +227,14 @@ await check('un dossier jamais soumis ne produit aucune projection', 'allow', as
   });
   await syncPublicProfile(uid);
   await env.withSecurityRulesDisabled(async (ctx) => {
+    // Un dossier jamais soumis n'est plus un document absent : il porte un
+    // tombstone minimal avec la raison (voir withheldProjection() dans
+    // functions/src/public_profile_projection.ts), sans aucun champ factuel.
     const projection = await getDoc(doc(ctx.firestore(), 'public_profiles', uid));
-    assert.equal(projection.exists(), false);
+    assert.equal(projection.exists(), true);
+    assert.equal(projection.get('profileState'), 'withheld');
+    assert.equal(projection.get('profileWithholdReason'), 'not_submitted');
+    assert.equal(projection.get('nom'), undefined);
   });
 });
 
@@ -1802,6 +1809,7 @@ await check('un utilisateur bloque ne peut pas creer de contact_intake vers le b
 
 await checkManagedProfiles(check);
 await checkClubEnrollment(check);
+await checkManagedPlayers(check);
 
 let failed = 0;
 console.log('');

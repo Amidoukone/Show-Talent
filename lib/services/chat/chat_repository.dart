@@ -253,9 +253,17 @@ class ChatRepository {
     required String contactReason,
     required String introMessage,
   }) async {
-    if (otherUser.isMinorProfile) {
+    // Un joueur gere n'a personne pour repondre, mineur ou pas : meme
+    // chemin medie que le contact d'un mineur, jamais de conversation
+    // directe. Voir targetIsManagedProfile() dans firestore.rules, qui
+    // impose la meme condition cote serveur.
+    if (otherUser.isMinorProfile || otherUser.isManagedProfile) {
       if (!currentUser.isVerifiedRecruiter) {
-        throw StateError('Seuls les recruteurs vérifiés peuvent contacter un mineur.');
+        throw StateError(
+          otherUser.isMinorProfile
+              ? 'Seuls les recruteurs vérifiés peuvent contacter un mineur.'
+              : 'Seuls les recruteurs vérifiés peuvent contacter un joueur géré par une structure.',
+        );
       }
       final intake = await _createMediatedMinorContactIntake(
         currentUser: currentUser,

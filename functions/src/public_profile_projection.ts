@@ -337,7 +337,7 @@ export type ProfileWithholdReason =
  * @param {string} [role] Public role, when known.
  * @return {FirebaseFirestore.DocumentData} Tombstone projection.
  */
-function withheldProjection(
+export function withheldProjection(
   uid: string,
   reason: ProfileWithholdReason,
   role?: string,
@@ -415,6 +415,7 @@ export function buildPublicProfileProjection(
       role: "joueur",
       profilePublic: true,
       isMinorProfile: true,
+      isManagedProfile: source.isManagedProfile === true,
       minorMediaConsentApproved: minorMediaAllowed,
       allowMessages: false,
       profileVerified: false,
@@ -466,6 +467,11 @@ export function buildPublicProfileProjection(
   for (const field of DIRECTORY_FIELDS) copyField(source, projection, field);
   projection.emailVerified = source.emailVerified === true;
   projection.isMinorProfile = false;
+  // Pilote, cote mobile, le basculement vers le contact medie
+  // (contact_intakes) plutot qu une messagerie directe : voir
+  // targetIsManagedProfile() dans firestore.rules et son usage dans
+  // chat_repository.dart.
+  projection.isManagedProfile = source.isManagedProfile === true;
 
   const isPublic = source.profilePublic !== false;
   projection.profilePublic = isPublic;

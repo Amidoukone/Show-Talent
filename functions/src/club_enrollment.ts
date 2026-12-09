@@ -87,6 +87,15 @@ export type ClubEnrollmentState = {
   agreementRef: string | null;
   /** Terme de l'habilitation. */
   validUntil: Date | null;
+  /**
+   * Plafond de joueurs geres (sans compte) que ce club peut declarer.
+   *
+   * Distinct du droit d'enroler lui-meme : voir le commentaire de
+   * parseManagedPlayerLimit dans admin_account_actions.ts. Zero par defaut,
+   * y compris pour un club habilite de longue date avant que ce plafond
+   * n'existe -- la capacite est additive, jamais retroactive.
+   */
+  managedPlayerLimit: number;
 };
 
 /**
@@ -137,6 +146,7 @@ export function readClubEnrollmentRight(
       active: false,
       agreementRef: null,
       validUntil: null,
+      managedPlayerLimit: 0,
     };
   }
 
@@ -148,6 +158,10 @@ export function readClubEnrollmentRight(
       agreementRefRaw :
       null;
   const expired = validUntil == null || validUntil.getTime() <= now.getTime();
+  const rawLimit = Number(record["managedPlayerLimit"]);
+  const managedPlayerLimit = Number.isFinite(rawLimit) && rawLimit > 0 ?
+    Math.floor(rawLimit) :
+    0;
 
   return {
     granted: true,
@@ -155,6 +169,7 @@ export function readClubEnrollmentRight(
     active: !expired,
     agreementRef,
     validUntil,
+    managedPlayerLimit,
   };
 }
 

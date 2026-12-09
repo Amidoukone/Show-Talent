@@ -199,6 +199,17 @@ class AppUser {
   bool minorProfileApproved;
   bool minorMediaConsentApproved;
 
+  /// Si ce joueur est declare et pilote par une structure (club, academie,
+  /// centre de formation), sans compte Firebase Auth propre. Pilote le
+  /// basculement vers le contact medie cote mobile -- voir
+  /// chat_repository.dart et targetIsManagedProfile() dans firestore.rules.
+  bool isManagedProfile;
+
+  /// Reserve pour une eventuelle conversion future d'un joueur gere vers un
+  /// compte propre. Aucun code ne le lit aujourd'hui -- voir le CLAUDE.md
+  /// de ce depot sur la conception du chantier "joueurs geres".
+  String? futureAuthClaimUid;
+
   // =========================
   // Documents
   // =========================
@@ -352,6 +363,8 @@ class AppUser {
     this.isMinorProfile = false,
     this.minorProfileApproved = false,
     this.minorMediaConsentApproved = false,
+    this.isManagedProfile = false,
+    this.futureAuthClaimUid,
 
     // CGU
     this.acceptedTermsVersion,
@@ -585,6 +598,8 @@ class AppUser {
       isMinorProfile: map['isMinorProfile'] == true,
       minorProfileApproved: map['minorProfileApproved'] == true,
       minorMediaConsentApproved: map['minorMediaConsentApproved'] == true,
+      isManagedProfile: map['isManagedProfile'] == true,
+      futureAuthClaimUid: map['futureAuthClaimUid'] as String?,
     );
   }
 

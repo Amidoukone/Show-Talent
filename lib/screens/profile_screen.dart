@@ -40,6 +40,7 @@ import 'package:adfoot/utils/country_codes.dart';
 import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:adfoot/screens/club_squad_screen.dart';
+import 'package:adfoot/screens/club/managed_players_screen.dart';
 import 'package:adfoot/screens/favorites_screen.dart';
 import 'package:adfoot/widgets/club_link_pending_notice.dart';
 import 'package:adfoot/widgets/club_active_link_notice.dart';
@@ -530,6 +531,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
 
+                  // Les joueurs geres n'ont pas de compte propre, donc pas
+                  // de fiche a rattacher : un second bouton, et non un
+                  // onglet de l'effectif ci-dessus, qui ne liste que des
+                  // rattachements. Affiche a tout club, habilite ou non au
+                  // plafond de joueurs geres -- l'ecran dit lui-meme ce qui
+                  // manque, meme philosophie que le bouton juste au-dessus.
+                  if (isOwnProfile && user.isClub)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: AdButton(
+                          label: l10n.managedPlayersTitle,
+                          leading: Icons.person_add_outlined,
+                          kind: AdButtonKind.tonal,
+                          onPressed: () => unawaited(
+                            Get.to(() => ManagedPlayersScreen(clubUid: user.uid)),
+                          ),
+                        ),
+                      ),
+                    ),
+
                   if (!isOwnProfile)
                     SliverToBoxAdapter(
                       child: Padding(
@@ -840,15 +862,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
     // La regle Firestore est l'autorite et refuserait de toute facon. Ce
     // controle-ci evite de proposer une action vouee a echouer, ce qui se lit
     // comme un bogue et non comme une regle.
+    // Un joueur gere emprunte la meme porte "mediatisee" qu'un mineur :
+    // personne pour repondre directement, donc le meme recruteur-verifie
+    // exige. Parametre nomme pour le mineur, reutilise tel quel plutot que
+    // de faire bouger les quatre autres appelants de ce service.
     if (!MessagingPolicyService().cached.canRequestProfileContact(
       user.uid,
       senderUid: currentUser.uid,
-      targetIsMinor: user.isMinorProfile,
+      targetIsMinor: user.isMinorProfile || user.isManagedProfile,
       senderIsVerifiedRecruiter: currentUser.isVerifiedRecruiter,
     )) {
       return false;
     }
-    if (user.isMinorProfile) return true;
+    if (user.isMinorProfile || user.isManagedProfile) return true;
     return currentUser.allowMessages && user.allowMessages;
   }
 
@@ -869,7 +895,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!policy.canRequestProfileContact(
       user.uid,
       senderUid: currentUser.uid,
-      targetIsMinor: user.isMinorProfile,
+      targetIsMinor: user.isMinorProfile || user.isManagedProfile,
       senderIsVerifiedRecruiter: currentUser.isVerifiedRecruiter,
     )) {
       AdFeedback.info(
@@ -910,7 +936,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     setState(() => _isMessageActionLoading = true);
     try {
       await MessagingPolicyService().fetch();
-      final existingConversationId = user.isMinorProfile
+      final existingConversationId = (user.isMinorProfile || user.isManagedProfile)
           ? null
           : await _chatController.findExistingConversationId(
               currentUserId: currentUserId,
@@ -973,9 +999,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         );
       }
 
-      // Minor contact requests are held for the agency; no conversation or
-      // private message is opened until the admin-mediated process permits it.
-      if (user.isMinorProfile) return;
+      // Minor and managed-player contact requests are held for the agency;
+      // no conversation or private message is opened until the
+      // admin-mediated process permits it.
+      if (user.isMinorProfile || user.isManagedProfile) return;
 
       if (conversationId.isEmpty) {
         AdFeedback.error(

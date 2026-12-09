@@ -1332,6 +1332,15 @@ export {
   // repond ici, et adminSetVideoStatus refuse de publier sans sa reponse.
   respondToClubVideo,
 } from "./club_links";
+// Joueurs geres : sans compte propre, entierement pilotes par leur
+// structure. Aucune ecriture cliente sur managed_player_declarations : voir
+// managed_players.ts.
+export {
+  declareManagedPlayer,
+  submitManagedPlayerDeclaration,
+  reviewManagedPlayerDeclaration,
+  archiveManagedPlayer,
+} from "./managed_players";
 // Le statut contractuel publie sur piece approuvee. Le joueur depose,
 // l'administration examine, la purge detruit au terme de conservation.
 // Aucune ecriture cliente sur `contractStatusProof` : voir

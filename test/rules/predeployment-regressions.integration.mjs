@@ -21,6 +21,7 @@ const uploads = require('../../functions/lib/upload_session.js');
 const content = require('../../functions/lib/admin_content_actions.js');
 const accounts = require('../../functions/lib/admin_account_actions.js');
 const managed = require('../../functions/lib/managed_accounts.js');
+const managedPlayers = require('../../functions/lib/managed_players.js');
 const originalPurgeMinorMedia = accounts.purgeMinorPublicMedia;
 const email = require('../../functions/lib/email_delivery.js');
 const projection = require('../../functions/lib/public_profile_projection.js');
@@ -337,7 +338,11 @@ try {
     assert.equal(created.profileSubmissionRequired, true);
     assert.equal(projection.shouldGrandfatherSubmission(created, new Date(Date.now() + 86400000)), false);
     await projection.syncPublicProfile(uid);
-    assert.equal((await db.collection('public_profiles').doc(uid).get()).exists, false);
+    // Withheld, not absent: see withheldProjection() in
+    // functions/src/public_profile_projection.ts.
+    const withheld = await db.collection('public_profiles').doc(uid).get();
+    assert.equal(withheld.exists, true);
+    assert.equal(withheld.get('profileWithholdReason'), 'not_submitted');
   });
 
   await check('R20', 'An existing historical projection survives the first new-backend write', async () => {
@@ -499,7 +504,11 @@ try {
     try {
       await accounts.disableManagedAccountAuth.run(request('audit-admin',{uid},true));
       assert.equal((await videos.doc(uid).get()).get('publicFeedVisible'),false);
-      assert.equal((await db.collection('public_profiles').doc(uid).get()).exists,false);
+      // Un adulte desactive est withheld, pas absent (voir
+      // withheldProjection() dans public_profile_projection.ts).
+      const disabledProjection = await db.collection('public_profiles').doc(uid).get();
+      assert.equal(disabledProjection.exists,true);
+      assert.equal(disabledProjection.get('profileWithholdReason'),'account_disabled');
       await accounts.enableManagedAccountAuth.run(request('audit-admin',{uid},true));
       assert.equal((await videos.doc(uid).get()).get('publicFeedVisible'),true);
     } finally { stub.mock.restore(); }
@@ -1800,7 +1809,11 @@ try {
     }, true));
     const visible = async () => {
       await projection.syncPublicProfile(uid);
-      return (await db.collection('public_profiles').doc(uid).get()).exists;
+      // A withheld profile is still a document now (see withheldProjection()
+      // in functions/src/public_profile_projection.ts) -- what this test
+      // actually asks is whether the real, published projection is there.
+      return (await db.collection('public_profiles').doc(uid).get())
+        .get('profileState') === 'published';
     };
     await submit();
     assert.equal(await visible(), false);
@@ -1846,6 +1859,70 @@ try {
     const current = await users.doc(uid).get();
     assert.equal(current.exists, true);
     assert.equal(current.get('authDisabled'), false);
+  });
+  await check('R95', 'Deleting a managed player also deletes their own declarations', async () => {
+    const clubUid = 'pass-managed-solo-club';
+    await users.doc(clubUid).set(base(clubUid, 'club', {
+      clubEnrollment: {validUntil: future, agreementRef: 'AUDIT', managedPlayerLimit: 5},
+    }));
+    const declared = await managedPlayers.declareManagedPlayer.run(request(clubUid, {
+      nom: 'Joueur solo', birthDate: '1999-01-01',
+      declaredFacts: {positionCodes: ['ST']},
+    }));
+    const {managedPlayerUid, declarationId} = declared.data;
+    const getStub = mock.method(auth, 'getUser', async () => {
+      const error = new Error('no user'); error.code = 'auth/user-not-found'; throw error;
+    });
+    const deleteStub = mock.method(auth, 'deleteUser', async () => {
+      const error = new Error('no user'); error.code = 'auth/user-not-found'; throw error;
+    });
+    try {
+      await accounts.deleteManagedAccount.run(request('audit-admin', {uid: managedPlayerUid}, true));
+    } finally { getStub.mock.restore(); deleteStub.mock.restore(); }
+    assert.equal((await users.doc(managedPlayerUid).get()).exists, false);
+    assert.equal(
+      (await db.collection('managed_player_declarations').doc(declarationId).get()).exists,
+      false,
+      'the deleted managed player declaration must not survive',
+    );
+  });
+  await check('R96', 'Deleting the owning club archives, rather than orphans, its remaining managed players', async () => {
+    const clubUid = 'pass-managed-closing-club';
+    await users.doc(clubUid).set(base(clubUid, 'club', {
+      clubEnrollment: {validUntil: future, agreementRef: 'AUDIT', managedPlayerLimit: 5},
+    }));
+    const declared = await managedPlayers.declareManagedPlayer.run(request(clubUid, {
+      nom: 'Joueur restant', birthDate: '1999-01-01',
+      declaredFacts: {positionCodes: ['ST']},
+    }));
+    const {managedPlayerUid, declarationId} = declared.data;
+    await videos.doc('pass-managed-closing-video').set({
+      uid: managedPlayerUid, playerUid: managedPlayerUid, status: 'ready', publicFeedVisible: true,
+    });
+    const getStub = mock.method(auth, 'getUser', async () => {
+      const error = new Error('no user'); error.code = 'auth/user-not-found'; throw error;
+    });
+    const deleteStub = mock.method(auth, 'deleteUser', async () => {
+      const error = new Error('no user'); error.code = 'auth/user-not-found'; throw error;
+    });
+    try {
+      await accounts.deleteManagedAccount.run(request('audit-admin', {uid: clubUid}, true));
+    } finally { getStub.mock.restore(); deleteStub.mock.restore(); }
+
+    const player = await users.doc(managedPlayerUid).get();
+    assert.equal(player.exists, true, 'the managed player stays a record after its club closes');
+    assert.equal(player.get('managedPlayerArchived'), true);
+    assert.equal(player.get('authDisabled'), true);
+    assert.equal(player.get('estActif'), false);
+    assert.equal(
+      (await videos.doc('pass-managed-closing-video').get()).get('publicFeedVisible'),
+      false,
+    );
+    assert.equal(
+      (await db.collection('managed_player_declarations').doc(declarationId).get()).exists,
+      true,
+      'the declaration history itself is kept',
+    );
   });
 } finally {
   for (const stub of stubs) stub.mock.restore();

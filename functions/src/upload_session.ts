@@ -17,6 +17,7 @@ import {
   LINK_STATUS,
   readClubEnrollmentRight,
 } from "./club_enrollment";
+import {hasSubmittedProfileForReview} from "./public_profile_projection";
 const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png"] as const;
 type AllowedImageType = (typeof ALLOWED_IMAGE_TYPES)[number];
 const VIDEO_UPLOADS_ENABLED = process.env.VIDEO_UPLOADS_ENABLED !== "false";
@@ -351,6 +352,16 @@ type UploadSubject = {
   subjectUid: string;
   /** uid du club deposant, null quand le joueur depose lui-meme. */
   clubUid: string | null;
+  /**
+   * Si cette video attend le consentement du sujet avant publication.
+   *
+   * Faux pour un depot sur soi-meme (rien a consentir), et pour un joueur
+   * gere (personne pour consentir -- sa structure en est l unique titulaire,
+   * et la validation admin de sa fiche en tient lieu). Vrai seulement pour
+   * le cas historique : un club depose sur un joueur a compte, dont le
+   * rattachement est confirme.
+   */
+  requiresPlayerConsent: boolean;
 };
 
 /**
@@ -374,7 +385,7 @@ async function resolveUploadSubject(
   const raw = (data as Record<string, unknown> | undefined)?.["playerUid"];
   const playerUid = typeof raw === "string" ? raw.trim() : "";
   if (!playerUid || playerUid === callerUid) {
-    return {subjectUid: callerUid, clubUid: null};
+    return {subjectUid: callerUid, clubUid: null, requiresPlayerConsent: false};
   }
 
   const clubSnap = await db.collection("users").doc(callerUid).get();
@@ -393,6 +404,24 @@ async function resolveUploadSubject(
     );
   }
 
+  // Un joueur gere n a personne pour confirmer un rattachement : sa
+  // structure en est l unique titulaire, de facon directe et exclusive, et
+  // aucun player_club_links n existe pour lui.
+  const playerSnap = await db.collection("users").doc(playerUid).get();
+  if (playerSnap.get("isManagedProfile") === true) {
+    if (playerSnap.get("managedByClubUid") !== callerUid) {
+      throw new HttpsError(
+        "permission-denied",
+        "Ce joueur gere n est pas rattache a votre structure.",
+      );
+    }
+    return {
+      subjectUid: playerUid,
+      clubUid: callerUid,
+      requiresPlayerConsent: false,
+    };
+  }
+
   const link = await db
     .collection(CLUB_LINKS_COLLECTION)
     .where("clubUid", "==", callerUid)
@@ -408,7 +437,7 @@ async function resolveUploadSubject(
     );
   }
 
-  return {subjectUid: playerUid, clubUid: callerUid};
+  return {subjectUid: playerUid, clubUid: callerUid, requiresPlayerConsent: true};
 }
 
 async function assertUploadCallerEligible(
@@ -510,6 +539,17 @@ async function assertTransactionalUploadEligibility(
         subject.get("minorMediaConsentApproved") !== true ||
         subject.get("minorMediaPurgePending") === true))) {
     throw new HttpsError("permission-denied", "Profil joueur indisponible.");
+  }
+  if (clubUid && subject.get("isManagedProfile") === true) {
+    const club = await transaction.get(db.collection("users").doc(clubUid));
+    if (subject.get("managedByClubUid") !== clubUid || !club.exists ||
+      club.get("role") !== ENROLLER_ROLE || club.get("authDisabled") === true ||
+      !readClubEnrollmentRight(club.data()).active ||
+      !hasSubmittedProfileForReview(subject.data() ?? {})) {
+      throw new HttpsError("failed-precondition",
+        "Ce joueur gere n'est pas encore valide, ou l'habilitation a change.");
+    }
+    return;
   }
   if (clubUid) {
     const club = await transaction.get(db.collection("users").doc(clubUid));
@@ -880,7 +920,8 @@ export const createUploadSession = onCall(
     const data = (request.data as Record<string, unknown>) ?? {};
     // Le sujet se resout avant l eligibilite : les controles de protection
     // portent sur lui, pas sur le compte qui depose.
-    const {subjectUid, clubUid} = await resolveUploadSubject(uid, data);
+    const {subjectUid, clubUid, requiresPlayerConsent} =
+      await resolveUploadSubject(uid, data);
     await assertUploadCallerEligible(
       uid,
       token ?? undefined,
@@ -979,11 +1020,15 @@ export const createUploadSession = onCall(
           ...(clubUid ? {
             playerUid: subjectUid,
             uploadedByClubUid: clubUid,
-            // Une video deposee par un club ne vaut pas consentement du
-            // joueur. Elle attend le sien avant toute publication, et
-            // adminSetVideoStatus refuse de la publier sans.
-            playerConsentRequired: true,
-            playerConsentAt: null,
+            // Une video deposee par un club sur un joueur a compte ne vaut
+            // pas consentement du joueur : elle attend le sien avant toute
+            // publication, et adminSetVideoStatus refuse de la publier
+            // sans. Un joueur gere n a personne pour consentir -- voir
+            // requiresPlayerConsent sur UploadSubject.
+            ...(requiresPlayerConsent ? {
+              playerConsentRequired: true,
+              playerConsentAt: null,
+            } : {}),
           } : {}),
           storagePath,
           thumbnailPath,
