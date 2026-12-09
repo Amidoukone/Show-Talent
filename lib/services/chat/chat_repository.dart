@@ -265,7 +265,7 @@ class ChatRepository {
               : 'Seuls les recruteurs vérifiés peuvent contacter un joueur géré par une structure.',
         );
       }
-      final intake = await _createMediatedMinorContactIntake(
+      final intake = await _createMediatedContactIntake(
         currentUser: currentUser,
         otherUser: otherUser,
         context: context,
@@ -287,6 +287,29 @@ class ChatRepository {
       title: context.title,
       sourceLabel: context.sourceLabel,
     );
+
+    // La regle Firestore sur `conversations` (conversationPairIsAllowed)
+    // refuse desormais toute paire ou aucun des deux cotes n'est le
+    // support : ecrire la conversation directe plus bas serait rejetee.
+    // Le contact_intake garde le vrai destinataire -- c'est lui qui rend la
+    // demande exploitable par le suivi agence -- mais le fil de discussion
+    // ouvert est celui avec le support, exactement comme
+    // ConversationsScreen._newConversation le fait deja pour une nouvelle
+    // conversation.
+    final policy = await MessagingPolicyService().fetch(firestore: _firestore);
+    if (policy.mediatedOnly &&
+        !policy.isSupport(otherUser.uid) &&
+        !policy.isSupport(currentUser.uid)) {
+      return _startMediatedGuidedConversation(
+        currentUser: currentUser,
+        otherUser: otherUser,
+        context: normalizedContext,
+        contactReason: normalizedReason,
+        introMessage: normalizedIntro,
+        supportUid: policy.supportUid,
+      );
+    }
+
     final conversationId = buildConversationId(currentUser.uid, otherUser.uid);
     final conversationRef = _conversationsCollection.doc(conversationId);
     final ids = <String>[currentUser.uid, otherUser.uid]..sort();
@@ -397,12 +420,116 @@ class ChatRepository {
     }
   }
 
-  Future<ContactIntake> _createMediatedMinorContactIntake({
+  /// Route une demande de mise en relation vers Adfoot Support.
+  ///
+  /// Appele quand la messagerie est mediatisee et qu'aucun des deux comptes
+  /// n'est le support : la branche ordinaire de [startGuidedConversation]
+  /// ecrirait une conversation directe que `conversationPairIsAllowed`
+  /// refuserait desormais.
+  Future<GuidedConversationStartResult> _startMediatedGuidedConversation({
     required AppUser currentUser,
     required AppUser otherUser,
     required ContactContext context,
     required String contactReason,
     required String introMessage,
+    required String? supportUid,
+  }) async {
+    // Aucun compte de support nomme : la mediation ferme alors toute
+    // messagerie (voir MessagingConfig.closesAllMessaging cote admin), donc
+    // il n'y a nulle part ou router. La demande reste consignee pour le
+    // suivi agence, sans conversation -- meme forme que pour un mineur.
+    //
+    // `supportUid == currentUser.uid` n'a pas besoin d'etre teste ici : le
+    // seul appelant (startGuidedConversation) n'atteint cette methode qu'une
+    // fois `!policy.isSupport(currentUser.uid)` deja verifie.
+    if (supportUid == null) {
+      final intake = await _createMediatedContactIntake(
+        currentUser: currentUser,
+        otherUser: otherUser,
+        context: context,
+        contactReason: contactReason,
+        introMessage: introMessage,
+      );
+      return GuidedConversationStartResult(
+        conversationId: '',
+        conversationCreated: false,
+        contactIntake: intake,
+      );
+    }
+
+    // Verifie avant tout envoi, comme la branche ordinaire : un requerant en
+    // cooldown ne doit recevoir aucun effet de bord -- ni conversation, ni
+    // message -- la seule verification interne a _createMediatedContactIntake
+    // tomberait trop tard, une fois le message deja livre au support.
+    await _assertContactIntakeCooldownReady(currentUser.uid);
+
+    // Nom resolu au cas ou cette conversation support n'existe pas encore
+    // -- ConversationsScreen._newConversation le fait deja de la meme
+    // facon avant d'appeler ce meme createOrGetConversation.
+    String? supportName;
+    try {
+      final supportDoc = await _usersCollection.doc(supportUid).get();
+      supportName = supportDoc.data()?['nom']?.toString();
+    } catch (_) {
+      // Non bloquant : _buildParticipantNames omet simplement l'entree.
+    }
+
+    final conversationId = await createOrGetConversation(
+      currentUserId: currentUser.uid,
+      otherUserId: supportUid,
+      currentUserName: currentUser.nom,
+      otherUserName: supportName,
+    );
+
+    final firstMessageBody = buildGuidedFirstMessage(
+      context: context,
+      reasonCode: contactReason,
+      introMessage: introMessage,
+    );
+    final firstMessage = Message(
+      id: '',
+      expediteurId: currentUser.uid,
+      destinataireId: supportUid,
+      contenu: firstMessageBody,
+      dateEnvoi: DateTime.now(),
+      estLu: false,
+    );
+    final firstMessageId = await persistMessageAndConversation(
+      conversationId: conversationId,
+      message: firstMessage,
+      senderId: currentUser.uid,
+      recipientId: supportUid,
+    );
+
+    final intake = await _createMediatedContactIntake(
+      currentUser: currentUser,
+      otherUser: otherUser,
+      context: context,
+      contactReason: contactReason,
+      introMessage: introMessage,
+      conversationId: conversationId,
+    );
+
+    return GuidedConversationStartResult(
+      conversationId: conversationId,
+      conversationCreated: true,
+      contactIntake: intake,
+      firstMessageId: firstMessageId,
+      firstMessageBody: firstMessageBody,
+      conversationPartnerUid: supportUid,
+    );
+  }
+
+  /// Consigne une demande mediatisee sans jamais ouvrir de conversation
+  /// directe avec [otherUser] -- mineur, joueur gere, ou adulte ordinaire
+  /// quand la messagerie est mediatisee et sans compte de support joignable.
+  Future<ContactIntake> _createMediatedContactIntake({
+    required AppUser currentUser,
+    required AppUser otherUser,
+    required ContactContext context,
+    required String contactReason,
+    required String introMessage,
+    String? conversationId,
   }) async {
     final normalizedIntro = introMessage.trim();
     if (normalizedIntro.isEmpty || normalizedIntro.length > 3000) {
@@ -424,6 +551,7 @@ class ChatRepository {
       introMessage: normalizedIntro,
       status: ContactIntakeStatus.newRequest,
       agencyFollowUpStatus: AgencyFollowUpStatus.newLead,
+      conversationId: conversationId,
       requesterSnapshot: buildUserSnapshot(currentUser),
       targetSnapshot: buildUserSnapshot(otherUser),
       createdAt: now,

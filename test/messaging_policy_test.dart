@@ -32,6 +32,13 @@ void main() {
           ),
           isFalse,
         );
+        // Un adulte ordinaire ne depend jamais de mediatedOnly ici : a la
+        // difference d'un mineur, qui reste tenu par l'administration,
+        // ChatRepository.startGuidedConversation route sa demande vers
+        // Adfoot Support plutot que de la refuser. Bloquer ce cas dans ce
+        // garde-fou laisserait ce routage mort, inatteignable depuis les
+        // ecrans qui s'appuient sur ce controle avant d'appeler
+        // startGuidedConversation.
         expect(
           policy.canRequestProfileContact(
             'adult',
@@ -39,7 +46,7 @@ void main() {
             targetIsMinor: false,
             senderIsVerifiedRecruiter: true,
           ),
-          isFalse,
+          isTrue,
         );
       },
     );

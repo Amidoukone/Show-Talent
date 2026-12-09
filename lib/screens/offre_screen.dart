@@ -1605,6 +1605,12 @@ class _OffreScreenState extends State<OffreScreen> {
 
       if (otherUser.isMinorProfile) return;
 
+      // Mediated: the conversation opened is with Adfoot Support, not with
+      // `otherUser` -- the "contact recorded" feedback above already told
+      // the requester their request was taken into account.
+      final partnerUid = result.conversationPartnerUid;
+      if (partnerUid != null && partnerUid != otherUser.uid) return;
+
       final conversationId = result.conversationId.trim();
       if (conversationId.isEmpty) {
         AdFeedback.error(

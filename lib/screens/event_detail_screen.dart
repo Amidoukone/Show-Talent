@@ -593,6 +593,12 @@ class EventDetailsScreen extends StatelessWidget {
 
       if (other.isMinorProfile) return;
 
+      // Mediated: the conversation opened is with Adfoot Support, not with
+      // `other` -- the "contact recorded" feedback above already told the
+      // requester their request was taken into account.
+      final partnerUid = result.conversationPartnerUid;
+      if (partnerUid != null && partnerUid != other.uid) return;
+
       Get.to(
         () =>
             ChatScreen(conversationId: result.conversationId, otherUser: other),
@@ -807,6 +813,16 @@ class _ParticipantsModalState extends State<_ParticipantsModal> {
                           }
 
                           if (p.isMinorProfile) return;
+
+                          // Mediated: the conversation opened is with
+                          // Adfoot Support, not with `p` -- the "contact
+                          // recorded" feedback above already told the
+                          // requester their request was taken into
+                          // account.
+                          final partnerUid = result.conversationPartnerUid;
+                          if (partnerUid != null && partnerUid != p.uid) {
+                            return;
+                          }
 
                           Get.to(
                             () => ChatScreen(

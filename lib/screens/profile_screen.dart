@@ -1004,6 +1004,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
       // admin-mediated process permits it.
       if (user.isMinorProfile || user.isManagedProfile) return;
 
+      // Mediated: the conversation opened is with Adfoot Support, not with
+      // `user` -- the "contact recorded" feedback above already told the
+      // requester their request was taken into account.
+      final partnerUid = result.conversationPartnerUid;
+      if (partnerUid != null && partnerUid != user.uid) return;
+
       if (conversationId.isEmpty) {
         AdFeedback.error(
           l10n.profileMessagingErrorTitle,

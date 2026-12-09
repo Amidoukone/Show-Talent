@@ -231,7 +231,8 @@ class ChatTestHarness {
         !projectRules.contains('contact_intakes') ||
         !projectRules.contains('contact_intake_limits') ||
         !projectRules.contains('match /conversations/{conversationId}') ||
-        !projectRules.contains('match /blocks/{blockId}')) {
+        !projectRules.contains('match /blocks/{blockId}') ||
+        !projectRules.contains('match /config/{docId}')) {
       throw StateError(
         'Les règles Firestore du projet ont changé; mettez à jour le harness chat.',
       );
@@ -263,6 +264,14 @@ service cloud.firestore {
 
     match /blocks/{blockId} {
       allow read, write: if request.auth != null;
+    }
+
+    // startGuidedConversation reads config/messaging (MessagingPolicyService)
+    // to decide whether to route a request to Adfoot Support. Same rule as
+    // production: public read, no client write.
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if false;
     }
 
     match /{document=**} {

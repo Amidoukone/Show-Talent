@@ -462,7 +462,10 @@ class ChatController extends GetxController {
             await _notificationSender(
               title: 'chatNewMessageNotificationTitle'.tr,
               body: notificationBody,
-              recipientUid: otherUser.uid,
+              // Une demande mediatisee ouvre la conversation avec Adfoot
+              // Support, pas avec otherUser : voir
+              // GuidedConversationStartResult.conversationPartnerUid.
+              recipientUid: result.conversationPartnerUid ?? otherUser.uid,
               contextType: 'message',
               contextData: result.conversationId,
               messageId: notificationMessageId,

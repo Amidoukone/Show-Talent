@@ -462,6 +462,7 @@ class GuidedConversationStartResult {
     this.contactIntake,
     this.firstMessageId,
     this.firstMessageBody,
+    this.conversationPartnerUid,
   });
 
   final String conversationId;
@@ -469,6 +470,15 @@ class GuidedConversationStartResult {
   final ContactIntake? contactIntake;
   final String? firstMessageId;
   final String? firstMessageBody;
+
+  /// Qui est vraiment a l'autre bout de [conversationId], quand ce n'est
+  /// pas le destinataire vise par la demande. `null` dans le cas ordinaire
+  /// -- l'appelant retombe alors sur l'uid du destinataire vise. Non nul
+  /// quand la demande a ete routee vers Adfoot Support : la conversation
+  /// ouverte est celle avec le support, pas avec la cible reelle, et ni la
+  /// notification du premier message ni une navigation vers l'ecran de
+  /// discussion ne doivent se faire comme si elle l'etait.
+  final String? conversationPartnerUid;
 
   bool get createdIntake => contactIntake != null;
 }
