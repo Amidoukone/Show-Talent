@@ -198,6 +198,14 @@ class UserRepository {
         .snapshots()
         .map(
           (snapshot) => snapshot.docs
+              // A withheld profile (see withheldProjection() in
+              // functions/src/public_profile_projection.ts) is still a
+              // document here, with isMinorProfile: false -- excluded
+              // client-side rather than by query, because a Firestore
+              // equality filter on profileState would also exclude every
+              // already-published document written before this field
+              // existed, until each one happens to be resynced.
+              .where((doc) => doc.data()['profileState'] != 'withheld')
               .map(
                 (doc) => _parseUserSafely(
                   doc.data(),
@@ -229,7 +237,13 @@ class UserRepository {
     final snapshot = await query.limit(pageSize + 1).get();
     final docs = snapshot.docs.take(pageSize).toList(growable: false);
     return PublicUserPage(
+      // A withheld profile (see withheldProjection() in
+      // functions/src/public_profile_projection.ts) is excluded client-side,
+      // not by query, for the same reason as watchAllUsers above -- and only
+      // from the rendered list, never from `docs`/cursor/hasMore, which must
+      // stay based on the raw page so pagination keeps working.
       users: docs
+          .where((doc) => doc.data()['profileState'] != 'withheld')
           .map(
             (doc) => _parseUserSafely({
               ...doc.data(),
@@ -277,6 +291,12 @@ class UserRepository {
     final doc = await _getWithRetry(_publicProfilesCollection.doc(uid));
     final data = doc.data();
     if (!doc.exists || data == null) return null;
+    // A withheld profile (see withheldProjection() in
+    // functions/src/public_profile_projection.ts) is a document, not an
+    // absence -- treated as not-found here, same as before the tombstone
+    // existed, since this method's callers have no explicit-reason UI to
+    // show.
+    if (data['profileState'] == 'withheld') return null;
     return _parseUserSafely(data, publicProfile: true, source: 'UserRepository.fetchPublicUserById');
   }
 
@@ -299,6 +319,8 @@ class UserRepository {
             final doc = await _getWithRetry(_publicProfilesCollection.doc(id));
             final data = doc.data();
             if (!doc.exists || data == null) return null;
+            // Same tombstone exclusion as fetchPublicUserById above.
+            if (data['profileState'] == 'withheld') return null;
             final user = _parseUserSafely(
               <String, dynamic>{...data, 'uid': data['uid'] ?? doc.id},
               publicProfile: true,

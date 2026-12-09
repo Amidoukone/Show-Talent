@@ -1,7 +1,26 @@
 import 'package:adfoot/models/favorite_shortlist.dart';
+import 'package:adfoot/models/profile_withhold_reason.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/app_logger.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+
+/// Result of hydrating a batch of favorite players' public projections.
+///
+/// A favorite missing from [players] is either genuinely gone (never
+/// existed, deleted, or denied) or withheld with a known, explicit reason
+/// in [withheldReasons] -- see withheldProjection() in
+/// functions/src/public_profile_projection.ts. Kept apart from [players] so
+/// a caller can tell "no explanation available" (today's generic message)
+/// from "here is exactly why" without guessing from absence alone.
+class FavoritePlayerHydration {
+  const FavoritePlayerHydration({
+    required this.players,
+    required this.withheldReasons,
+  });
+
+  final Map<String, AppUser> players;
+  final Map<String, ProfileWithholdReason> withheldReasons;
+}
 
 /// Persistance Firestore des listes de favoris / shortlists de recrutement.
 ///
@@ -256,7 +275,7 @@ class FavoriteRepository {
   /// verifie). Les refus `permission-denied` unitaires sont isoles par joueur,
   /// tandis que les erreurs reseau remontent pour ne pas marquer des profils
   /// sains comme indisponibles.
-  Future<Map<String, AppUser>> fetchPublicPlayersByIds(
+  Future<FavoritePlayerHydration> fetchPublicPlayersByIds(
     Iterable<String> rawIds, {
     bool includeMinorProfiles = false,
   }) async {
@@ -266,10 +285,14 @@ class FavoriteRepository {
         .toSet()
         .toList(growable: false);
     if (ids.isEmpty) {
-      return const <String, AppUser>{};
+      return const FavoritePlayerHydration(
+        players: <String, AppUser>{},
+        withheldReasons: <String, ProfileWithholdReason>{},
+      );
     }
 
     final players = <String, AppUser>{};
+    final withheldReasons = <String, ProfileWithholdReason>{};
     for (var offset = 0; offset < ids.length; offset += 10) {
       final chunk = ids.sublist(offset, (offset + 10).clamp(0, ids.length));
       final results = await Future.wait(
@@ -278,6 +301,12 @@ class FavoriteRepository {
             final doc = await _publicProfilesCollection.doc(id).get();
             final data = doc.data();
             if (!doc.exists || data == null) return null;
+            if (data['profileState'] == 'withheld') {
+              withheldReasons[id] = profileWithholdReasonFromWire(
+                data['profileWithholdReason'],
+              );
+              return null;
+            }
             final user = AppUser.fromPublicProfile(<String, dynamic>{
               ...data,
               'uid': data['uid'] ?? doc.id,
@@ -307,7 +336,10 @@ class FavoriteRepository {
         }
       }
     }
-    return players;
+    return FavoritePlayerHydration(
+      players: players,
+      withheldReasons: withheldReasons,
+    );
   }
 
   static bool isPermissionDenied(Object error) {

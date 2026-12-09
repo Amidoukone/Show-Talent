@@ -58,23 +58,31 @@ test('aucune projection avant soumission du dossier', () => {
   // soumis. Il etait projete par defaut, donc liste dans l'annuaire de
   // contact des sa creation. Inoffensif tant qu'un administrateur decidait de
   // chaque compte ; intenable des que des clubs enrolent leurs joueurs.
+  //
+  // Un profil adulte non publiable n'est plus un document absent : c'est un
+  // tombstone qui porte la raison explicite (ni plus, ni moins), pour que le
+  // tiers qui consulte le profil recoive un message clair plutot qu'un
+  // "introuvable" generique. Voir withheldProjection() dans
+  // public_profile_projection.ts.
   const neuf = {nom: 'Joueur neuf', role: 'joueur', profilePublic: true};
-  assert.equal(buildPublicProfileProjection('new-1', neuf, false), null);
+  const new1 = buildPublicProfileProjection('new-1', neuf, false);
+  assert.equal(new1.profileState, 'withheld');
+  assert.equal(new1.profileWithholdReason, 'not_submitted');
 
   // Demander la visibilite ne l'accorde pas. profilePublic reste une
   // preference ecrite par l'ecran de reglages, et la soumission est la porte.
-  assert.equal(
-    buildPublicProfileProjection('new-2', {...neuf, allowMessages: true}, false),
-    null,
+  const new2 = buildPublicProfileProjection(
+    'new-2', {...neuf, allowMessages: true}, false,
   );
+  assert.equal(new2.profileState, 'withheld');
+  assert.equal(new2.profileWithholdReason, 'not_submitted');
 
   // Un dossier refuse a ete decide, et decide contre.
-  assert.equal(
-    buildPublicProfileProjection(
-      'new-3', {...neuf, profileVerificationStatus: 'rejected'}, false,
-    ),
-    null,
+  const new3 = buildPublicProfileProjection(
+    'new-3', {...neuf, profileVerificationStatus: 'rejected'}, false,
   );
+  assert.equal(new3.profileState, 'withheld');
+  assert.equal(new3.profileWithholdReason, 'rejected');
 });
 
 test('trois etats valent soumission, et le troisieme est une transition', () => {
@@ -96,10 +104,17 @@ test('trois etats valent soumission, et le troisieme est une transition', () => 
   // Tolerance de transition : l'etat dans lequel tombe un profil verifie que
   // son proprietaire vient de modifier. Ces comptes avaient soumis avant que
   // le champ existe, et les depublier au deploiement serait gratuit.
-  assert.equal(buildPublicProfileProjection(
+  const ok4 = buildPublicProfileProjection(
     'ok-4', {...base, profileVerificationStatus: 'pending'}, false,
-  ), null);
-  assert.equal(buildPublicProfileProjection('managed', {...base, profileSubmissionRequired: true, profileSubmittedAt: new Date()}), null);
+  );
+  assert.equal(ok4.profileState, 'withheld');
+  assert.equal(ok4.profileWithholdReason, 'pending_review');
+
+  const managed = buildPublicProfileProjection('managed', {
+    ...base, profileSubmissionRequired: true, profileSubmittedAt: new Date(),
+  });
+  assert.equal(managed.profileState, 'withheld');
+  assert.equal(managed.profileWithholdReason, 'not_submitted');
 });
 
 test('soumettre un dossier reveille la synchronisation', () => {
@@ -198,20 +213,29 @@ test('rattraper la soumission republie exactement ce qui etait publie', () => {
     dateInscription: asTimestamp('2026-10-01T09:00:00Z'),
   };
 
-  assert.equal(buildPublicProfileProjection('u1', base), null);
+  const neverSubmitted = buildPublicProfileProjection('u1', base);
+  assert.equal(neverSubmitted.profileState, 'withheld');
+  assert.equal(neverSubmitted.profileWithholdReason, 'not_submitted');
+
   assert.ok(buildPublicProfileProjection('u1', {
     ...base, profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
   }));
-  assert.equal(buildPublicProfileProjection('u1', {
+
+  const disabled = buildPublicProfileProjection('u1', {
     ...base,
     profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
     authDisabled: true,
-  }), null);
-  assert.equal(buildPublicProfileProjection('u1', {
+  });
+  assert.equal(disabled.profileState, 'withheld');
+  assert.equal(disabled.profileWithholdReason, 'account_disabled');
+
+  const inactive = buildPublicProfileProjection('u1', {
     ...base,
     profileSubmittedAt: asTimestamp('2026-10-01T09:00:00Z'),
     estActif: false,
-  }), null);
+  });
+  assert.equal(inactive.profileState, 'withheld');
+  assert.equal(inactive.profileWithholdReason, 'account_disabled');
 });
 
 
@@ -265,6 +289,34 @@ test('emailVerified est projete sur le profil public adulte', () => {
     profileSubmittedAt: new Date(), emailVerified: false, profileVerified: true,
   }, false);
   assert.equal(unverified.emailVerified, false);
+});
+
+test('un changement de raison de retrait seul reveille la synchronisation', () => {
+  // pending -> rejected ne change aucun champ factuel, seulement le verdict.
+  // Avant le tombstone, les deux etats produisaient la meme absence de
+  // document et publicProfileChanged ne s'en apercevait pas forcement ; le
+  // tombstone rend ce changement visible par construction, puisque
+  // profileWithholdReason fait partie de l'objet compare.
+  const base = {nom: 'Joueur', role: 'joueur'};
+  const pending = {...base, profileVerificationStatus: 'pending'};
+  const rejected = {...base, profileVerificationStatus: 'rejected'};
+  assert.equal(publicProfileChanged('reason-switch', pending, rejected), true);
+
+  const pendingProjection = buildPublicProfileProjection(
+    'reason-switch', pending, false,
+  );
+  const rejectedProjection = buildPublicProfileProjection(
+    'reason-switch', rejected, false,
+  );
+  assert.equal(pendingProjection.profileWithholdReason, 'pending_review');
+  assert.equal(rejectedProjection.profileWithholdReason, 'rejected');
+});
+
+test('un profil publie porte profileState "published"', () => {
+  const published = buildPublicProfileProjection('published-1', {
+    nom: 'Joueur', role: 'joueur', profileSubmittedAt: new Date(),
+  }, false);
+  assert.equal(published.profileState, 'published');
 });
 
 test('publicProfileChanged detecte les modifications d un mineur approuve non soumis', () => {

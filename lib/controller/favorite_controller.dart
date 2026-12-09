@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:adfoot/controller/block_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/models/favorite_shortlist.dart';
+import 'package:adfoot/models/profile_withhold_reason.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/app_logger.dart';
 import 'package:adfoot/services/users/favorite_repository.dart';
@@ -50,6 +51,14 @@ class FavoriteController extends GetxController {
   String? _favoritesLoadError;
   int _activeHydrations = 0;
   final Set<String> _unavailablePlayerUids = <String>{};
+  final Map<String, ProfileWithholdReason> _withheldReasons =
+      <String, ProfileWithholdReason>{};
+
+  /// Why [playerUid]'s profile could not be hydrated, when known -- see
+  /// FavoritePlayerHydration. Null means either the player hydrated fine, or
+  /// no explicit reason is available (deleted, denied, never existed).
+  ProfileWithholdReason? withholdReasonFor(String playerUid) =>
+      _withheldReasons[playerUid.trim()];
 
   AppUser? get _currentUser {
     if (_currentUserResolver != null) {
@@ -208,6 +217,7 @@ class FavoriteController extends GetxController {
           playerCache.removeWhere((_, cached) => cached.isMinorProfile);
         }
         _unavailablePlayerUids.clear();
+        _withheldReasons.clear();
         unawaited(hydratePlayers(force: true));
       }
       return;
@@ -331,6 +341,7 @@ class FavoriteController extends GetxController {
     favoritesByPlayerUid.clear();
     playerCache.clear();
     _unavailablePlayerUids.clear();
+    _withheldReasons.clear();
     _listsLoadError = null;
     _favoritesLoadError = null;
     _activeHydrations = 0;
@@ -360,6 +371,7 @@ class FavoriteController extends GetxController {
 
     if (force) {
       _unavailablePlayerUids.clear();
+      _withheldReasons.clear();
     }
 
     final missingIds = favoritesByPlayerUid.keys
@@ -377,24 +389,31 @@ class FavoriteController extends GetxController {
     isHydratingPlayers.value = true;
     final myEpoch = _bindEpoch;
     try {
-      final fetched = await _repository.fetchPublicPlayersByIds(
+      final hydration = await _repository.fetchPublicPlayersByIds(
         missingIds,
         includeMinorProfiles: viewer.isVerifiedRecruiter,
       );
       if (myEpoch != _bindEpoch) return;
       if (force) {
         for (final uid in missingIds) {
-          if (!fetched.containsKey(uid)) {
+          if (!hydration.players.containsKey(uid)) {
             playerCache.remove(uid);
           }
         }
       }
-      playerCache.addAll(fetched);
+      playerCache.addAll(hydration.players);
       for (final uid in missingIds) {
-        if (!fetched.containsKey(uid)) {
+        if (!hydration.players.containsKey(uid)) {
           _unavailablePlayerUids.add(uid);
+          final reason = hydration.withheldReasons[uid];
+          if (reason != null) {
+            _withheldReasons[uid] = reason;
+          } else {
+            _withheldReasons.remove(uid);
+          }
         } else {
           _unavailablePlayerUids.remove(uid);
+          _withheldReasons.remove(uid);
         }
       }
     } catch (error, stackTrace) {

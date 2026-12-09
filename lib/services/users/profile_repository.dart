@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:typed_data';
 
+import 'package:adfoot/models/profile_withhold_reason.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/models/video.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -407,7 +408,21 @@ class ProfileRepository {
       return null;
     }
 
-    if (!includePrivateFields) return AppUser.fromPublicProfile(data);
+    // A third-party public_profiles document can now exist as a withheld
+    // tombstone (see withheldProjection() in
+    // functions/src/public_profile_projection.ts) rather than a publishable
+    // profile -- distinct from the document being entirely absent, which
+    // still means "not found" above. Must be checked before
+    // AppUser.fromPublicProfile, which would otherwise tolerate the sparse
+    // tombstone fields and silently build a bogus profile ("Nom inconnu").
+    if (!includePrivateFields) {
+      if (data['profileState'] == 'withheld') {
+        throw ProfileWithheldException(
+          profileWithholdReasonFromWire(data['profileWithholdReason']),
+        );
+      }
+      return AppUser.fromPublicProfile(data);
+    }
     final privateContact = await privateContactFuture;
     return AppUser.fromMap(data, privateContact: privateContact);
   }
@@ -443,6 +458,14 @@ class ProfileRepository {
       return _publicProfilesCollection.doc(uid).snapshots().map((snapshot) {
         final data = snapshot.data();
         if (!snapshot.exists || data == null) {
+          return null;
+        }
+        // Same tombstone exclusion as fetchUser above. A null emission here
+        // is a no-op to the listener in
+        // ProfileController._startUserListener (it keeps whatever was
+        // already on screen), exactly as it already was when this withheld
+        // profile was still a deleted document instead of a tombstone.
+        if (data['profileState'] == 'withheld') {
           return null;
         }
         return _parseUserSafely(data, publicProfile: true, source: 'ProfileRepository.watchUser');

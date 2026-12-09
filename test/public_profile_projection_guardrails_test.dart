@@ -93,9 +93,9 @@ void main() {
     // La projection : le refus precede toute construction, et la branche
     // mineur garde sa propre porte, plus forte.
     expect(projection, contains('function hasSubmittedProfileForReview('));
-    expect(projection, contains('if (!hasSubmittedProfileForReview(source)) return null;'));
+    expect(projection, contains('if (!hasSubmittedProfileForReview(source)) {'));
     expect(
-      projection.indexOf('hasSubmittedProfileForReview(source)) return null;'),
+      projection.indexOf('if (!hasSubmittedProfileForReview(source)) {'),
       lessThan(projection.indexOf('for (const field of DIRECTORY_FIELDS)')),
       reason: 'rien ne doit etre construit avant le refus',
     );

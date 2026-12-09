@@ -4,6 +4,7 @@ import 'package:adfoot/controller/favorite_controller.dart';
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/favorite_shortlist.dart';
 import 'package:adfoot/models/football_vocabulary.dart';
+import 'package:adfoot/models/profile_withhold_reason.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/screens/profile_screen.dart';
 import 'package:adfoot/theme/ad_colors.dart';
@@ -679,6 +680,29 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     );
   }
 
+  /// Explicit message for an unhydrated favorite, when the reason it was
+  /// withheld is known -- see FavoriteController.withholdReasonFor. Falls
+  /// back to the generic message for every other cause (deleted, denied,
+  /// never existed), exactly as before this distinction existed.
+  String _unavailablePlayerMessage(
+    AppLocalizations l10n,
+    ProfileWithholdReason? reason,
+  ) {
+    switch (reason) {
+      case ProfileWithholdReason.pendingReview:
+        return l10n.favoritesUnavailablePlayerPendingReviewMessage;
+      case ProfileWithholdReason.rejected:
+        return l10n.favoritesUnavailablePlayerRejectedMessage;
+      case ProfileWithholdReason.notSubmitted:
+        return l10n.favoritesUnavailablePlayerNotSubmittedMessage;
+      case ProfileWithholdReason.accountDisabled:
+        return l10n.favoritesUnavailablePlayerAccountDisabledMessage;
+      case ProfileWithholdReason.unknown:
+      case null:
+        return l10n.favoritesUnavailablePlayerMessage;
+    }
+  }
+
   Widget _buildFavoriteEntryTile({
     required FavoritePlayerEntry entry,
     required AppUser? player,
@@ -725,7 +749,10 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      l10n.favoritesUnavailablePlayerMessage,
+                      _unavailablePlayerMessage(
+                        l10n,
+                        controller.withholdReasonFor(entry.playerUid),
+                      ),
                       style: const TextStyle(
                         color: AdColors.onSurfaceMuted,
                         fontSize: 12,

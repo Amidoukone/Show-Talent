@@ -60,10 +60,10 @@ void main() {
           'profileVerificationStatus': 'unverified',
         });
       }
-      final players = await repo.fetchPublicPlayersByIds(
+      final players = (await repo.fetchPublicPlayersByIds(
         ['adult', 'minor', 'private'],
         includeMinorProfiles: true,
-      );
+      )).players;
       var viewer = _makeUser(uid: 'agent', role: 'agent');
       final ctrl = FavoriteController(
         repository: repo,

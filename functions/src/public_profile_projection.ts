@@ -3,7 +3,7 @@
 import {isDeepStrictEqual} from "node:util";
 import {onDocumentWritten} from "firebase-functions/v2/firestore";
 
-import {db} from "./firebase";
+import {db, fieldValue} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
 import {deriveBirthYearAndMinorStatus} from "./user_search_fields";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
@@ -308,23 +308,99 @@ function applyPublishedContractStatus(
   }
 }
 
+/** Closed set of reasons an adult profile is withheld from third parties.
+ * Each one maps to its own explicit, localized message on the client -- see
+ * ProfileWithholdReason in lib/models/profile_withhold_reason.dart. The
+ * minor branch never produces one of these: see the isMinor guard in
+ * buildPublicProfileProjection for why its withholding stays a true
+ * absence instead. */
+export type ProfileWithholdReason =
+  | "account_disabled"
+  | "pending_review"
+  | "rejected"
+  | "not_submitted";
+
+/**
+ * Builds the minimal document written in place of the old delete-on-hide,
+ * for an adult profile only -- see the isMinor guard in
+ * buildPublicProfileProjection for why a minor's withholding must stay a
+ * true absence instead. Carries only the reason a third party cannot see
+ * this profile -- never a factual field -- so the document's mere existence
+ * cannot leak anything that the full projection itself would not already
+ * have published. isMinorProfile/allowMessages are always set (never left
+ * absent) because firestore.rules dot-accesses them unconditionally on
+ * `public_profiles/{userId}` (the get/list rules' age gate, and
+ * canReceiveMessages()) -- an absent field there is an evaluation error, not
+ * a default.
+ * @param {string} uid User ID.
+ * @param {ProfileWithholdReason} reason Why this profile is withheld.
+ * @param {string} [role] Public role, when known.
+ * @return {FirebaseFirestore.DocumentData} Tombstone projection.
+ */
+function withheldProjection(
+  uid: string,
+  reason: ProfileWithholdReason,
+  role?: string,
+): FirebaseFirestore.DocumentData {
+  const tombstone: FirebaseFirestore.DocumentData = {
+    uid,
+    profileState: "withheld",
+    profileWithholdReason: reason,
+    isMinorProfile: false,
+    allowMessages: false,
+  };
+  if (role !== undefined) tombstone.role = role;
+  return tombstone;
+}
+
+/**
+ * Narrows the generic "not submitted for review" gate into the specific
+ * reason a third party should be told, for an adult profile.
+ * @param {FirebaseFirestore.DocumentData} source Internal user document.
+ * @return {ProfileWithholdReason} The adult-specific withhold reason.
+ */
+function resolveAdultWithholdReason(
+  source: FirebaseFirestore.DocumentData,
+): ProfileWithholdReason {
+  const status = String(source.profileVerificationStatus ?? "")
+    .trim().toLowerCase();
+  if (status === "pending") return "pending_review";
+  if (status === "rejected") return "rejected";
+  return "not_submitted";
+}
+
 /**
  * Builds the only user shape mobile clients may read for another account.
  * Private profiles keep a small messaging directory identity; their profile,
  * CV reference, social graph and account administration data are omitted.
  *
+ * Returns null only for the minor branch: a minor's withholding (not yet
+ * approved, or masked by the owner) must stay indistinguishable from "no
+ * projection at all" to any reader who is not a verified recruiter --
+ * firestore.rules' `allow get`/`allow list` on public_profiles let a null
+ * `resource` through unconditionally (see the comment there), but gate a
+ * *present* document's minor branch to `isVerifiedRecruiter()`. Writing a
+ * tombstone here would leak the mere existence of an unapproved minor
+ * profile to every other signed-in reader. The adult branch has no such
+ * audience split, so it always returns a tombstone instead of null -- see
+ * withheldProjection().
+ *
  * @param {string} uid User ID.
  * @param {FirebaseFirestore.DocumentData} source Full internal user document.
  * @param {boolean} isMinor Whether the private birth date requires protection.
- * @return {FirebaseFirestore.DocumentData|null} Projection or null if hidden.
+ * @return {FirebaseFirestore.DocumentData|null} Projection, withheld-adult
+ *   tombstone, or null (minor branch only).
  */
 export function buildPublicProfileProjection(
   uid: string,
   source: FirebaseFirestore.DocumentData,
   isMinor = false,
 ): FirebaseFirestore.DocumentData | null {
-  if (source.authDisabled === true || source.estActif === false) return null;
+  const role = typeof source.role === "string" ? source.role : undefined;
   if (isMinor) {
+    if (source.authDisabled === true || source.estActif === false) {
+      return null;
+    }
     if (
       source.minorProfileApproved !== true || source.profilePublic !== true
     ) {
@@ -334,6 +410,7 @@ export function buildPublicProfileProjection(
       source.minorMediaPurgePending !== true;
     const minorProjection: FirebaseFirestore.DocumentData = {
       uid,
+      profileState: "published",
       nom: source.nom,
       role: "joueur",
       profilePublic: true,
@@ -366,6 +443,10 @@ export function buildPublicProfileProjection(
     return minorProjection;
   }
 
+  if (source.authDisabled === true || source.estActif === false) {
+    return withheldProjection(uid, "account_disabled", role);
+  }
+
   // Aucune projection avant soumission du dossier. Un profil non soumis
   // n'existe pas publiquement : il n'est ni liste dans l'annuaire, ni
   // consultable par son uid, ni joignable par messagerie, puisque
@@ -374,9 +455,14 @@ export function buildPublicProfileProjection(
   // La branche mineur au-dessus n'a pas besoin de ce controle : elle exige
   // deja minorProfileApproved, qui est une decision d'administration, donc une
   // decision de publication plus forte que la soumission.
-  if (!hasSubmittedProfileForReview(source)) return null;
+  if (!hasSubmittedProfileForReview(source)) {
+    return withheldProjection(uid, resolveAdultWithholdReason(source), role);
+  }
 
-  const projection: FirebaseFirestore.DocumentData = {uid};
+  const projection: FirebaseFirestore.DocumentData = {
+    uid,
+    profileState: "published",
+  };
   for (const field of DIRECTORY_FIELDS) copyField(source, projection, field);
   projection.emailVerified = source.emailVerified === true;
   projection.isMinorProfile = false;
@@ -466,15 +552,20 @@ export function publicProfileChanged(
   const oldLeaks = before ? findContactLeakFields(before) : null;
   const newLeaks = after ? findContactLeakFields(after) : null;
   // Pre-backfill edits on grandfathered unverified adult accounts: both
-  // buildPublicProfileProjection calls return null before profileSubmittedAt
+  // buildPublicProfileProjection calls are withheld (a "not_submitted"
+  // tombstone for an adult, or null for a minor) before profileSubmittedAt
   // is stamped. Compare the would-be projections so syncPublicProfile can
   // apply inline grandfathering and propagate the edit instead of dropping it.
+  const oldWithheld = oldProjection === null ||
+    oldProjection.profileState === "withheld";
+  const newWithheld = newProjection === null ||
+    newProjection.profileState === "withheld";
   let grandfatheredProjectionChanged = false;
   if (
     before &&
     after &&
-    oldProjection === null &&
-    newProjection === null &&
+    oldWithheld &&
+    newWithheld &&
     after.profileSubmissionRequired !== true &&
     !hasSubmittedProfileForReview(after)
   ) {
@@ -575,8 +666,15 @@ export async function syncPublicProfile(
         );
       }
     }
-    if (projection) tx.set(ref, projection);
-    else tx.delete(ref);
+    // projection is null when the user document does not exist (real
+    // account deletion) or for a withheld minor (see the isMinor guard in
+    // buildPublicProfileProjection) -- both delete. A withheld adult is
+    // still a document, carrying only its withhold reason.
+    if (projection) {
+      tx.set(ref, {...projection, updatedAt: fieldValue.serverTimestamp()});
+    } else {
+      tx.delete(ref);
+    }
     writeProfileAccess(tx, uid, {
       ...userData, isMinorProfile: user.exists ? isMinor : true,
     }, related);

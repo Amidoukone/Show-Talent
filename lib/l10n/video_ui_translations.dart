@@ -521,6 +521,18 @@ class VideoUiTranslations extends Translations {
         'L’accord du parent autorisant la publication des médias doit être consigné par l’administration.',
     'profileUnavailableTitle': 'Profil indisponible',
     'profileNotFoundMessage': 'Profil introuvable.',
+    'profileWithheldPendingReviewTitle': 'Profil en cours de revalidation',
+    'profileWithheldPendingReviewMessage':
+        'Ce profil a été modifié récemment et est en attente d’une nouvelle '
+        'validation par Adfoot. Réessayez plus tard.',
+    'profileWithheldRejectedTitle': 'Profil non validé',
+    'profileWithheldRejectedMessage':
+        'Ce profil n’a pas été validé par Adfoot.',
+    'profileWithheldNotSubmittedTitle': 'Profil non soumis',
+    'profileWithheldNotSubmittedMessage':
+        'Ce joueur n’a pas encore soumis son profil pour validation.',
+    'profileWithheldAccountDisabledTitle': 'Compte désactivé',
+    'profileWithheldAccountDisabledMessage': 'Ce compte n’est plus actif.',
     'profileInvalidSessionTitle': 'Session invalide',
     'profileUpdateFailedTitle': 'Mise à jour impossible',
     'profilePermissionDeniedTitle': 'Autorisation refusée',
@@ -1222,6 +1234,19 @@ class VideoUiTranslations extends Translations {
         'The parent’s permission to publish media must be recorded by the administration.',
     'profileUnavailableTitle': 'Profile unavailable',
     'profileNotFoundMessage': 'Profile not found.',
+    'profileWithheldPendingReviewTitle': 'Profile under review',
+    'profileWithheldPendingReviewMessage':
+        'This profile was recently updated and is awaiting a new review by '
+        'Adfoot. Please try again later.',
+    'profileWithheldRejectedTitle': 'Profile not approved',
+    'profileWithheldRejectedMessage':
+        'This profile has not been approved by Adfoot.',
+    'profileWithheldNotSubmittedTitle': 'Profile not submitted',
+    'profileWithheldNotSubmittedMessage':
+        'This player has not submitted their profile for review yet.',
+    'profileWithheldAccountDisabledTitle': 'Account disabled',
+    'profileWithheldAccountDisabledMessage':
+        'This account is no longer active.',
     'profileInvalidSessionTitle': 'Invalid session',
     'profileUpdateFailedTitle': 'Unable to update',
     'profilePermissionDeniedTitle': 'Permission denied',

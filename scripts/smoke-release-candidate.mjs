@@ -66,7 +66,13 @@ try {
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
   assert.ok(queued, 'Submitted profile did not enter the admin queue');
-  assert.equal((await adminDb.collection('public_profiles').doc(adultUid).get()).exists, false);
+  // A profile awaiting review is withheld, not absent: public_profiles/{uid}
+  // still exists, as a minimal tombstone carrying only the reason (see
+  // withheldProjection() in functions/src/public_profile_projection.ts).
+  const pendingProjection = await adminDb.collection('public_profiles').doc(adultUid).get();
+  assert.equal(pendingProjection.exists, true);
+  assert.equal(pendingProjection.get('profileState'), 'withheld');
+  assert.equal(pendingProjection.get('profileWithholdReason'), 'pending_review');
   await adultRef.update({profileVerified: true, profileVerificationStatus: 'verified'});
   await adminDb.collection('videos').doc(videoId).set({uid: adultUid, status: 'ready',
     approvedAt: new Date(), updatedAt: new Date()});

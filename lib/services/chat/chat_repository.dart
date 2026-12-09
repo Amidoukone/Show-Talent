@@ -724,6 +724,13 @@ class ChatRepository {
       if (data == null) {
         return null;
       }
+      // A withheld profile (see withheldProjection() in
+      // functions/src/public_profile_projection.ts) is still a document --
+      // treated as absent here too, exactly as before the tombstone existed,
+      // rather than parsed into a bogus "Nom inconnu" chat partner identity.
+      if (data['profileState'] == 'withheld') {
+        return null;
+      }
       return AppUser.fromPublicProfile(data);
     });
   }

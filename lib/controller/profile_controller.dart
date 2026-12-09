@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:adfoot/controller/user_controller.dart';
+import 'package:adfoot/models/profile_withhold_reason.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/models/video.dart';
 import 'package:adfoot/services/users/profile_repository.dart';
@@ -174,6 +175,39 @@ class ProfileController extends GetxController {
     return 'profileCvStorageGenericDeniedMessage'.trParams({'code': code});
   }
 
+  /// Explicit title/message pair for a third party's profile being withheld
+  /// -- see ProfileWithheldException. Each reason gets its own wording
+  /// instead of the generic "Profil indisponible" / "Profil introuvable."
+  /// that used to cover every cause alike.
+  (String, String) _profileWithheldTitleAndMessage(
+    ProfileWithholdReason reason,
+  ) {
+    switch (reason) {
+      case ProfileWithholdReason.pendingReview:
+        return (
+          'profileWithheldPendingReviewTitle'.tr,
+          'profileWithheldPendingReviewMessage'.tr,
+        );
+      case ProfileWithholdReason.rejected:
+        return (
+          'profileWithheldRejectedTitle'.tr,
+          'profileWithheldRejectedMessage'.tr,
+        );
+      case ProfileWithholdReason.notSubmitted:
+        return (
+          'profileWithheldNotSubmittedTitle'.tr,
+          'profileWithheldNotSubmittedMessage'.tr,
+        );
+      case ProfileWithholdReason.accountDisabled:
+        return (
+          'profileWithheldAccountDisabledTitle'.tr,
+          'profileWithheldAccountDisabledMessage'.tr,
+        );
+      case ProfileWithholdReason.unknown:
+        return ('profileUnavailableTitle'.tr, 'profileNotFoundMessage'.tr);
+    }
+  }
+
   String _profileLoadErrorMessage(Object error) {
     if (error is ProfileLoadException) {
       return error.message;
@@ -333,6 +367,14 @@ class ProfileController extends GetxController {
       );
       isLoadingUser = false;
       hasAttemptedProfileLoad = true;
+      if (e is ProfileWithheldException) {
+        final (title, message) = _profileWithheldTitleAndMessage(e.reason);
+        profileLoadErrorTitle = title;
+        profileLoadErrorMessage = message;
+        update();
+        AdFeedback.error(title, message);
+        return;
+      }
       profileLoadErrorTitle = 'profileUnavailableTitle'.tr;
       profileLoadErrorMessage = _profileLoadErrorMessage(e);
       update();

@@ -1,3 +1,4 @@
+import 'package:adfoot/models/profile_withhold_reason.dart';
 import 'package:adfoot/services/users/favorite_repository.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
@@ -159,21 +160,56 @@ void main() {
           'deleted_player',
         ];
 
-        final agentView = await repository.fetchPublicPlayersByIds(
-          ids,
-          includeMinorProfiles: false,
-        );
+        final agentView =
+            (await repository.fetchPublicPlayersByIds(
+              ids,
+              includeMinorProfiles: false,
+            )).players;
         expect(agentView.length, 12);
         expect(agentView.containsKey('minor_1'), isFalse);
         expect(agentView.containsKey('deleted_player'), isFalse);
 
-        final verifiedScoutView = await repository.fetchPublicPlayersByIds(
-          ids,
-          includeMinorProfiles: true,
-        );
+        final verifiedScoutView =
+            (await repository.fetchPublicPlayersByIds(
+              ids,
+              includeMinorProfiles: true,
+            )).players;
         expect(verifiedScoutView.length, 13);
         expect(verifiedScoutView['minor_1']?.nom, 'Minor Talent');
         expect(verifiedScoutView['minor_1']?.isPublishedProfile, isTrue);
+      },
+    );
+
+    test(
+      'fetchPublicPlayersByIds excludes a withheld tombstone and reports its reason',
+      () async {
+        await firestore.collection('public_profiles').doc('pending_1').set({
+          'uid': 'pending_1',
+          'role': 'joueur',
+          'isMinorProfile': false,
+          'allowMessages': false,
+          'profileState': 'withheld',
+          'profileWithholdReason': 'pending_review',
+        });
+        await firestore.collection('public_profiles').doc('adult_ok').set({
+          'uid': 'adult_ok',
+          'nom': 'Adult Ok',
+          'role': 'joueur',
+          'isMinorProfile': false,
+          'profilePublic': true,
+        });
+
+        final hydration = await repository.fetchPublicPlayersByIds(
+          const ['pending_1', 'adult_ok'],
+          includeMinorProfiles: false,
+        );
+        expect(hydration.players.containsKey('pending_1'), isFalse);
+        expect(hydration.players.containsKey('adult_ok'), isTrue);
+        expect(
+          hydration.withheldReasons['pending_1'],
+          ProfileWithholdReason.pendingReview,
+        );
+        expect(hydration.withheldReasons.containsKey('adult_ok'), isFalse);
       },
     );
 
@@ -215,10 +251,10 @@ void main() {
         );
 
         final repo = FavoriteRepository(firestore: mockFirestore);
-        final fetched = await repo.fetchPublicPlayersByIds(
+        final fetched = (await repo.fetchPublicPlayersByIds(
           const ['adult_ok', 'minor_denied'],
           includeMinorProfiles: false,
-        );
+        )).players;
         expect(fetched.keys, const ['adult_ok']);
         expect(fetched['adult_ok']?.isPublishedProfile, isTrue);
 
