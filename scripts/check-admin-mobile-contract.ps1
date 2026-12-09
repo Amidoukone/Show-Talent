@@ -272,7 +272,15 @@ $requiredContentCallables = @(
     # existent depuis les surfaces L7 et L4 du portail
     # (ContractProofReviewWidget, ClubLinkExceptionsWidget).
     "reviewContractStatusProof",
-    "endClubLink"
+    "endClubLink",
+    # Examen d'une declaration de joueur gere. Meme regle que les deux
+    # au-dessus : l'interface admin existe maintenant
+    # (ManagedPlayerDeclarationReviewWidget), donc ce callable est tenu au
+    # meme standard. declareManagedPlayer, submitManagedPlayerDeclaration et
+    # archiveManagedPlayer restent hors de cette liste : ce sont des actions
+    # de la structure cote mobile, pas des actions admin, et aucune interface
+    # du portail ne les appelle ni ne doit les appeler.
+    "reviewManagedPlayerDeclaration"
 )
 
 foreach ($callable in ($requiredCallables + $requiredContentCallables)) {

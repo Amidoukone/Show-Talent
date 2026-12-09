@@ -434,19 +434,23 @@ qui avant toute premiere approbation -- jamais fusionne dans le profil),
   `estActif: false` le font disparaitre de la recherche et des favoris
   exactement comme un compte desactive, et liberent la place sur le plafond.
 
-**Pas encore dans le portail admin.** Ces quatre callables ne sont pas dans
-`$requiredCallables` de `scripts/check-admin-mobile-contract.ps1` : la regle
-de ce garde-fou (voir son commentaire) est qu un callable y entre quand le
-portail a une interface qui l appelle, pas a sa creation. L ecran de revue
-des `managed_player_declarations` (appelant `reviewManagedPlayerDeclaration`)
-reste a construire cote admin ; l ajouter au catalogue avant cet ecran ferait
-echouer le garde-fou pour rien.
+**Un seul des quatre est un callable admin.** L ecran de revue des
+`managed_player_declarations` existe desormais cote admin
+(`ManagedPlayerDeclarationReviewWidget`, `AdminContentService.reviewManagedPlayerDeclaration`),
+donc `reviewManagedPlayerDeclaration` est entre dans `$requiredCallables` de
+`scripts/check-admin-mobile-contract.ps1`, suivant la meme regle que
+`setClubEnrollmentRight`/`setManagedAccountMembership` ci-dessus : un
+callable y entre quand le portail a une interface qui l appelle, pas a sa
+creation. `declareManagedPlayer`, `submitManagedPlayerDeclaration` et
+`archiveManagedPlayer` restent hors de cette liste, et le resteront : ce sont
+des actions de la structure cote mobile, jamais des actions admin.
 
 ### Liste verifiee par le garde-fou
 
-Ces 18 callables sont la liste complete et doivent rester en phase avec
-`functions/src/index.ts`, `lib/utils/admin_callable_action_catalog.dart` (admin)
-et `lib/services/admin_content_service.dart` (admin) -- verifie par
+Ces 24 callables (`$requiredCallables` + `$requiredContentCallables`) sont la
+liste complete et doivent rester en phase avec `functions/src/index.ts`,
+`lib/utils/admin_callable_action_catalog.dart` (admin) et
+`lib/services/admin_content_service.dart` (admin) -- verifie par
 `scripts/check-admin-mobile-contract.ps1`. `submitContactIntakeFeedback` est
 volontairement absent : c'est un callable participant, pas un callable admin.
 
