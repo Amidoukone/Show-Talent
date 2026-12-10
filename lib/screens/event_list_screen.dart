@@ -1169,8 +1169,9 @@ class _EventListScreenState extends State<EventListScreen> {
       );
     }
 
-    final canRegister =
-        currentUser.role == 'joueur' && !currentUser.isMinorProfile;
+    final canRegister = currentUser.role == 'joueur' &&
+        !currentUser.isMinorProfile &&
+        event.estPublic;
     if (!isParticipant && (!canRegister || isClosed)) {
       return const SizedBox.shrink();
     }

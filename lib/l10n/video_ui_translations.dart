@@ -652,6 +652,9 @@ class VideoUiTranslations extends Translations {
         'Session de sécurité expirée. Merci de vous reconnecter puis de '
         'relancer la suppression.',
     'eventNotOpenMessage': 'L’événement n’est pas ouvert.',
+    'eventSelectionOnlyMessage':
+        'Cet événement est sur sélection : l’organisateur choisit lui-même '
+        'les participants.',
     'eventAlreadyRegisteredMessage': 'Vous êtes déjà inscrit à cet événement.',
     'eventCapacityFullMessage':
         'La capacité maximale de cet événement est atteinte.',
@@ -1358,6 +1361,9 @@ class VideoUiTranslations extends Translations {
         'Security session expired. Please sign in again, then start the '
         'deletion over.',
     'eventNotOpenMessage': 'The event is not open.',
+    'eventSelectionOnlyMessage':
+        'This event is by selection: the organizer chooses the '
+        'participants.',
     'eventAlreadyRegisteredMessage':
         'You are already registered for this event.',
     'eventCapacityFullMessage': 'This event has reached its maximum capacity.',

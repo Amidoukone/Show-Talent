@@ -359,6 +359,18 @@ class EventRepository {
         );
       }
 
+      // L'organisateur choisit lui-meme les participants : le formulaire le
+      // promet (eventFormOpenRegistrationSubtitle), et jusqu'ici seul
+      // l'ecran suivait cette promesse -- ni cette transaction ni la regle
+      // Firestore ne lisaient estPublic, si bien qu'un joueur pouvait
+      // s'auto-inscrire en appelant directement le repository.
+      if (!event.estPublic) {
+        throw EventRepositoryException(
+          code: 'selection_only',
+          message: 'eventSelectionOnlyMessage'.tr,
+        );
+      }
+
       final alreadyRegistered = event.participants.any(
         (p) => p.uid == participant.uid,
       );

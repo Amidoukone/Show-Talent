@@ -1779,6 +1779,44 @@ await check('un joueur bloque ne peut pas s inscrire a l evenement du recruteur'
     participants: [embedded(BLOCKED_PLAYER, 'joueur')],
     lastUpdated: serverTimestamp(),
   }));
+
+// Regression admission evenement : le formulaire promet que desactiver
+// "Inscription ouverte a tous" laisse l'organisateur choisir, mais ni cette
+// regle ni la transaction mobile ne lisaient estPublic avant correction.
+const SELECTION_EVENT = 'event_selection_only';
+const FULL_EVENT = 'event_capacity_full';
+await env.withSecurityRulesDisabled(async (ctx) => {
+  const db = ctx.firestore();
+  await setDoc(doc(db, 'events', SELECTION_EVENT), {
+    statut: 'ouvert',
+    organisateur: embedded(RECRUITER, 'recruteur'),
+    participants: [],
+    estPublic: false,
+  });
+  await setDoc(doc(db, 'events', FULL_EVENT), {
+    statut: 'ouvert',
+    organisateur: embedded(RECRUITER, 'recruteur'),
+    participants: [rivalRow],
+    estPublic: true,
+    capaciteMax: 1,
+  });
+});
+await check('un joueur ne s\'inscrit pas a un evenement sur selection', 'deny', () =>
+  updateDoc(doc(player, 'events', SELECTION_EVENT), {
+    participants: [playerRow],
+    lastUpdated: serverTimestamp(),
+  }));
+await check('un joueur ne s\'inscrit pas a un evenement complet', 'deny', () =>
+  updateDoc(doc(player, 'events', FULL_EVENT), {
+    participants: [rivalRow, playerRow],
+    lastUpdated: serverTimestamp(),
+  }));
+await check('l\'organisateur selectionne lui-meme un participant sur un evenement sur selection', 'allow', () =>
+  updateDoc(doc(recruiter, 'events', SELECTION_EVENT), {
+    participants: [playerRow],
+    lastUpdated: serverTimestamp(),
+  }));
+
 await check('un utilisateur bloque ne peut pas creer de contact_intake vers le bloqueur', 'deny', () => {
   const batch = writeBatch(blockedPlayerDb);
   batch.set(doc(blockedPlayerDb, 'contact_intakes', 'pass3_blocked_intake'), {

@@ -732,12 +732,30 @@ service cloud.firestore {
       return currentEventParticipants().removeAll(nextEventParticipants());
     }
 
+    // Absent veut dire ouvert a tous : c'est le defaut pose par le modele
+    // mobile (`estPublic: ... ?? true` dans Event.fromMap) pour tout
+    // document plus ancien que ce champ, et lire un champ absent fait
+    // echouer l'evaluation de la regle (donc refuser), pas la traiter comme
+    // null -- voir currentEventViewers() juste au-dessus pour le meme garde.
+    function eventIsOpenToAll() {
+      return !("estPublic" in resource.data) || resource.data.estPublic != false;
+    }
+
+    function eventCapacityMax() {
+      return ("capaciteMax" in resource.data) && resource.data.capaciteMax is int
+        ? resource.data.capaciteMax
+        : null;
+    }
+
     function canJoinEvent() {
       let current = currentEventParticipants();
       let next = nextEventParticipants();
       let added = next.removeAll(current);
+      let capacity = eventCapacityMax();
       return !isCurrentUserMinor() &&
         !isBlockedPair(request.auth.uid, resource.data.organisateur.uid) &&
+        eventIsOpenToAll() &&
+        (capacity == null || current.size() < capacity) &&
         next.size() == current.size() + 1 &&
         next.hasAll(current) &&
         added.size() == 1 &&
