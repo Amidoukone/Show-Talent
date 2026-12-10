@@ -960,6 +960,34 @@
       ]
     },
     {
+      "collectionGroup": "managed_player_declarations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "clubUid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "declaredAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "managed_player_declarations",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "managedPlayerUid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "declaredAt",
+          "order": "DESCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "public_profiles",
       "queryScope": "COLLECTION",
       "fields": [
