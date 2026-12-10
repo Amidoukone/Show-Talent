@@ -11,6 +11,21 @@ class ContactIntakeCooldownException implements Exception {
   const ContactIntakeCooldownException();
 }
 
+/// Un [ContactIntake] pas encore ecrit, avec les references de document ou
+/// l'ecrire -- pour que l'appelant puisse l'ajouter a un lot plus large
+/// (voir [ChatRepository._buildMediatedContactIntake]).
+class _BuiltMediatedContactIntake {
+  const _BuiltMediatedContactIntake({
+    required this.intake,
+    required this.intakeRef,
+    required this.rateLimitRef,
+  });
+
+  final ContactIntake intake;
+  final DocumentReference<Map<String, dynamic>> intakeRef;
+  final DocumentReference<Map<String, dynamic>> rateLimitRef;
+}
+
 class ChatRepository {
   ChatRepository({
     FirebaseFirestore? firestore,
@@ -457,10 +472,10 @@ class ChatRepository {
       );
     }
 
-    // Verifie avant tout envoi, comme la branche ordinaire : un requerant en
-    // cooldown ne doit recevoir aucun effet de bord -- ni conversation, ni
-    // message -- la seule verification interne a _createMediatedContactIntake
-    // tomberait trop tard, une fois le message deja livre au support.
+    // Rejette tot un requerant en cooldown, avant meme de resoudre la
+    // conversation support : le message et le dossier plus bas sont de
+    // toute facon ecrits dans un seul lot, donc une reussite precedente
+    // reelle est ce que ce garde-fou protege, pas une ecriture partielle.
     await _assertContactIntakeCooldownReady(currentUser.uid);
 
     // Nom resolu au cas ou cette conversation support n'existe pas encore
@@ -494,14 +509,17 @@ class ChatRepository {
       dateEnvoi: DateTime.now(),
       estLu: false,
     );
-    final firstMessageId = await persistMessageAndConversation(
-      conversationId: conversationId,
-      message: firstMessage,
-      senderId: currentUser.uid,
-      recipientId: supportUid,
-    );
-
-    final intake = await _createMediatedContactIntake(
+    // Le message au support et le dossier de mise en relation sont ecrits
+    // dans le meme lot plutot qu'en deux commits successifs : une coupure
+    // entre les deux laissait sinon un message livre sans dossier, et une
+    // nouvelle tentative le repetait (le cooldown ne protege que contre une
+    // vraie reussite precedente, pas contre cette fenetre intermediaire).
+    final messageRef = _conversationsCollection
+        .doc(conversationId)
+        .collection('messages')
+        .doc();
+    final conversationRef = _conversationsCollection.doc(conversationId);
+    final built = _buildMediatedContactIntake(
       currentUser: currentUser,
       otherUser: otherUser,
       context: context,
@@ -509,6 +527,26 @@ class ChatRepository {
       introMessage: introMessage,
       conversationId: conversationId,
     );
+
+    final batch = _firestore.batch();
+    batch.set(messageRef, firstMessage.copyWithId(messageRef.id).toMap());
+    batch.set(conversationRef, <String, dynamic>{
+      'lastMessage': firstMessage.contenu,
+      'lastMessageDate': Timestamp.fromDate(firstMessage.dateEnvoi),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'unreadCountByUser': <String, dynamic>{
+        supportUid: FieldValue.increment(1),
+        currentUser.uid: 0,
+      },
+    }, SetOptions(merge: true));
+    batch.set(built.intakeRef, built.intake.toMap());
+    batch.set(built.rateLimitRef, <String, dynamic>{
+      'lastIntakeAt': FieldValue.serverTimestamp(),
+    });
+    await batch.commit();
+
+    final firstMessageId = messageRef.id;
+    final intake = built.intake;
 
     return GuidedConversationStartResult(
       conversationId: conversationId,
@@ -520,22 +558,23 @@ class ChatRepository {
     );
   }
 
-  /// Consigne une demande mediatisee sans jamais ouvrir de conversation
-  /// directe avec [otherUser] -- mineur, joueur gere, ou adulte ordinaire
-  /// quand la messagerie est mediatisee et sans compte de support joignable.
-  Future<ContactIntake> _createMediatedContactIntake({
+  /// Construit (sans rien ecrire) une demande mediatisee et les references
+  /// qui doivent etre posees dans le meme lot qu'elle -- le dossier et le
+  /// relevement du cooldown, et pour [_startMediatedGuidedConversation]
+  /// aussi le premier message, pour qu'une interruption entre les deux
+  /// n'arrive jamais : soit tout est ecrit, soit rien ne l'est.
+  _BuiltMediatedContactIntake _buildMediatedContactIntake({
     required AppUser currentUser,
     required AppUser otherUser,
     required ContactContext context,
     required String contactReason,
     required String introMessage,
     String? conversationId,
-  }) async {
+  }) {
     final normalizedIntro = introMessage.trim();
     if (normalizedIntro.isEmpty || normalizedIntro.length > 3000) {
       throw ArgumentError.value(introMessage, 'introMessage');
     }
-    await _assertContactIntakeCooldownReady(currentUser.uid);
     final intakeRef = _contactIntakesCollection.doc();
     final now = DateTime.now();
     final intake = ContactIntake(
@@ -560,6 +599,36 @@ class ChatRepository {
     final rateLimitRef = _firestore
         .collection('contact_intake_limits')
         .doc(currentUser.uid);
+    return _BuiltMediatedContactIntake(
+      intake: intake,
+      intakeRef: intakeRef,
+      rateLimitRef: rateLimitRef,
+    );
+  }
+
+  /// Consigne une demande mediatisee sans jamais ouvrir de conversation
+  /// directe avec [otherUser] -- mineur, joueur gere, ou adulte ordinaire
+  /// quand la messagerie est mediatisee et sans compte de support joignable.
+  Future<ContactIntake> _createMediatedContactIntake({
+    required AppUser currentUser,
+    required AppUser otherUser,
+    required ContactContext context,
+    required String contactReason,
+    required String introMessage,
+    String? conversationId,
+  }) async {
+    await _assertContactIntakeCooldownReady(currentUser.uid);
+    final built = _buildMediatedContactIntake(
+      currentUser: currentUser,
+      otherUser: otherUser,
+      context: context,
+      contactReason: contactReason,
+      introMessage: introMessage,
+      conversationId: conversationId,
+    );
+    final intake = built.intake;
+    final intakeRef = built.intakeRef;
+    final rateLimitRef = built.rateLimitRef;
     final batch = _firestore.batch();
     batch.set(intakeRef, intake.toMap());
     batch.set(rateLimitRef, <String, dynamic>{

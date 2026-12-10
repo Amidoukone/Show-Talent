@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:adfoot/l10n/video_ui_translations.dart';
 import 'package:adfoot/models/contact_intake.dart';
+import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/chat/chat_repository.dart';
 import 'package:adfoot/services/users/block_repository.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
@@ -39,6 +40,71 @@ void main() {
     expect(await repo.canSendMessage(senderId:'player', recipientId:'club'), isFalse);
     expect(await repo.canSendMessage(senderId:'player', recipientId:'support'), isTrue);
     expect(await repo.canSendMessage(senderId:'support', recipientId:'player'), isTrue);
+  });
+
+  test('mediated first contact writes the support message and the intake '
+      'atomically, in a single batch', () async {
+    final db = FakeFirebaseFirestore();
+    await db.collection('config').doc('messaging').set({
+      'mediatedOnly': true,
+      'supportUids': ['support'],
+    });
+    final policy = MessagingPolicyService()..reset();
+    addTearDown(policy.reset);
+
+    final now = DateTime(2026, 5, 12, 12);
+    AppUser buildUser(String uid, String role) => AppUser(
+      uid: uid,
+      nom: uid,
+      email: '$uid@example.com',
+      role: role,
+      photoProfil: '',
+      estActif: true,
+      emailVerified: true,
+      followers: 0,
+      followings: 0,
+      dateInscription: now,
+      dernierLogin: now,
+      followersList: <String>[],
+      followingsList: <String>[],
+      profilePublic: true,
+      allowMessages: true,
+    );
+    final player = buildUser('player', 'joueur');
+    final club = buildUser('club', 'club');
+
+    final repo = ChatRepository(firestore: db);
+    final result = await repo.startGuidedConversation(
+      currentUser: player,
+      otherUser: club,
+      context: const ContactContext(type: ContactContextType.profile, id: 'club'),
+      contactReason: ContactReasonCode.opportunity,
+      introMessage: 'Je cherche un essai au club.',
+    );
+
+    expect(result.conversationCreated, isTrue);
+    expect(result.conversationPartnerUid, 'support');
+    expect(result.conversationId, isNotEmpty);
+
+    final messages = await db
+        .collection('conversations')
+        .doc(result.conversationId)
+        .collection('messages')
+        .get();
+    expect(messages.docs, hasLength(1));
+
+    final intakes = await db.collection('contact_intakes').get();
+    expect(intakes.docs, hasLength(1));
+    final intakeData = intakes.docs.single.data();
+    expect(intakeData['requesterUid'], 'player');
+    expect(intakeData['targetUid'], 'club');
+    expect(intakeData['conversationId'], result.conversationId);
+
+    final rateLimit = await db
+        .collection('contact_intake_limits')
+        .doc('player')
+        .get();
+    expect(rateLimit.data()?['lastIntakeAt'], isNotNull);
   });
 
   test('createOrGetConversation snapshots both names so support can identify '
