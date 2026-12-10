@@ -621,8 +621,18 @@ export const archiveManagedPlayer = onCall(
         tx, playerUid, {...player.data(), ...updates}, related,
       );
       if (!latestDeclaration.empty) {
-        tx.update(latestDeclaration.docs[0].ref, {
+        const declarationDoc = latestDeclaration.docs[0];
+        tx.update(declarationDoc.ref, {
           managedPlayerArchived: true,
+          // Sans ceci, une declaration retiree avant tout examen reste
+          // "pending_review" pour toujours : le portail compte cette ligne
+          // dans ses dossiers "en attente" tout en refusant de la laisser
+          // examiner (voir le garde-fou sur declaration.archived cote
+          // portail), un etat bloque que rien ne resorbe jamais. "withdrawn"
+          // et non "rejected" : la structure a retire sa propre declaration,
+          // Adfoot ne l'a jamais refusee.
+          ...(declarationDoc.get("status") === "pending_review" ?
+            {status: "withdrawn"} : {}),
           updatedAt: fieldValue.serverTimestamp(),
         });
       }

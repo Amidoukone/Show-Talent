@@ -678,8 +678,16 @@ export async function purgeAccountData(uid: string): Promise<void> {
         tx, managedPlayerUid, {...player.data(), ...updates}, related,
       );
       if (!latestDeclaration.empty) {
-        tx.update(latestDeclaration.docs[0].ref, {
+        const declarationDoc = latestDeclaration.docs[0];
+        tx.update(declarationDoc.ref, {
           managedPlayerArchived: true,
+          // Meme garde-fou que archiveManagedPlayer, et pour la meme raison
+          // : sans lui, une declaration encore "pending_review" au moment ou
+          // sa structure ferme reste eternellement "en attente" cote
+          // portail, qui refuse par ailleurs de l'examiner une fois
+          // archivee.
+          ...(declarationDoc.get("status") === "pending_review" ?
+            {status: "withdrawn"} : {}),
           updatedAt: fieldValue.serverTimestamp(),
         });
       }

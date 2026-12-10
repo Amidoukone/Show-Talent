@@ -50,6 +50,18 @@ void main() {
       expect(declaration.declaredFacts.isEmpty, isTrue);
     });
 
+    test('a declaration withdrawn before review parses as withdrawn', () {
+      final declaration = ManagedPlayerDeclaration.fromMap({
+        'managedPlayerUid': 'player-4',
+        'clubUid': 'club-4',
+        'status': 'withdrawn',
+        'managedPlayerArchived': true,
+      });
+
+      expect(declaration.status, ManagedPlayerDeclarationStatus.withdrawn);
+      expect(declaration.archived, isTrue);
+    });
+
     test('an unrecognized status parses as unknown rather than guessing', () {
       final declaration = ManagedPlayerDeclaration.fromMap({
         'managedPlayerUid': 'player-3',

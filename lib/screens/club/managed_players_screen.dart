@@ -138,6 +138,7 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
         return l10n.managedPlayersStatusApproved;
       case ManagedPlayerDeclarationStatus.rejected:
         return l10n.managedPlayersStatusRejected;
+      case ManagedPlayerDeclarationStatus.withdrawn:
       case ManagedPlayerDeclarationStatus.unknown:
         return '';
     }
@@ -152,6 +153,7 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
         return AdColors.success;
       case ManagedPlayerDeclarationStatus.rejected:
         return AdColors.error;
+      case ManagedPlayerDeclarationStatus.withdrawn:
       case ManagedPlayerDeclarationStatus.unknown:
         return AdColors.onSurfaceMuted;
     }

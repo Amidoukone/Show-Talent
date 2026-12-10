@@ -2,15 +2,20 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'club_link.dart';
 
-/// Les trois etats d'une declaration de joueur gere.
+/// Les quatre etats d'une declaration de joueur gere.
 ///
 /// Miroir des valeurs ecrites par `functions/src/managed_players.ts`.
+/// `withdrawn` marque une declaration encore en attente d'examen au moment
+/// ou la structure retire le joueur de sa gestion (archiveManagedPlayer) :
+/// `archived` est alors deja vrai et prime sur l'affichage partout ou ce
+/// statut est lu ici, donc ce cas n'a pas besoin de son propre libelle.
 /// `unknown` n'existe que pour un document ecrit par une version plus
 /// recente du serveur.
 enum ManagedPlayerDeclarationStatus {
   pendingReview,
   approved,
   rejected,
+  withdrawn,
   unknown;
 
   static ManagedPlayerDeclarationStatus parse(Object? raw) {
@@ -21,6 +26,8 @@ enum ManagedPlayerDeclarationStatus {
         return ManagedPlayerDeclarationStatus.approved;
       case 'rejected':
         return ManagedPlayerDeclarationStatus.rejected;
+      case 'withdrawn':
+        return ManagedPlayerDeclarationStatus.withdrawn;
       default:
         return ManagedPlayerDeclarationStatus.unknown;
     }
