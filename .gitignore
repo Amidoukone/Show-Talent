@@ -93,6 +93,7 @@ service-account*.json
 /ios/Firebase/staging/GoogleService-Info.plist
 /ios/Firebase/production/GoogleService-Info.plist
 /web/firebase-messaging-config.js
+/site_pub/firebase-auth-domains.generated.js
 
 # Generated smoke-test reports
 /docs/smoke-managed-account-auth-*.json

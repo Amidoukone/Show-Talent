@@ -110,6 +110,31 @@
     return out;
   }
 
+  /**
+   * Whether `apiKey` is the one this exact hostname is expected to carry.
+   *
+   * `site_pub` is deployed as-is to both adfoot-production and adfoot-staging
+   * hosting (see firebase.json's "marketing" target), so a link crafted with
+   * a different project's apiKey would otherwise be processed here under
+   * this domain's real branding -- a convincing phishing primitive, not a
+   * functional bug: nothing about the real Adfoot account is at risk, but a
+   * password typed into this page would be captured by the attacker's own
+   * project while the browser bar still reads adfoot.org.
+   *
+   * Fails open on purpose for any hostname this map does not name --
+   * generate-auth-action-domain-config.mjs lists only the domains this site
+   * is actually deployed to, so an unmapped host (a preview channel,
+   * localhost, file://) means there is nothing to compare against, not that
+   * the link is bad.
+   */
+  function isApiKeyAllowedForThisDomain(apiKey) {
+    var domains = window.__ADFOOT_AUTH_DOMAINS__;
+    if (!domains) return true;
+    var expected = domains[window.location.hostname];
+    if (!expected) return true;
+    return expected.apiKey === apiKey;
+  }
+
   function firebaseRequest(methodName, payload, apiKey) {
     var controller = new AbortController();
     var timeout = setTimeout(function () { controller.abort(); }, 15000);
@@ -213,6 +238,10 @@
       setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
       return;
     }
+    if (!isApiKeyAllowedForThisDomain(apiKey)) {
+      setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
+      return;
+    }
 
     setState("info", copy.initialTitle, copy.initialDescription, copy.processing);
     firebaseRequest("accounts:resetPassword", {oobCode: oobCode}, apiKey)
@@ -291,6 +320,10 @@
       return;
     }
     if (!apiKey) {
+      setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
+      return;
+    }
+    if (!isApiKeyAllowedForThisDomain(apiKey)) {
       setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
       return;
     }

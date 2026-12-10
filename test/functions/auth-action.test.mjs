@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = await readFile(new URL('../../site_pub/auth-action.js', import.meta.url), 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function page(fetch, location = {}) {
+function page(fetch, location = {}, domains) {
   const nodes = new Map();
   let timeout;
   let cleared = false;
@@ -14,9 +14,11 @@ function page(fetch, location = {}) {
       handlers: {}, addEventListener(type, handler) { this.handlers[type] = handler; }, value: ''});
     return nodes.get(id);
   };
-  vm.runInNewContext(source, {window: {location: {pathname: '/account/verify',
-    origin: 'https://adfoot.org', host: 'adfoot.org',
-    href: 'https://adfoot.org/account/verify?oobCode=test&apiKey=test', ...location}},
+  const windowObject = {location: {pathname: '/account/verify',
+    origin: 'https://adfoot.org', host: 'adfoot.org', hostname: 'adfoot.org',
+    href: 'https://adfoot.org/account/verify?oobCode=test&apiKey=test', ...location}};
+  if (domains) windowObject.__ADFOOT_AUTH_DOMAINS__ = domains;
+  vm.runInNewContext(source, {window: windowObject,
     document: {getElementById: node}, URL, URLSearchParams, AbortController, fetch,
     setTimeout: (callback, milliseconds) => {assert.equal(milliseconds, 15000); timeout = callback; return 1;},
     clearTimeout: () => {cleared = true;},
@@ -61,6 +63,42 @@ test('password creation ignores repeated submissions while Firebase is pending',
   finish();
   await flush();
   assert.equal(fixture.node('success-panel').hidden,false);
+});
+
+test('a link whose apiKey belongs to a different project than this domain is refused before any request', async () => {
+  let called = false;
+  const fixture = page(
+    async () => { called = true; return {ok: true, json: async () => ({})}; },
+    {href: 'https://adfoot.org/account/verify?oobCode=test&apiKey=attacker-project-key'},
+    {'adfoot.org': {apiKey: 'real-production-key', projectId: 'adfoot-production'}},
+  );
+  await flush();
+  assert.equal(called, false);
+  assert.match(fixture.node('action-status').textContent, /invalide ou expiré/);
+  assert.equal(fixture.node('success-panel').hidden, true);
+});
+
+test('a link whose apiKey matches this domain still proceeds normally', async () => {
+  const fixture = page(
+    async () => ({ok: true, json: async () => ({})}),
+    {href: 'https://adfoot.org/account/verify?oobCode=test&apiKey=real-production-key'},
+    {'adfoot.org': {apiKey: 'real-production-key', projectId: 'adfoot-production'}},
+  );
+  await flush();
+  assert.match(fixture.node('action-status').textContent, /succès/);
+  assert.equal(fixture.node('success-panel').hidden, false);
+});
+
+test('an unmapped hostname is not blocked -- there is nothing to compare against', async () => {
+  const fixture = page(
+    async () => ({ok: true, json: async () => ({})}),
+    {hostname: 'adfoot-preview-channel.web.app',
+      href: 'https://adfoot-preview-channel.web.app/account/verify?oobCode=test&apiKey=anything'},
+    {'adfoot.org': {apiKey: 'real-production-key', projectId: 'adfoot-production'}},
+  );
+  await flush();
+  assert.match(fixture.node('action-status').textContent, /succès/);
+  assert.equal(fixture.node('success-panel').hidden, false);
 });
 
 test('a completed password action clears credentials and cannot be submitted again', async () => {
