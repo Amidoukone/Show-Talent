@@ -311,11 +311,34 @@ function collectVideoStoragePaths(data: Record<string, unknown>): string[] {
   return [...paths];
 }
 
-async function deleteStoragePathIfPresent(path: string): Promise<void> {
+async function queueStoragePurgeFailure(
+  uid: string, path: string, error: unknown,
+): Promise<void> {
+  await db.collection("storage_purge_failures").add({
+    uid,
+    path,
+    error: String(error),
+    queuedAt: fieldValue.serverTimestamp(),
+  });
+}
+
+async function deleteStoragePathIfPresent(
+  uid: string, path: string,
+): Promise<void> {
   try {
     await storage.bucket().file(path).delete();
   } catch (error) {
-    logger.warn("managed account asset deletion skipped", {path, error});
+    const code = (error as {code?: number | string}).code;
+    if (code === 404 || code === "404") return;
+    // The Firestore document about to be deleted is the only record of
+    // this path. Queue it durably now, before that reference is lost,
+    // instead of silently orphaning the object -- mirrors the
+    // not-found/other-error split in actions.ts's
+    // deleteStorageObjectIfExists, which this cannot reuse directly
+    // because it must never abort the wider account purge.
+    logger.warn("managed account asset deletion failed, queued for purge",
+      {uid, path, error});
+    await queueStoragePurgeFailure(uid, path, error);
   }
 }
 
@@ -350,7 +373,7 @@ async function deleteManagedVideos(uid: string): Promise<void> {
     refs.push(doc.ref);
     const paths = collectVideoStoragePaths(doc.data());
     for (const path of paths) {
-      await deleteStoragePathIfPresent(path);
+      await deleteStoragePathIfPresent(uid, path);
     }
   }
 
@@ -451,38 +474,54 @@ async function cleanupFollowReferences(uid: string): Promise<void> {
   const relationTargets = new Set<string>();
   const relationFollowers = new Set<string>();
 
+  // Consuming the source edge and decrementing the other side's counter in
+  // the same transaction is what makes this resumable: a retry re-reads
+  // `following`/`followers` fresh, and a relation already consumed here no
+  // longer appears in that read, so it cannot be decremented a second time.
+  // Without this, a partial failure that forces purgeAccountData to be
+  // re-run finds the same "active" edges again and applies another -1.
   for (const edge of outgoingEdges.docs) {
     const targetUid = edge.id;
     relationTargets.add(targetUid);
     const targetRef = db.collection("users").doc(targetUid);
-    const targetSnap = await targetRef.get();
-    const updates: Promise<unknown>[] = [
-      targetRef.collection("followers").doc(uid).delete(),
-    ];
-    if (edge.data().active === true && targetSnap.exists) {
-      updates.push(targetRef.update({
-        followers: fieldValue.increment(-1),
-        updatedAt: fieldValue.serverTimestamp(),
-      }));
-    }
-    await Promise.all(updates);
+    const sourceEdgeRef = edge.ref;
+    await db.runTransaction(async (tx) => {
+      const [sourceEdge, targetSnap] = await Promise.all([
+        tx.get(sourceEdgeRef),
+        tx.get(targetRef),
+      ]);
+      if (!sourceEdge.exists) return;
+      tx.delete(targetRef.collection("followers").doc(uid));
+      tx.delete(sourceEdgeRef);
+      if (sourceEdge.get("active") === true && targetSnap.exists) {
+        tx.update(targetRef, {
+          followers: fieldValue.increment(-1),
+          updatedAt: fieldValue.serverTimestamp(),
+        });
+      }
+    });
   }
 
   for (const edge of incomingEdges.docs) {
     const followerUid = edge.id;
     relationFollowers.add(followerUid);
     const followerRef = db.collection("users").doc(followerUid);
-    const followerSnap = await followerRef.get();
-    const updates: Promise<unknown>[] = [
-      followerRef.collection("following").doc(uid).delete(),
-    ];
-    if (edge.data().active === true && followerSnap.exists) {
-      updates.push(followerRef.update({
-        followings: fieldValue.increment(-1),
-        updatedAt: fieldValue.serverTimestamp(),
-      }));
-    }
-    await Promise.all(updates);
+    const sourceEdgeRef = edge.ref;
+    await db.runTransaction(async (tx) => {
+      const [sourceEdge, followerSnap] = await Promise.all([
+        tx.get(sourceEdgeRef),
+        tx.get(followerRef),
+      ]);
+      if (!sourceEdge.exists) return;
+      tx.delete(followerRef.collection("following").doc(uid));
+      tx.delete(sourceEdgeRef);
+      if (sourceEdge.get("active") === true && followerSnap.exists) {
+        tx.update(followerRef, {
+          followings: fieldValue.increment(-1),
+          updatedAt: fieldValue.serverTimestamp(),
+        });
+      }
+    });
   }
 
   // Compatibility while the one-time array migration is still running.
@@ -548,9 +587,7 @@ export async function purgeAccountData(uid: string): Promise<void> {
   if (!ownedEvents.empty) {
     await Promise.all(
       ownedEvents.docs.map((eventDoc) =>
-        storage.bucket().file(`eventFlyers/${eventDoc.id}`)
-          .delete({ignoreNotFound: true})
-          .catch(() => undefined),
+        deleteStoragePathIfPresent(uid, `eventFlyers/${eventDoc.id}`),
       ),
     );
     await deleteDocsInChunks(ownedEvents.docs.map((doc) => doc.ref));

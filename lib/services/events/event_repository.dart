@@ -282,29 +282,30 @@ class EventRepository {
     });
   }
 
-  /// Supprime l'affiche du stockage, sans faire echouer l'appelant.
+  /// Supprime l'affiche du stockage.
   ///
   /// Un fichier absent est le cas courant -- la plupart des evenements n'ont
-  /// pas d'affiche -- et ce n'est pas une erreur.
+  /// pas d'affiche -- et ce n'est pas une erreur. Toute autre erreur est
+  /// relancee plutot qu'avalee : [deleteEvent] s'arrete alors avant
+  /// d'effacer le document, pour ne jamais perdre la seule reference a un
+  /// fichier qui, lui, est toujours dans le stockage. `EventController`
+  /// rattrape deja cette exception et la restitue a l'ecran sous forme
+  /// d'echec, l'organisateur peut donc reessayer.
   Future<void> deleteFlyer(String eventId) async {
     try {
       await _storage.ref('eventFlyers/$eventId').delete();
     } on FirebaseException catch (error) {
       if (error.code == 'object-not-found') return;
-      AppLogger.warning(
-        'Suppression affiche evenement echouee: $error',
-        source: 'EventRepository.deleteFlyer',
-        error: error,
-      );
+      rethrow;
     }
   }
 
-  /// Supprime l'evenement, puis son affiche.
+  /// Supprime l'affiche de l'evenement, puis l'evenement lui-meme.
   ///
   /// Dans cet ordre : la regle de stockage lit le document pour autoriser la
   /// suppression du fichier, donc l'inverse marcherait par accident tant que
   /// le document existe encore, et pas apres. L'affiche est donc retiree
-  /// avant, et le document ensuite.
+  /// avant, et le document ensuite -- et seulement si elle a reussi.
   Future<void> deleteEvent(String eventId) async {
     await deleteFlyer(eventId);
     await _eventsCollection.doc(eventId).delete();
