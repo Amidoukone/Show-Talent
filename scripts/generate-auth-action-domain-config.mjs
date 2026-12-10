@@ -10,31 +10,12 @@
 import {execFileSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {HOSTING_ENVIRONMENTS} from './hosting-domains.mjs';
 
-const PROJECTS = [
-  {
-    alias: 'adfoot-production',
-    appId: '1:975666203662:web:75e8ffc66e6340bf32005f',
-    hostnames: [
-      'adfoot.org',
-      'adfoot-production.web.app',
-      'adfoot-production.firebaseapp.com',
-    ],
-  },
-  {
-    alias: 'adfoot-staging',
-    appId: '1:467972880318:web:91ee78273428c7ccadebef',
-    hostnames: [
-      'adfoot-staging.web.app',
-      'adfoot-staging.firebaseapp.com',
-    ],
-  },
-];
-
-function fetchWebApiKey(project) {
+function fetchWebApiKey(environment) {
   const raw = execFileSync(
     'firebase.cmd',
-    ['apps:sdkconfig', 'web', project.appId, '--project', project.alias],
+    ['apps:sdkconfig', 'web', environment.webAppId, '--project', environment.alias],
     {encoding: 'utf8', shell: true},
   );
   // The CLI prints a JS assignment (`const firebaseConfig = {...};`) to
@@ -42,21 +23,36 @@ function fetchWebApiKey(project) {
   // avoids so the key never touches disk outside the generated output below.
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) {
-    throw new Error(`Could not parse apps:sdkconfig output for ${project.alias}`);
+    throw new Error(`Could not parse apps:sdkconfig output for ${environment.alias}`);
   }
   const config = JSON.parse(match[0]);
   if (!config.apiKey) {
-    throw new Error(`No apiKey in apps:sdkconfig output for ${project.alias}`);
+    throw new Error(`No apiKey in apps:sdkconfig output for ${environment.alias}`);
   }
   return {apiKey: config.apiKey, projectId: config.projectId};
 }
 
 const domains = {};
-for (const project of PROJECTS) {
-  const {apiKey, projectId} = fetchWebApiKey(project);
-  for (const hostname of project.hostnames) {
-    domains[hostname] = {apiKey, projectId};
+const skipped = [];
+for (const environment of Object.values(HOSTING_ENVIRONMENTS)) {
+  // Non-fatal per environment: a deploy running with credentials scoped to
+  // only one project (a plausible least-privilege CI setup, even though
+  // today's hosting deploys are run by hand) must still be able to produce
+  // a usable file for the domains it CAN authenticate against, rather than
+  // aborting the whole deploy over a project it was never asked to touch.
+  try {
+    const {apiKey, projectId} = fetchWebApiKey(environment);
+    for (const hostname of environment.hostnames) {
+      domains[hostname] = {apiKey, projectId};
+    }
+  } catch (error) {
+    skipped.push(environment.alias);
+    console.warn(`Skipping ${environment.alias}: ${error.message}`);
   }
+}
+
+if (Object.keys(domains).length === 0) {
+  throw new Error('Could not fetch a Web API key for any project -- nothing to write.');
 }
 
 const outPath = resolve('site_pub/firebase-auth-domains.generated.js');
@@ -66,3 +62,6 @@ writeFileSync(
   `${banner}window.__ADFOOT_AUTH_DOMAINS__ = ${JSON.stringify(domains, null, 2)};\n`,
 );
 console.log(`Wrote ${outPath} for: ${Object.keys(domains).join(', ')}`);
+if (skipped.length > 0) {
+  console.warn(`Incomplete: no key for ${skipped.join(', ')} -- those hostnames fail open until this is rerun with access to them.`);
+}
