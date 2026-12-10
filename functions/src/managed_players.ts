@@ -163,7 +163,8 @@ export const declareManagedPlayer = onCall(
         throw new HttpsError("permission-denied", "Structure indisponible.");
       }
       const clubData = club.data() ?? {};
-      if (!caller.isAdmin && !readClubEnrollmentRight(clubData).active) {
+      const clubEnrollment = readClubEnrollmentRight(clubData);
+      if (!caller.isAdmin && !clubEnrollment.active) {
         throw new HttpsError("permission-denied", "Habilitation inactive.");
       }
       await assertUnderManagedPlayerLimit(tx, clubUid, clubData);
@@ -185,8 +186,12 @@ export const declareManagedPlayer = onCall(
         isManagedProfile: true,
         managedByClubUid: clubUid,
         managedPlayerArchived: false,
-        managedPlayerDeclaredUnderAgreementRef:
-          caller.enrollment?.agreementRef ?? null,
+        // Pris sur le club relu dans cette transaction, jamais sur
+        // caller.enrollment : un admin qui declare au nom du club a
+        // caller.enrollment === null (assertEnrollerCaller ne lit pas le
+        // club pour un admin), donc lire caller perdait systematiquement
+        // la reference d'accord dans ce cas.
+        managedPlayerDeclaredUnderAgreementRef: clubEnrollment.agreementRef,
         // Reserve pour une eventuelle conversion future vers un compte
         // propre. Aucun code ne lit ce champ aujourd'hui.
         futureAuthClaimUid: null,
@@ -223,7 +228,9 @@ export const declareManagedPlayer = onCall(
         // a la creation ; ce doublon ne nourrit jamais le profil.
         managedPlayerNom: nom,
         declaredFacts,
-        declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
+        // Meme source que managedPlayerDeclaredUnderAgreementRef ci-dessus,
+        // pour la meme raison.
+        declaredUnderAgreementRef: clubEnrollment.agreementRef,
         status: "pending_review",
         declaredAt: stamp,
         declaredBy: caller.uid,

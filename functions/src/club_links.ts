@@ -262,8 +262,8 @@ export const proposeClubLink = onCall(
         player.get("role") !== "joueur") {
         throw new HttpsError("failed-precondition", "Joueur indisponible.");
       }
-      if (!caller.isAdmin &&
-        !readClubEnrollmentRight(currentClub.data()).active) {
+      const clubEnrollment = readClubEnrollmentRight(currentClub.data());
+      if (!caller.isAdmin && !clubEnrollment.active) {
         throw new HttpsError("permission-denied", "Habilitation inactive.");
       }
       await assertNoOpenLink(playerUid, clubUid, tx);
@@ -279,7 +279,12 @@ export const proposeClubLink = onCall(
         // La reference de l'accord sous lequel cette declaration a ete faite.
         // C'est elle qui rend la cascade de revocation possible : retirer
         // l'habilitation d'un club doit pouvoir retrouver ce qu'il a declare.
-        declaredUnderAgreementRef: caller.enrollment?.agreementRef ?? null,
+        // Prise sur currentClub relu dans cette transaction, jamais sur
+        // caller.enrollment : pour un admin agissant au nom du club, ce
+        // dernier est toujours null (assertEnrollerCaller ne le peuple que
+        // pour un appelant club), ce qui effacait silencieusement la
+        // reference pour toute declaration faite par l'administration.
+        declaredUnderAgreementRef: clubEnrollment.agreementRef,
         declaredAt: fieldValue.serverTimestamp(),
         declaredBy: caller.uid,
         declaredByAdmin: caller.isAdmin,
@@ -695,6 +700,7 @@ export const enrollClubPlayer = onCall(
         "Le declarant doit etre un compte club.",
       );
     }
+    const clubEnrollment = readClubEnrollmentRight(clubData);
 
     // Voir le commentaire de tete : refuser une adresse connue evite qu'un
     // club touche au compte d'un joueur deja inscrit.
@@ -727,7 +733,9 @@ export const enrollClubPlayer = onCall(
       clubDeclaration: {
         linkId: linkRef.id,
         clubUid,
-        agreementRef: caller.enrollment?.agreementRef ?? null,
+        // Sur clubData relu ci-dessus, jamais sur caller.enrollment : voir
+        // le commentaire equivalent de proposeClubLink plus haut.
+        agreementRef: clubEnrollment.agreementRef,
         declaredFacts,
       },
     });
