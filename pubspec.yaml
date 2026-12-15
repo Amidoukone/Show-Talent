@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.2.0+69
+version: 1.2.0+70
 
 environment:
   # Not the lowest that resolves, the one everything is built and
@@ -104,6 +104,12 @@ dev_dependencies:
   firebase_core_platform_interface: ^8.1.0
   fake_cloud_firestore: ^4.2.0
   firebase_auth_mocks: ^0.15.2
+  # Pour lire AndroidManifest.xml et les .plist dans les tests
+  # (platform_manifest_wellformed_test.dart). Deja present en transitif, mais
+  # declare ici parce qu'un test ne doit pas dependre de ce qu'une autre
+  # dependance se trouve tirer : le jour ou elle cesse de le faire, c'est la
+  # verification du manifeste qui disparait.
+  xml: ^7.1.0
 
 
 
