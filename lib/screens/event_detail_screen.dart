@@ -1,11 +1,11 @@
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
+import 'package:adfoot/widgets/event_selection_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 
 import 'package:adfoot/controller/event_controller.dart';
-import 'package:adfoot/controller/chat_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/models/contact_intake.dart';
 
@@ -15,14 +15,11 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/screens/event_form_screen.dart';
 import 'package:adfoot/screens/profile_screen.dart';
 import 'package:adfoot/screens/chat_screen.dart';
-import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
-import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:adfoot/widgets/ad_owner_tag.dart';
 import 'package:adfoot/widgets/ad_opportunity_status_badge.dart';
-import 'package:adfoot/widgets/contact_intake_sheet.dart';
 import 'package:adfoot/utils/football_vocabulary_labels.dart';
 
 class EventDetailsScreen extends StatelessWidget {
@@ -291,7 +288,7 @@ class EventDetailsScreen extends StatelessWidget {
             icon: Icons.groups,
             label: l10n.eventCapacityLabel,
             value: l10n.eventCapacityValueLabel(
-              currentEvent.participants.length,
+              currentEvent.participantCount,
               currentEvent.capaciteMax!,
             ),
           ),
@@ -371,7 +368,12 @@ class EventDetailsScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        if (currentEvent.participants.isEmpty)
+        if (currentEvent.participationUnavailable)
+          Text(l10n.opportunityListUnavailable)
+        else if (!isOrganisateur && currentEvent.privateParticipantCount != null &&
+            currentEvent.participantCount > 0)
+          Text(l10n.eventPrivateRoster)
+        else if (currentEvent.participants.isEmpty)
           Text(
             l10n.eventNoParticipantsMessage,
             style: const TextStyle(color: AdColors.onSurfaceMuted),
@@ -413,7 +415,7 @@ class EventDetailsScreen extends StatelessWidget {
               );
             }).toList(),
           ),
-        if (currentEvent.participants.length > 3)
+        if (!currentEvent.participationUnavailable && currentEvent.participants.length > 3)
           TextButton(
             onPressed: () => _showParticipants(
               currentEvent.participants,
@@ -426,20 +428,19 @@ class EventDetailsScreen extends StatelessWidget {
               ),
             ),
             child: Text(l10n.eventViewAllParticipantsButton),
-          )
-        else if (isOrganisateur && currentEvent.participants.isEmpty)
-          TextButton(
-            onPressed: () => _showParticipants(
-              currentEvent.participants,
-              contactContext: ContactContext.event(
-                eventId: currentEvent.id,
-                title: currentEvent.titre,
-                sourceLabel: ContactContext.labelForType(
-                  ContactContextType.participants,
-                ),
-              ),
+          ),
+        if (isOrganisateur && !currentEvent.estPublic &&
+            !currentEvent.participationUnavailable && currentEvent.isOpenForRegistration &&
+            !currentEvent.isExpired)
+          TextButton.icon(
+            onPressed: () => showModalBottomSheet<void>(
+              context: context,
+              isScrollControlled: true,
+              useSafeArea: true,
+              builder: (_) => EventSelectionSheet(event: currentEvent),
             ),
-            child: Text(l10n.eventManageParticipantsButton),
+            icon: const Icon(Icons.manage_accounts_outlined),
+            label: Text(l10n.eventManageParticipantsButton),
           ),
       ],
     );
@@ -513,7 +514,6 @@ class EventDetailsScreen extends StatelessWidget {
 
   void _openChatWith(AppUser other, {required ContactContext context}) async {
     final l10n = AppLocalizations.of(Get.context!)!;
-    final chat = Get.find<ChatController>();
 
     final current = Get.find<UserController>().user;
     if (current == null) return;
@@ -522,95 +522,12 @@ class EventDetailsScreen extends StatelessWidget {
       return;
     }
 
-    if (!current.allowMessages || !other.allowMessages) {
-      AdFeedback.warning(
-        l10n.profileMessagingDisabledTitle,
-        !current.allowMessages
-            ? l10n.profileMessagingDisabledSenderMessage
-            : l10n.profileMessagingDisabledRecipientMessage,
-      );
-      return;
-    }
-
-    try {
-      final existingConversationId = await chat.findExistingConversationId(
-        currentUserId: current.uid,
-        otherUserId: other.uid,
-      );
-
-      if (existingConversationId != null && existingConversationId.isNotEmpty) {
-        Get.to(
-          () => ChatScreen(
-            conversationId: existingConversationId,
-            otherUser: other,
-          ),
-        );
-        return;
-      }
-
-      final policy = await MessagingPolicyService().fetch();
-      if (!policy.canRequestProfileContact(
-        other.uid,
-        senderUid: current.uid,
-        targetIsMinor: other.isMinorProfile,
-        senderIsVerifiedRecruiter: current.isVerifiedRecruiter,
-      )) {
-        AdFeedback.info(
-          l10n.messagingMediatedTitle,
-          l10n.messagingMediatedMessage,
-        );
-        return;
-      }
-
-      final draft = await Get.bottomSheet<GuidedContactDraft>(
-        ContactIntakeSheet(
-          currentUser: current,
-          otherUser: other,
-          context: context,
-        ),
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-      );
-
-      if (draft == null) {
-        return;
-      }
-
-      final result = await chat.startGuidedConversation(
-        currentUser: current,
-        otherUser: other,
-        context: draft.context,
-        contactReason: draft.reasonCode,
-        introMessage: draft.introMessage,
-      );
-
-      if (result.createdIntake) {
-        AdFeedback.info(
-          l10n.offreContactRecordedTitle,
-          l10n.offreContactRecordedMessage,
-        );
-      }
-
-      if (other.isMinorProfile) return;
-
-      // Mediated: the conversation opened is with Adfoot Support, not with
-      // `other` -- the "contact recorded" feedback above already told the
-      // requester their request was taken into account.
-      final partnerUid = result.conversationPartnerUid;
-      if (partnerUid != null && partnerUid != other.uid) return;
-
-      Get.to(
-        () =>
-            ChatScreen(conversationId: result.conversationId, otherUser: other),
-      );
-    } on ChatFlowException catch (error) {
-      AdFeedback.error(l10n.profileActionErrorTitle, error.message);
-    } catch (_) {
-      AdFeedback.error(
-        l10n.profileActionErrorTitle,
-        l10n.selectUserStartConversationFailedMessage,
-      );
-    }
+    await ChatScreen.openSupport(
+      current,
+      l10n,
+      source: context,
+      protectedProfile: other.isMinorProfile || other.isManagedProfile,
+    );
   }
 }
 // =========================================================
@@ -725,7 +642,6 @@ class _ParticipantsModalState extends State<_ParticipantsModal> {
                     trailing: IconButton(
                       icon: Icon(Icons.chat_bubble_outline, color: cs.primary),
                       onPressed: () async {
-                        final chat = Get.find<ChatController>();
 
                         final current = Get.find<UserController>().user;
                         if (current == null) return;
@@ -739,108 +655,12 @@ class _ParticipantsModalState extends State<_ParticipantsModal> {
                           return;
                         }
 
-                        if (!current.allowMessages || !p.allowMessages) {
-                          AdFeedback.warning(
-                            l10n.profileMessagingDisabledTitle,
-                            !current.allowMessages
-                                ? l10n.profileMessagingDisabledSenderMessage
-                                : l10n.profileMessagingDisabledRecipientMessage,
-                          );
-                          return;
-                        }
-
-                        try {
-                          final existingConversationId = await chat
-                              .findExistingConversationId(
-                                currentUserId: current.uid,
-                                otherUserId: p.uid,
-                              );
-
-                          if (existingConversationId != null &&
-                              existingConversationId.isNotEmpty) {
-                            Get.to(
-                              () => ChatScreen(
-                                conversationId: existingConversationId,
-                                otherUser: p,
-                              ),
-                            );
-                            return;
-                          }
-
-                          final policy = await MessagingPolicyService().fetch();
-                          if (!policy.canRequestProfileContact(
-                            p.uid,
-                            senderUid: current.uid,
-                            targetIsMinor: p.isMinorProfile,
-                            senderIsVerifiedRecruiter:
-                                current.isVerifiedRecruiter,
-                          )) {
-                            AdFeedback.info(
-                              l10n.messagingMediatedTitle,
-                              l10n.messagingMediatedMessage,
-                            );
-                            return;
-                          }
-
-                          final draft =
-                              await Get.bottomSheet<GuidedContactDraft>(
-                                ContactIntakeSheet(
-                                  currentUser: current,
-                                  otherUser: p,
-                                  context: widget.contactContext,
-                                ),
-                                isScrollControlled: true,
-                                backgroundColor: Colors.transparent,
-                              );
-
-                          if (draft == null) {
-                            return;
-                          }
-
-                          final result = await chat.startGuidedConversation(
-                            currentUser: current,
-                            otherUser: p,
-                            context: draft.context,
-                            contactReason: draft.reasonCode,
-                            introMessage: draft.introMessage,
-                          );
-
-                          if (result.createdIntake) {
-                            AdFeedback.info(
-                              l10n.offreContactRecordedTitle,
-                              l10n.offreContactRecordedMessage,
-                            );
-                          }
-
-                          if (p.isMinorProfile) return;
-
-                          // Mediated: the conversation opened is with
-                          // Adfoot Support, not with `p` -- the "contact
-                          // recorded" feedback above already told the
-                          // requester their request was taken into
-                          // account.
-                          final partnerUid = result.conversationPartnerUid;
-                          if (partnerUid != null && partnerUid != p.uid) {
-                            return;
-                          }
-
-                          Get.to(
-                            () => ChatScreen(
-                              conversationId: result.conversationId,
-                              otherUser: p,
-                            ),
-                          );
-                        } on ChatFlowException catch (error) {
-                          AdFeedback.error(
-                            l10n.profileActionErrorTitle,
-                            error.message,
-                          );
-                        } catch (_) {
-                          AdFeedback.error(
-                            l10n.profileActionErrorTitle,
-                            l10n.selectUserStartConversationFailedMessage,
-                          );
-                        }
+                        await ChatScreen.openSupport(
+                          current,
+                          l10n,
+                          source: widget.contactContext,
+                          protectedProfile: p.isMinorProfile || p.isManagedProfile,
+                        );
                       },
                     ),
                   );

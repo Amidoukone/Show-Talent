@@ -70,8 +70,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Seydou Keita'), findsOneWidget);
-      expect(find.text('ST'), findsOneWidget);
-      expect(find.text('GK'), findsOneWidget);
+      expect(find.text('Attaquant'), findsOneWidget);
+      expect(find.text('Gardien'), findsOneWidget);
+      await firestore.doc('public_profiles/player-confirmed').update({'nom': 'Awa'});
+      await tester.pumpAndSettle();
+      expect(find.text('Awa'), findsOneWidget);
+      expect(find.text('Seydou Keita'), findsNothing);
       // The declared player's own name is never fetched or shown.
       expect(find.text('player-declared'), findsNothing);
     },

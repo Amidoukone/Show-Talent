@@ -1,6 +1,7 @@
 /* eslint-disable linebreak-style */
 /* eslint-disable require-jsdoc */
 
+import {accountUnavailable, unpublishedManagedPlayer} from "./account_access";
 import {isDeepStrictEqual} from "node:util";
 import {onDocumentWritten} from "firebase-functions/v2/firestore";
 import {db} from "./firebase";
@@ -31,6 +32,11 @@ export function videoSubjectUid(
   return null;
 }
 
+// Explicit refusal overrides a stale consent timestamp.
+export const videoConsentGranted = (video: FirebaseFirestore.DocumentData) =>
+  video.playerConsentDecision !== "refused" &&
+  (video.playerConsentRequired !== true || video.playerConsentAt != null);
+
 /**
  * Public audience shared by profile writes, moderation and video triggers.
  * @param {FirebaseFirestore.DocumentData|undefined} profile Subject profile.
@@ -42,9 +48,9 @@ export function publicVideoAudience(
   video: FirebaseFirestore.DocumentData,
 ): boolean {
   return profile?.isMinorProfile === false &&
-    profile.authDisabled !== true && profile.estActif !== false &&
+    !accountUnavailable(profile) && profile.estActif !== false &&
     profile.profilePublic !== false &&
-    !(video.playerConsentRequired === true && video.playerConsentAt == null);
+    !unpublishedManagedPlayer(profile) && videoConsentGranted(video);
 }
 
 // List rules cannot look up an unknown document owner. These server-maintained
@@ -58,25 +64,35 @@ export async function readProfileAccess(
   // par un club hors de la resynchronisation : le jour ou un joueur devient
   // mineur ou perd son consentement, sa propre video serait masquee et celle
   // de son club resterait visible.
-  const [authored, featured] = await Promise.all([
-    tx.get(db.collection("videos").where("uid", "==", uid)),
-    tx.get(db.collection("videos").where("playerUid", "==", uid)),
+  const videoFields = ["uid", "playerUid", "publicFeedVisible",
+    "playerConsentDecision", "playerConsentRequired", "playerConsentAt"];
+  const [authored, featured, conversations] = await Promise.all([
+    tx.get(db.collection("videos").where("uid", "==", uid)
+      .select(...videoFields)),
+    tx.get(db.collection("videos").where("playerUid", "==", uid)
+      .select(...videoFields)),
+    tx.get(db.collection("conversations")
+      .where("utilisateurIds", "array-contains", uid)
+      .select("utilisateurIds", "readableBy")),
   ]);
   const byId = new Map<string, FirebaseFirestore.QueryDocumentSnapshot>();
   for (const doc of [...authored.docs, ...featured.docs]) {
     byId.set(doc.id, doc);
   }
   const videos = {docs: [...byId.values()]};
-  const conversations = await tx.get(db.collection("conversations")
-    .where("utilisateurIds", "array-contains", uid));
   const peerIds = new Set<string>();
   for (const doc of conversations.docs) {
-    for (const id of doc.data().utilisateurIds ?? []) {
-      if (typeof id === "string" && id !== uid) peerIds.add(id);
+    const ids = doc.data().utilisateurIds;
+    if (!Array.isArray(ids) || ids.length !== 2) continue;
+    for (const id of ids) {
+      if (typeof id === "string" && id && !id.includes("/") && id !== uid) {
+        peerIds.add(id);
+      }
     }
   }
   const peers = peerIds.size ? await tx.getAll(
     ...[...peerIds].map((id) => db.collection("users").doc(id)),
+    {fieldMask: ["isMinorProfile"]},
   ) : [];
   return {videos, conversations, peers};
 }
@@ -110,7 +126,7 @@ export function writeProfileAccess(
 }
 
 export const syncVideoAudience = onDocumentWritten(
-  {...LOW_CPU_REGION_OPTIONS, document: "videos/{videoId}"},
+  {...LOW_CPU_REGION_OPTIONS, document: "videos/{videoId}", retry: true},
   async (event) => {
     if (!event.data?.after.exists) return;
     const ref = db.collection("videos").doc(event.params.videoId);

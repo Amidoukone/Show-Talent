@@ -1,11 +1,16 @@
 /* eslint-disable linebreak-style */
 
 import {isDeepStrictEqual} from "node:util";
+import {Timestamp} from "firebase-admin/firestore";
 import {onDocumentWritten} from "firebase-functions/v2/firestore";
 
 import {db, fieldValue} from "./firebase";
+import {unpublishedManagedPlayer} from "./account_access";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
-import {deriveBirthYearAndMinorStatus} from "./user_search_fields";
+import {
+  contactAgeChanged,
+  deriveBirthYearAndMinorStatus,
+} from "./user_search_fields";
 import {readProfileAccess, writeProfileAccess} from "./profile_access_sync";
 import {
   findContactLeakFields,
@@ -216,6 +221,8 @@ function copyField(
 export function hasSubmittedProfileForReview(
   source: FirebaseFirestore.DocumentData,
 ): boolean {
+  if (source.accountErasurePending === true ||
+      unpublishedManagedPlayer(source)) return false;
   const status = String(source.profileVerificationStatus ?? "")
     .trim().toLowerCase();
   if (source.isMinorProfile === true && source.minorProfileApproved === true &&
@@ -260,7 +267,9 @@ export function shouldGrandfatherSubmission(
   source: FirebaseFirestore.DocumentData,
   startedAt: Date,
 ): boolean {
-  if (source.profileSubmittedAt != null) return false;
+  if (source.profileSubmittedAt != null || unpublishedManagedPlayer(source)) {
+    return false;
+  }
   if (source.profileSubmissionRequired === true ||
     source.provisionedBy?.kind === "club") return false;
 
@@ -396,6 +405,8 @@ export function buildPublicProfileProjection(
   source: FirebaseFirestore.DocumentData,
   isMinor = false,
 ): FirebaseFirestore.DocumentData | null {
+  if (source.accountErasurePending === true ||
+      unpublishedManagedPlayer(source)) return null;
   const role = typeof source.role === "string" ? source.role : undefined;
   if (isMinor) {
     if (source.authDisabled === true || source.estActif === false) {
@@ -506,6 +517,20 @@ export function buildPublicProfileProjection(
   return projection;
 }
 
+/** Compare persisted projection content, including any unexpected fields.
+ * @param {FirebaseFirestore.DocumentData|undefined} stored Stored snapshot.
+ * @param {FirebaseFirestore.DocumentData|null} expected Recomputed projection.
+ * @return {boolean} True if no write is necessary.
+ */
+export function projectionIsCurrent(
+  stored: FirebaseFirestore.DocumentData | undefined,
+  expected: FirebaseFirestore.DocumentData | null,
+): boolean {
+  if (!stored || !expected) return !stored && !expected;
+  const {updatedAt, ...content} = stored;
+  return updatedAt instanceof Timestamp && isDeepStrictEqual(content, expected);
+}
+
 /**
  * Whether a user write changes any value visible in the projection.
  * @param {string} uid User ID.
@@ -526,26 +551,21 @@ export function publicProfileChanged(
   const newProjection = after ?
     buildPublicProfileProjection(uid, after, after.isMinorProfile === true) :
     null;
-  const oldProtectionState = before ? [
-    before.authDisabled === true,
-    before.estActif === false,
-    before.profilePublic === false,
-    before.minorProfileApproved === true,
-    before.isMinorProfile === true,
-    before.minorProtectionRequired === true,
-    before.minorMediaConsentApproved === true,
-    before.minorMediaPurgePending === true,
-  ] : null;
-  const newProtectionState = after ? [
-    after.authDisabled === true,
-    after.estActif === false,
-    after.profilePublic === false,
-    after.minorProfileApproved === true,
-    after.isMinorProfile === true,
-    after.minorProtectionRequired === true,
-    after.minorMediaConsentApproved === true,
-    after.minorMediaPurgePending === true,
-  ] : null;
+  const protection = (data: FirebaseFirestore.DocumentData | null) => data && [
+    unpublishedManagedPlayer(data),
+    data.accountErasurePending === true,
+    data.authDisabled === true,
+    data.estActif === false,
+    data.profilePublic === false,
+    data.minorProfileApproved === true,
+    data.isMinorProfile === false,
+    data.isMinorProfile === true,
+    data.minorProtectionRequired === true,
+    data.minorMediaConsentApproved === true,
+    data.minorMediaPurgePending === true,
+  ];
+  const oldProtectionState = protection(before);
+  const newProtectionState = protection(after);
   // Le verdict de retrait entre dans la comparaison, sans quoi le
   // signalement ne serait jamais ecrit dans le cas le plus courant.
   //
@@ -624,6 +644,7 @@ export async function syncPublicProfile(
     }
     const now = new Date();
     if (user.exists && previousProjection.exists &&
+      previousProjection.get("profileState") !== "withheld" &&
       shouldGrandfatherSubmission(userData, now)) {
       userData.profileSubmittedAt = userData.dateInscription ?? now;
       tx.update(userRef, {
@@ -676,10 +697,12 @@ export async function syncPublicProfile(
     // account deletion) or for a withheld minor (see the isMinor guard in
     // buildPublicProfileProjection) -- both delete. A withheld adult is
     // still a document, carrying only its withhold reason.
-    if (projection) {
-      tx.set(ref, {...projection, updatedAt: fieldValue.serverTimestamp()});
-    } else {
-      tx.delete(ref);
+    if (!projectionIsCurrent(previousProjection.data(), projection)) {
+      if (projection) {
+        tx.set(ref, {...projection, updatedAt: fieldValue.serverTimestamp()});
+      } else {
+        tx.delete(ref);
+      }
     }
     writeProfileAccess(tx, uid, {
       ...userData, isMinorProfile: user.exists ? isMinor : true,
@@ -692,6 +715,7 @@ export const syncPublicProfileOnUserWrite = onDocumentWritten(
   {
     ...LOW_CPU_REGION_OPTIONS,
     document: "users/{uid}",
+    retry: true,
   },
   async (event) => {
     if (!publicProfileChanged(
@@ -708,9 +732,11 @@ export const syncPublicProfileOnContactWrite = onDocumentWritten(
   {
     ...LOW_CPU_REGION_OPTIONS,
     document: "users/{uid}/private/contact",
+    retry: true,
   },
   async (event) => {
     if (!event.data?.after?.exists && !event.data?.before?.exists) return;
+    if (!contactAgeChanged(event.data)) return;
     const beforeBirthDate = event.data?.before?.get("birthDate");
     const wasBirthDateRecorded = beforeBirthDate != null;
     const userRef = db.collection("users").doc(event.params.uid);

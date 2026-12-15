@@ -3,22 +3,27 @@
 /* eslint-disable require-jsdoc */
 /* eslint-disable max-len */
 
+import {accountUnavailable, unpublishedManagedPlayer} from "./account_access";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {db, fieldValue, messaging, storage} from "./firebase";
 import {MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {normalizeNotificationText} from "./notification_text";
-import {videoSubjectUid} from "./profile_access_sync";
+import {videoConsentGranted, videoSubjectUid} from "./profile_access_sync";
 import {
   APNS_ALERT_OPTIONS,
-  getUserPushToken,
+  getUserPushTokens,
+  MAX_MULTICAST_TOKENS,
+  registeredDevices,
+  storeDevices,
+  tokenKey,
   pushTokenRef,
   reportPushSendFailure,
 } from "./push_delivery";
 import {enqueueFanoutCampaign} from "./fanout_campaigns";
 import {scanFreeText} from "./contact_redaction";
-import {isSafeDocumentId} from "./admin_account_support";
+import {isActiveAdminProfile, isSafeDocumentId} from "./admin_account_support";
 
 type SuccessResponse<T> = {
   success: true;
@@ -403,21 +408,20 @@ async function assertCanInteractWithVideo(
   const callerSnap = await tx.get(db.collection("users").doc(uid));
   const callerData = callerSnap.data();
   if (!callerSnap.exists || !callerData ||
-    callerData.authDisabled === true || callerData.estActif === false) {
+    accountUnavailable(callerData) || callerData.estActif === false) {
     throw new HttpsError("permission-denied", "Compte inactif.");
   }
 
   if (getString(videoData, "status") !== "ready") {
     throw new HttpsError("failed-precondition", "Vidéo indisponible.");
   }
-  if (videoData.playerConsentRequired === true &&
-    videoData.playerConsentAt == null) {
+  if (!videoConsentGranted(videoData)) {
     throw new HttpsError("permission-denied", "Vidéo indisponible.");
   }
 
   const ownerUid = getString(videoData, "uid");
   const subjectUid = videoSubjectUid(videoData) ?? ownerUid;
-  if (hasAdminClaimToken(token) || uid === ownerUid || uid === subjectUid) {
+  if ((hasAdminClaimToken(token) && isActiveAdminProfile(callerData)) || uid === ownerUid || uid === subjectUid) {
     return;
   }
 
@@ -426,7 +430,7 @@ async function assertCanInteractWithVideo(
     null;
   const subject = subjectSnap?.data();
   if (!subjectSnap?.exists || !subject ||
-    subject.authDisabled === true ||
+    accountUnavailable(subject) || unpublishedManagedPlayer(subject) ||
     subject.estActif === false ||
     subject.profilePublic === false) {
     throw new HttpsError("permission-denied", "Vidéo indisponible.");
@@ -567,7 +571,7 @@ export const deleteVideo = onCall(
     }
 
     const callerSnap = await db.collection("users").doc(uid).get();
-    if (!callerSnap.exists || callerSnap.get("authDisabled") === true) {
+    if (!callerSnap.exists || accountUnavailable(callerSnap.data())) {
       throw new HttpsError("permission-denied", "Compte inactif.");
     }
 
@@ -767,7 +771,7 @@ async function assertActiveSender(senderUid: string): Promise<void> {
   if (
     !senderSnap.exists ||
     !senderData ||
-    senderData.authDisabled === true ||
+    accountUnavailable(senderData) ||
     senderData.estActif === false
   ) {
     throw new HttpsError("permission-denied", "Compte expéditeur inactif.");
@@ -875,7 +879,7 @@ export const sendUserPush = onCall(
       throw new HttpsError("not-found", "Destinataire introuvable.");
     }
     const recipientData = userSnap.data() ?? {};
-    if (recipientData.authDisabled === true || recipientData.estActif === false) {
+    if (accountUnavailable(recipientData) || recipientData.estActif === false) {
       throw new HttpsError("permission-denied", "Destinataire inactif.");
     }
     if (recipientData.isMinorProfile === true) {
@@ -895,8 +899,8 @@ export const sendUserPush = onCall(
       }
     }
 
-    const token = await getUserPushToken(recipientUid);
-    if (!token) {
+    const tokens = await getUserPushTokens(recipientUid);
+    if (!tokens.length) {
       return err("token_missing", "Destinataire sans token FCM.");
     }
 
@@ -909,9 +913,8 @@ export const sendUserPush = onCall(
       const claimed = await db.runTransaction(async (tx) => {
         const receipt = await tx.get(receiptRef);
         if (receipt.exists) return false;
+        // The document path already identifies the message.
         tx.create(receiptRef, {
-          senderUid: uid,
-          recipientUid,
           createdAt: fieldValue.serverTimestamp(),
         });
         return true;
@@ -920,8 +923,8 @@ export const sendUserPush = onCall(
     }
 
     try {
-      await messaging.send({
-        token,
+      const response = await messaging.sendEachForMulticast({
+        tokens,
         notification: {title: safeTitle, body: safeBody},
         data: {
           type: contextType,
@@ -938,6 +941,15 @@ export const sendUserPush = onCall(
         apns: APNS_ALERT_OPTIONS,
       });
 
+      const failures = await Promise.all(response.responses.map((result, i) =>
+        result.success ? null : reportPushSendFailure({error: result.error, uid: recipientUid,
+          token: tokens[i], reason: "user_push"})));
+      if (!response.successCount) {
+        if (receiptRef) await receiptRef.delete();
+        if (failures.every((kind) => kind === "token_unregistered")) return err("token_stale", "Destinataire injoignable.");
+        if (failures.includes("apns_credential")) return err("apns_unconfigured", "Notifications iOS indisponibles.");
+        return err("push_failed", "Échec envoi notification.", true);
+      }
       return ok("sent", "Notification envoyée.", {sent: true});
     } catch (error) {
       if (receiptRef) {
@@ -945,31 +957,6 @@ export const sendUserPush = onCall(
           logger.error("Unable to release failed message push receipt", releaseError);
         });
       }
-      // An unregistered token is a permanent condition, not a hiccup: the
-      // recipient reinstalled or restored the app and the stored token will
-      // now fail every single time. Clear it and answer accordingly, so the
-      // caller does not retry a send that can never succeed.
-      //
-      // A missing APNs credential is permanent too, and project-wide rather
-      // than per-recipient, so it gets its own answer: retrying it on another
-      // device would fail identically, and the repair is a key upload in the
-      // Firebase console. reportPushSendFailure writes the actionable line.
-      const kind = await reportPushSendFailure({
-        error,
-        uid: recipientUid,
-        token,
-        reason: "user_push",
-      });
-      if (kind === "token_unregistered") {
-        return err("token_stale", "Destinataire injoignable (token expiré).");
-      }
-      if (kind === "apns_credential") {
-        return err(
-          "apns_unconfigured",
-          "Notifications iOS indisponibles (configuration APNs).",
-        );
-      }
-
       logger.error("❌ sendUserPush error", error);
       return err("push_failed", "Échec envoi notification.", true);
     }
@@ -1020,40 +1007,37 @@ export const saveUserFcmToken = onCall(
     const appVersion = getString(request.data, "appVersion").trim().slice(0, 40);
 
     const userRef = db.collection("users").doc(uid);
-    const userSnap = await userRef.get();
-    if (!userSnap.exists) {
-      throw new HttpsError("not-found", "Profil utilisateur introuvable.");
+    const id = getString(request.data, "installationId") || "legacy";
+    if (id !== "legacy" && !/^[a-zA-Z0-9-]{16,64}$/.test(id)) {
+      throw new HttpsError("invalid-argument", "Installation invalide.");
     }
-
-    if (userSnap.data()?.authDisabled === true) {
-      throw new HttpsError("permission-denied", "Compte désactivé.");
-    }
-
-    // Detach this device token from any previous account that signed out or
-    // switched accounts on the same phone so private notifications are never
-    // delivered to another signed-in user.
-    const staleTokenHolders = await db
-      .collection("user_push_tokens")
-      .where("token", "==", token)
-      .get();
-
-    const batch = db.batch();
-    for (const holder of staleTokenHolders.docs) {
-      if (holder.id !== uid) {
-        batch.delete(holder.ref);
+    const collection = db.collection("user_push_tokens");
+    await db.runTransaction(async (tx) => {
+      const [user, own] = await tx.getAll(userRef, pushTokenRef(uid));
+      if (!user.exists) throw new HttpsError("not-found", "Profil utilisateur introuvable.");
+      if (accountUnavailable(user.data())) {
+        throw new HttpsError("permission-denied", "Compte désactivé.");
       }
-    }
-    batch.set(pushTokenRef(uid), {
-      token,
-      platform,
-      ...(appVersion ? {appVersion} : {}),
-      updatedAt: fieldValue.serverTimestamp(),
+      const lookups = [collection.where("token", "==", token),
+        collection.where("tokenKeys", "array-contains", tokenKey(token))];
+      if (id !== "legacy") lookups.push(collection.where("installationIds", "array-contains", id));
+      const holders = await Promise.all(lookups.map((query) => tx.get(query)));
+      const oldProfiles = await tx.get(db.collection("users").where("fcmToken", "==", token));
+      for (const profile of oldProfiles.docs) {
+        if (profile.id !== uid) tx.update(profile.ref, {fcmToken: fieldValue.delete(), fcmTokenUpdatedAt: fieldValue.delete()});
+      }
+      const unique = new Map(holders.flatMap((page) => page.docs).map((doc) => [doc.id, doc]));
+      for (const [holder, snap] of unique) {
+        if (holder === uid) continue;
+        const remaining = registeredDevices(snap.data()).filter((d) =>
+          d.token !== token && (id === "legacy" || d.id !== id));
+        storeDevices(tx, snap.ref, remaining);
+      }
+      const devices = registeredDevices(own.data()).filter((d) => d.token !== token && d.id !== id);
+      if (devices.length >= MAX_MULTICAST_TOKENS) throw new HttpsError("resource-exhausted", "Limite d’appareils atteinte.");
+      storeDevices(tx, own.ref, [...devices, {id, token, platform, appVersion}]);
+      tx.update(userRef, {fcmToken: fieldValue.delete(), fcmTokenUpdatedAt: fieldValue.delete()});
     });
-    batch.update(userRef, {
-      fcmToken: fieldValue.delete(),
-      fcmTokenUpdatedAt: fieldValue.delete(),
-    });
-    await batch.commit();
 
     return ok("saved", "Token FCM enregistre.", {saved: true});
   }
@@ -1065,16 +1049,24 @@ export const clearUserFcmToken = onCall(
     const uid = await requireAuth(request);
     const token = getString(request.data, "token");
     const ref = pushTokenRef(uid);
-    const snap = await ref.get();
-    if (!snap.exists) {
-      return ok("already_cleared", "Aucun token FCM enregistré.", {cleared: false});
+    const id = getString(request.data, "installationId");
+    if (!token && !id) {
+      return ok("token_missing", "Aucun appareil identifie.", {cleared: false});
     }
-    const storedToken = getString(snap.data(), "token");
-    if (token && storedToken && storedToken !== token) {
-      return ok("token_mismatch", "Token différent conservé.", {cleared: false});
-    }
-    await ref.delete();
-    return ok("cleared", "Token FCM supprimé.", {cleared: true});
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const devices = registeredDevices(snap.data());
+      const remaining = devices.filter((d) => {
+        if (!id) return d.token !== token;
+        if (d.id === "legacy") return !token || d.token !== token;
+        return d.id !== id || (!!token && d.token !== token);
+      });
+      if (devices.length === remaining.length) {
+        return ok("already_cleared", "Appareil deja detache.", {cleared: false});
+      }
+      storeDevices(tx, ref, remaining);
+      return ok("cleared", "Token FCM supprimé.", {cleared: true});
+    });
   }
 );
 

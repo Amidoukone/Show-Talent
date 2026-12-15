@@ -136,6 +136,7 @@ const stubs = [
 
 try {
   await env.clearFirestore();
+  await users.doc('audit-admin').set(base('audit-admin', 'admin'));
   await seedClub('audit-club');
 
   await check('R01', 'Enrollment returns the password reset capability to the club', async () => {
@@ -194,6 +195,12 @@ try {
     await users.doc('audit-verified').set(base('audit-verified', 'joueur', {profileVerified: true, profileVerificationStatus: 'verified', positionCodes: ['GK']}));
     await clubLinks.doc('audit-facts').set({clubUid: 'audit-club', clubName: 'Audit Club', declaredUnderAgreementRef: 'AUDIT', playerUid: 'audit-verified', status: 'declared', declaredFacts: {positionCodes: ['ST']}});
     await links.confirmClubLink.run(request('audit-verified', {linkId: 'audit-facts'}));
+    const squadName = uid => links.confirmedSquadName.run(request(uid, {linkId: 'audit-facts'}));
+    assert.deepEqual(await squadName('audit-club'), {nom: 'audit-verified'});
+    assert.deepEqual(await squadName('audit-other-club'), {nom: null});
+    await users.doc('audit-verified').update({isMinorProfile: true});
+    assert.deepEqual(await squadName('audit-club'), {nom: null});
+    await users.doc('audit-verified').update({isMinorProfile: false});
     const player = (await users.doc('audit-verified').get()).data();
     assert.deepEqual(player.positionCodes, ['ST']);
     assert.equal(player.profileVerified, false);
@@ -1150,7 +1157,10 @@ try {
       }, true));
       assert.equal(result.success, true);
       assert.equal(authUsers.get(address).emailVerified, true);
-      assert.equal((await users.doc(result.data.uid).get()).get('estActif'), true);
+      const profile = await users.doc(result.data.uid).get();
+      assert.equal(profile.get('estActif'), true);
+      assert.equal(profile.get('followersList'), undefined);
+      assert.equal(profile.get('followingsList'), undefined);
       assert.equal(result.data.emailVerificationLink, null);
       assert.equal(verification.mock.callCount(), 0);
       assert.ok(result.data.passwordSetupLink);
@@ -1291,6 +1301,7 @@ try {
     assert.equal((await reservation.get()).exists, false);
   });
   await check('R74', 'Two reviewers of the same pending proof cannot both commit a decision', async () => {
+    await Promise.all(['one', 'two', 'stale'].map(id => users.doc(id).set(base(id, 'admin'))));
     const uid = 'joint-proof-review';
     const path = `identityDocuments/${uid}/contractProofs/contract_9843.pdf`;
     const fileUrl = `gs://${storage.bucket().name}/${path}`;
@@ -1867,7 +1878,7 @@ try {
     }));
     const declared = await managedPlayers.declareManagedPlayer.run(request(clubUid, {
       nom: 'Joueur solo', birthDate: '1999-01-01',
-      declaredFacts: {positionCodes: ['ST']},
+      declaredFacts: {positionCodes: ['ST'], nationalities: ['ML']},
     }));
     const {managedPlayerUid, declarationId} = declared.data;
     const getStub = mock.method(auth, 'getUser', async () => {
@@ -1893,7 +1904,7 @@ try {
     }));
     const declared = await managedPlayers.declareManagedPlayer.run(request(clubUid, {
       nom: 'Joueur restant', birthDate: '1999-01-01',
-      declaredFacts: {positionCodes: ['ST']},
+      declaredFacts: {positionCodes: ['ST'], nationalities: ['ML']},
     }));
     const {managedPlayerUid, declarationId} = declared.data;
     await videos.doc('pass-managed-closing-video').set({
@@ -1997,7 +2008,7 @@ try {
     }));
     const declared = await managedPlayers.declareManagedPlayer.run(request(clubUid, {
       nom: 'Joueur archive avant examen', birthDate: '2010-01-01',
-      declaredFacts: {positionCodes: ['ST']},
+      declaredFacts: {positionCodes: ['ST'], nationalities: ['ML']},
     }));
     const {managedPlayerUid, declarationId} = declared.data;
     const playerBefore = await users.doc(managedPlayerUid).get();
@@ -2005,15 +2016,15 @@ try {
 
     // The structure stops managing the player while admin review is still
     // pending -- archiveManagedPlayer mirrors onto the latest declaration
-    // without cancelling it, so it stays "pending_review".
+    // and withdraws the pending declaration.
     await managedPlayers.archiveManagedPlayer.run(request(clubUid, {playerUid: managedPlayerUid}));
     assert.equal(
       (await db.collection('managed_player_declarations').doc(declarationId).get()).get('status'),
-      'pending_review',
-      'archiving must not itself resolve the declaration',
+      'withdrawn',
+      'archiving must withdraw a pending declaration',
     );
 
-    await assert.rejects(
+    const reviewArchivedDeclaration = () => assert.rejects(
       managedPlayers.reviewManagedPlayerDeclaration.run(request('audit-admin', {
         declarationId,
         decision: 'approve',
@@ -2027,11 +2038,251 @@ try {
         return true;
       },
     );
+    await reviewArchivedDeclaration();
+    await db.collection('managed_player_declarations').doc(declarationId).update({status: 'pending_review'});
+    await reviewArchivedDeclaration();
 
     const playerAfter = await users.doc(managedPlayerUid).get();
     assert.equal(playerAfter.get('authDisabled'), true, 'a refused approval must not reactivate the archived player');
     assert.equal(playerAfter.get('estActif'), false);
     assert.equal(playerAfter.get('minorProfileApproved'), false, 'a refused approval must not grant guardian consent either');
+  });
+
+  await check('R100', 'Private event registration, scoped reads, selection, closing date and account erasure', async () => {
+    const {migrateOpportunity, opportunityParticipation} = require('../../functions/lib/opportunity_participation.js');
+    await db.doc('config/opportunity_privacy').set({enabled: true});
+    const owner = 'r100-club', alice = 'r100-alice', bob = 'r100-bob';
+    await users.doc(owner).set(base(owner, 'club'));
+    for (const id of [alice, bob]) await users.doc(id).set(base(id));
+    const event = db.collection('events').doc('r100');
+    await event.set({organisateur: {uid: owner}, statut: 'ouvert', estPublic: true, capaciteMax: 2,
+      dateFin: future, participants: [{uid: alice, nom: 'Alice'}], viewedBy: [alice], views: 1});
+    await migrateOpportunity(event, 'events');
+    const call = (uid, action, extra = {}, admin = false) => opportunityParticipation.run(request(uid, {
+      kind: 'events', ids: [event.id], action, ...extra,
+    }, admin));
+    assert.equal((await event.get()).get('participants'), undefined);
+    assert.equal((await event.get()).get('viewedBy'), undefined);
+    assert.deepEqual((await call(bob, 'read'))[event.id], []);
+    const relations = event.collection('participation_state').doc('relations');
+    const original = (await relations.get()).data();
+    await relations.update({parentCreatedAt: new Date(0)});
+    await assert.rejects(call(owner, 'read'), {code: 'failed-precondition'});
+    const other = db.doc('events/r100-other');
+    await other.set({organisateur: {uid: owner}, statut: 'ouvert', participants: [{uid: alice}]});
+    await migrateOpportunity(other, 'events');
+    const mixed = await call(owner, 'read', {ids: [event.id, other.id], allowPartial: true});
+    assert.equal(mixed[event.id], null);
+    assert.equal(mixed[other.id][0].uid, alice);
+    await assert.rejects(call(bob, 'join'), {code: 'failed-precondition'});
+    await assert.rejects(call(bob, 'view'), {code: 'failed-precondition'});
+    assert.equal((await event.get()).get('participantCount'), 1);
+    assert.deepEqual((await relations.get()).get('members'), original.members);
+    await relations.set(original);
+    await relations.update({members: [{...original.members[0], email: 'private@example.invalid'}]});
+    assert.deepEqual((await call(owner, 'read'))[event.id], original.members);
+    await event.update({participantCount: 2});
+    const mismatch = await call(owner, 'read', {ids: [event.id, other.id], allowPartial: true});
+    assert.equal(mismatch[event.id], null);
+    assert.equal(mismatch[other.id][0].uid, alice);
+    await assert.rejects(call(bob, 'join'), {code: 'failed-precondition'});
+    await relations.update({members: [...original.members, ...original.members]});
+    await assert.rejects(call(owner, 'read'), {code: 'failed-precondition'});
+    await event.update({participantCount: 1});
+    await relations.set(original);
+    await users.doc(owner).update({accountErasurePending: true});
+    await assert.rejects(call(bob, 'join'), {code: 'failed-precondition'});
+    await users.doc(owner).update({accountErasurePending: false});
+    await call(bob, 'join');
+    await call(bob, 'join');
+    await Promise.all([call(bob, 'view'), call(bob, 'view')]);
+    await call(alice, 'view');
+    const created = (await event.get()).createTime;
+    const viewers = event.collection('participation_views').doc(created.seconds + '_' + created.nanoseconds).collection('viewers');
+    assert.equal((await viewers.doc(bob).get()).exists, true);
+    assert.equal((await viewers.doc(alice).get()).exists, false);
+    assert.equal((await event.get()).get('views'), 2);
+    assert.equal((await event.get()).get('participantCount'), 2);
+    assert.equal((await call(bob, 'read'))[event.id].length, 1);
+    assert.equal((await call(owner, 'read'))[event.id].length, 2);
+    assert.equal((await call('audit-admin', 'read', {}, true))[event.id].length, 2);
+    await call(bob, 'leave');
+    await event.update({estPublic: false});
+    await call(owner, 'select', {participantUid: bob});
+    await users.doc(bob).update({authDisabled: true});
+    await call(owner, 'unselect', {participantUid: bob});
+    assert.equal((await event.get()).get('participantCount'), 1);
+    await users.doc(bob).update({authDisabled: false});
+    await event.update({estPublic: true, capaciteMax: null, maxParticipants: '1'});
+    await assert.rejects(call(bob, 'join'), {code: 'failed-precondition'});
+    await event.update({maxParticipants: 'invalid'});
+    await assert.rejects(call(bob, 'join'), {code: 'failed-precondition'});
+    await event.update({maxParticipants: '2'});
+    await call(bob, 'join');
+    await call(bob, 'leave');
+    await event.update({estPublic: true, dateFin: new Date(0)});
+    await assert.rejects(call(bob, 'join'), {code: 'failed-precondition'});
+    const batch = db.batch();
+    for (let i = 0; i < 101; i++) batch.set(db.collection('offres').doc('r100-' + String(i).padStart(3, '0')),
+      {recruteur: {uid: owner}, candidats: [{uid: alice}, {uid: bob}], viewedBy: [alice, bob]});
+    await batch.commit();
+    const owned = db.collection('offres').doc('r100-owned');
+    const ownAttachment = 'offerAttachments/' + owned.id + '/brief.pdf';
+    await owned.set({recruteur: {uid: alice}, candidats: [{uid: bob}]});
+    await migrateOpportunity(owned, 'offres');
+    await storage.bucket().file(ownAttachment).save(Buffer.from('r100'));
+    await accounts.purgeAccountData(alice);
+    assert.equal((await owned.get()).exists, false);
+    assert.equal((await owned.collection('participation_state').doc('relations').get()).exists, false);
+    assert.equal((await storage.bucket().file(ownAttachment).exists())[0], false);
+    const last = await db.collection('offres').doc('r100-100').get();
+    assert.deepEqual(last.get('candidats'), [{uid: bob}]);
+    assert.deepEqual(last.get('viewedBy'), [bob]);
+    const state = await event.collection('participation_state').doc('relations').get();
+    assert.deepEqual(state.get('members'), []);
+    assert.deepEqual(state.get('viewedBy'), []);
+    assert.equal((await viewers.doc(bob).get()).exists, true);
+    const single = db.doc('events/r100-single');
+    await single.set({organisateur:{uid:owner}, statut:'ouvert', capaciteMax:1, participants:[]});
+    await migrateOpportunity(single, 'events');
+    const otherPlayer = 'r100-other-player';
+    await users.doc(otherPlayer).set(base(otherPlayer));
+    const raced = await Promise.allSettled([bob, otherPlayer].map((id) => call(id, 'join', {ids:[single.id]})));
+    assert.equal(raced.filter((outcome) => outcome.status === 'fulfilled').length, 1);
+    assert.equal((await single.get()).get('participantCount'), 1);
+    await accounts.purgeAccountData(bob);
+    assert.equal((await viewers.doc(bob).get()).exists, false);
+    const removed = await event.get();
+    await event.delete();
+    const {cleanupEventRelations} = require('../../functions/lib/opportunity_participation.js');
+    await cleanupEventRelations.run({data: removed});
+    assert.equal((await relations.get()).exists, false);
+    assert.equal(removed.get('participantCount'), 0);
+    await db.doc('config/opportunity_privacy').delete();
+  });
+  await check('R101', 'Token rotation, account switching and sign-out preserve the other installation', async () => {
+    const u = 'r101-owner', other = 'r101-other';
+    for (const id of [u, other]) await users.doc(id).set(base(id));
+    const phone = 'test-phone-r101-0001', tablet = 'test-tablet-r101-0002';
+    const save = (uid, installationId, token) => actions.saveUserFcmToken.run(request(uid, {installationId, token}));
+    const clear = (uid, installationId, token) => actions.clearUserFcmToken.run(request(uid, {installationId, token}));
+    const {getUserPushTokens} = require('../../functions/lib/push_delivery.js');
+    await save(u, phone, 'r101-a');
+    await save(u, tablet, 'r101-b');
+    await save(u, phone, 'r101-renewed');
+    await clear(u, phone, 'r101-a');
+    assert.deepEqual((await getUserPushTokens(u)).sort(), ['r101-b', 'r101-renewed']);
+    await save(other, phone, 'r101-new-account-token');
+    assert.deepEqual(await getUserPushTokens(u), ['r101-b']);
+    await clear(other, phone);
+    assert.deepEqual(await getUserPushTokens(other), []);
+    assert.deepEqual(await getUserPushTokens(u), ['r101-b']);
+  });
+  await check('R102', 'Revocation rotates the original, orphan rendition and thumbnail once per revision', async () => {
+    const {revokeVideoLinks} = require('../../functions/lib/video_media_revocation.js');
+    const {buildStorageDownloadUrl} = require('../../functions/lib/storage_download_url.js');
+    const id = 'r102-video', bucket = storage.bucket();
+    const paths = [`videos/${id}.mp4`, `mp4/${id}/low.mp4`, `thumbnails/thumbnail_${id}.jpg`];
+    for (const path of paths) await bucket.file(path).save(Buffer.from('r102'), {
+      metadata: {metadata: {firebaseStorageDownloadTokens: 'r102-original'}},
+    });
+    const url = buildStorageDownloadUrl(bucket.name, paths[0], 'r102-original');
+    await videos.doc(id).set({status: 'under_review', videoUrl: url});
+    const stamp = (await videos.doc(id).get()).updateTime;
+    await revokeVideoLinks(id, stamp);
+    const newUrl = (await videos.doc(id).get()).get('videoUrl');
+    assert.notEqual(newUrl, url);
+    for (const path of paths) {
+      const [info] = await bucket.file(path).getMetadata();
+      assert.notEqual(info.metadata.firebaseStorageDownloadTokens, 'r102-original');
+    }
+    await revokeVideoLinks(id, stamp);
+    assert.equal((await videos.doc(id).get()).get('videoUrl'), newUrl);
+  });
+  await check('R103', 'A resumed campaign retries only transient recipients and records its partial result', async () => {
+    const {drainPushCampaigns} = require('../../functions/lib/fanout_campaigns.js');
+    const {messaging} = require('../../functions/lib/firebase.js');
+    const prefix = 'zzzz-r103';
+    await db.doc('public_profiles/' + prefix + '-managed').set({
+      isSearchable: true, isMinorProfile: false, isManagedProfile: true,
+    });
+    await db.doc('user_push_tokens/' + prefix + '-managed').set({token: 'stale'});
+    for (const key of ['ok', 'transient', 'removed']) {
+      const id = prefix + '-' + key;
+      await db.collection('public_profiles').doc(id).set({isSearchable: true, isMinorProfile: false});
+      await users.doc(id).set(base(id));
+      await db.collection('user_push_tokens').doc(id).set({token: key});
+    }
+    const ref = db.collection('push_campaigns').doc(prefix);
+    await users.doc('r103-sender').set(base('r103-sender', 'club'));
+    const source = db.doc('events/r103-event');
+    await source.set({statut: 'ouvert', organisateur: {uid: 'r103-sender'}});
+    await ref.set({status: 'queued', cursor: prefix, title: 'Essai', body: 'Essai', senderUid: 'r103-sender',
+      contextType: 'event', contextData: source.id, sourceCreatedAt: (await source.get()).createTime});
+    const batches = [];
+    const stub = mock.method(messaging, 'sendEachForMulticast', async ({tokens}) => {
+      batches.push([...tokens].sort());
+      const responses = tokens.map((token) => {
+        if (token === 'removed') return {success: false, error: {code: 'messaging/registration-token-not-registered'}};
+        if (token === 'transient' && batches.length === 1) return {success: false, error: {code: 'messaging/server-unavailable'}};
+        return {success: true};
+      });
+      const successCount = responses.filter((r) => r.success).length;
+      return {responses, successCount, failureCount: responses.length - successCount};
+    });
+    try {
+      await drainPushCampaigns.run({});
+      assert.equal((await ref.get()).get('status'), 'queued');
+      await drainPushCampaigns.run({});
+      assert.deepEqual(batches, [['ok', 'removed', 'transient'], ['transient']]);
+      const data = (await ref.get()).data();
+      assert.equal(data.outcome, 'partial');
+      assert.equal(data.sent, 2);
+      assert.equal(data.failed, 1);
+      assert.equal(data.targeted, 3);
+    } finally { stub.mock.restore(); }
+  });
+  await check('R104', 'Suspending an operator closes administrative access for its existing session', async () => {
+    const {assertAdminCaller} = require('../../functions/lib/admin_account_support.js');
+    const uid = 'r104-operator';
+    await users.doc(uid).set(base(uid, 'admin'));
+    const session = request(uid, {}, true);
+    assert.equal(await assertAdminCaller(session), uid);
+    await assert.rejects(assertAdminCaller(request(uid, {})), {code: 'permission-denied'});
+    await users.doc(uid).update({accountErasurePending: true});
+    await assert.rejects(assertAdminCaller(session), {code: 'permission-denied'});
+    await users.doc(uid).update({accountErasurePending: false});
+    await users.doc(uid).update({authDisabled: true});
+    await assert.rejects(assertAdminCaller(session), {code: 'permission-denied'});
+    await users.doc(uid).update({role: 'fan', authDisabled: false});
+    await assert.rejects(assertAdminCaller(session), {code: 'permission-denied'});
+  });
+  await check('R105', 'Paused migration rewinds the affected collection and preserves withdrawals on resume', async () => {
+    const {migrateNewEventRelations, migrateExistingOpportunityRelations} = require('../../functions/lib/opportunity_participation.js');
+    const control = db.doc('config/opportunity_privacy');
+    const player = 'r105-player';
+    const current = db.doc('events/000-r105-current');
+    const legacy = db.doc('events/000-r105-legacy');
+    await users.doc(player).set(base(player));
+    await current.set({participants: [], inscrits: [{uid: player}], viewedBy: [player, player]});
+    await legacy.set({inscrits: [{uid: player}], candidats: [{uid: 'r100-bob'}]});
+    await control.set({enabled: false, eventsCursor: 'z', eventsComplete: true, offresComplete: true});
+    await migrateNewEventRelations.run({data: await current.get()});
+    assert.equal((await current.get()).get('privateParticipation'), undefined);
+    const paused = await control.get();
+    assert.equal(paused.get('eventsCursor'), null);
+    assert.equal(paused.get('eventsComplete'), false);
+    assert.equal(paused.get('offresComplete'), true);
+    await control.update({enabled: true});
+    await migrateExistingOpportunityRelations.run({});
+    assert.equal((await current.get()).get('participantCount'), 0);
+    const relations = await current.collection('participation_state').doc('relations').get();
+    assert.deepEqual(relations.get('members'), []);
+    assert.deepEqual(relations.get('viewedBy'), [player]);
+    assert.equal((await legacy.get()).get('participantCount'), 1);
+    const legacyState = await legacy.collection('participation_state').doc('relations').get();
+    assert.deepEqual(legacyState.get('members').map((row) => row.uid), [player]);
+    await control.delete();
   });
 } finally {
   for (const stub of stubs) stub.mock.restore();

@@ -32,12 +32,15 @@
  * collection : tout passe par les callables d'ici.
  */
 
+import {accountUnavailable} from "./account_access";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
+import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 
 import {db, fieldValue} from "./firebase";
 import {
+  isActiveAdminProfile,
   LOW_CPU_CALLABLE_OPTIONS,
   assertAdminCaller,
   getPlainObject,
@@ -65,6 +68,47 @@ import {
 /** Collection de quarantaine des declarations de joueurs geres. */
 export const MANAGED_PLAYER_DECLARATIONS_COLLECTION =
   "managed_player_declarations";
+
+// An interrupted response may be retried after a successful commit. Keep
+// the original creation key format for clients already using request IDs.
+const declarationForRequest = (scope: string[], requestId: string) => {
+  if (requestId && !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)) {
+    throw new HttpsError("invalid-argument",
+      "Identifiant de demande invalide.");
+  }
+  const declarations = db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION);
+  if (!requestId) return declarations.doc();
+  return declarations.doc(createHash("sha256")
+    .update(JSON.stringify([...scope, requestId])).digest("hex"));
+};
+
+/**
+ * Reject incomplete profiles before they can disappear from recruiter search.
+ * @param {Record<string, unknown>} facts Sanitized football facts.
+ * @param {boolean} review Whether the admin is reviewing a saved declaration.
+ */
+function requireSearchFacts(facts: Record<string, unknown>, review = false) {
+  if (!facts["positionCodes"] || !facts["nationalities"]) {
+    throw new HttpsError(review ? "failed-precondition" : "invalid-argument",
+      review ?
+        "Le club doit renseigner poste et nationalité dans Joueurs gérés." :
+        "Sélectionnez au moins un poste et une nationalité.");
+  }
+}
+
+/**
+ * @param {FirebaseFirestore.DocumentData} data Managing club's account.
+ * @return {string} Club affiliation for the player profile.
+ */
+function managingClubName(data: FirebaseFirestore.DocumentData = {}): string {
+  const name = getString(data, "nomClub").trim() ||
+    getString(data, "nom").trim();
+  if (!name || data.role !== "club" || accountUnavailable(data)) {
+    throw new HttpsError("failed-precondition",
+      "Vérifiez le nom et le statut du club avant de soumettre la fiche.");
+  }
+  return name;
+}
 
 /**
  * Un club peut avoir au plus ce nombre de joueurs geres actifs a la fois.
@@ -151,21 +195,44 @@ export const declareManagedPlayer = onCall(
     const declaredFacts = sanitizeDeclaredFacts(
       getPlainObject(request.data, "declaredFacts"),
     );
+    requireSearchFacts(declaredFacts);
 
+    const requestId = getString(request.data, "requestId");
     const playerRef = db.collection("users").doc();
-    const declarationRef = db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
-      .doc();
+    const declarationRef = declarationForRequest([clubUid, caller.uid],
+      requestId);
 
-    await db.runTransaction(async (tx) => {
+    const result = await db.runTransaction(async (tx) => {
       const club = await tx.get(db.collection("users").doc(clubUid));
       if (!club.exists || club.get("role") !== "club" ||
-        club.get("authDisabled") === true) {
+        accountUnavailable(club.data())) {
         throw new HttpsError("permission-denied", "Structure indisponible.");
       }
       const clubData = club.data() ?? {};
       const clubEnrollment = readClubEnrollmentRight(clubData);
       if (!caller.isAdmin && !clubEnrollment.active) {
         throw new HttpsError("permission-denied", "Habilitation inactive.");
+      }
+      if (requestId) {
+        const previous = await tx.get(declarationRef);
+        if (previous.exists) {
+          const uid = previous.get("managedPlayerUid");
+          const contact = await tx.get(privateContactRef(uid));
+          const savedDate = parseManagedBirthDate(contact.get("birthDate"));
+          const savedFacts = previous.get("declaredFacts");
+          if (previous.get("clubUid") !== clubUid ||
+              previous.get("declaredBy") !== caller.uid ||
+              previous.get("managedPlayerNom") !== nom ||
+              previous.get("managedPlayerArchived") === true ||
+              !isDeepStrictEqual(savedFacts, declaredFacts) ||
+              savedDate?.getTime() !== birthDate.getTime()) {
+            throw new HttpsError("already-exists",
+              "Cette demande a déjà été traitée. Vérifiez votre effectif.");
+          }
+          return {
+            managedPlayerUid: uid, status: previous.get("status"), replay: true,
+          };
+        }
       }
       await assertUnderManagedPlayerLimit(tx, clubUid, clubData);
       // Jamais necessaire pour un uid que cette meme transaction vient de
@@ -185,6 +252,7 @@ export const declareManagedPlayer = onCall(
         role: "joueur",
         isManagedProfile: true,
         managedByClubUid: clubUid,
+        currentClubName: managingClubName(clubData),
         managedPlayerArchived: false,
         // Pris sur le club relu dans cette transaction, jamais sur
         // caller.enrollment : un admin qui declare au nom du club a
@@ -208,8 +276,6 @@ export const declareManagedPlayer = onCall(
         profileSubmissionRequired: true,
         followers: 0,
         followings: 0,
-        followersList: [],
-        followingsList: [],
         dateInscription: stamp,
         dernierLogin: stamp,
         updatedAt: stamp,
@@ -239,11 +305,16 @@ export const declareManagedPlayer = onCall(
         rejectionReason: null,
         updatedAt: stamp,
       });
+      return {
+        managedPlayerUid: playerRef.id, status: "pending_review", replay: false,
+      };
     });
 
-    logger.info("managed player declared", {
+    const event = result.replay ?
+      "managed player request replayed" : "managed player declared";
+    logger.info(event, {
       clubUid,
-      playerUid: playerRef.id,
+      playerUid: result.managedPlayerUid,
       declarationId: declarationRef.id,
       isMinor,
       byAdmin: caller.isAdmin,
@@ -252,11 +323,12 @@ export const declareManagedPlayer = onCall(
     return {
       success: true,
       code: "managed_player_declared",
-      message: "Joueur declare. Adfoot va examiner sa fiche.",
+      message: result.replay ? "Cette déclaration a déjà été enregistrée." :
+        "Joueur déclaré. Adfoot va examiner sa fiche.",
       data: {
-        managedPlayerUid: playerRef.id,
+        managedPlayerUid: result.managedPlayerUid,
         declarationId: declarationRef.id,
-        status: "pending_review",
+        status: result.status,
       },
     };
   },
@@ -276,6 +348,7 @@ export const submitManagedPlayerDeclaration = onCall(
   async (request) => {
     const {uid: callerUid} = await resolveCallableAuth(request);
     const playerUid = getString(request.data, "playerUid");
+    const replaces = getString(request.data, "replacesDeclarationId").trim();
     if (!isSafeDocumentId(playerUid)) {
       throw new HttpsError("invalid-argument", "playerUid est requis.");
     }
@@ -283,19 +356,20 @@ export const submitManagedPlayerDeclaration = onCall(
     const declaredFacts = sanitizeDeclaredFacts(
       getPlainObject(request.data, "declaredFacts"),
     );
-    if (Object.keys(declaredFacts).length === 0) {
-      throw new HttpsError(
-        "invalid-argument",
-        "Aucun fait sportif valide n'a ete fourni.",
-      );
-    }
 
     const playerRef = db.collection("users").doc(playerUid);
-    const declarationRef = db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
-      .doc();
+    const requestId = getString(request.data, "requestId");
+    const declarationRef = declarationForRequest(
+      ["correction", callerUid, playerUid], requestId);
 
-    await db.runTransaction(async (tx) => {
-      const player = await tx.get(playerRef);
+    const result = await db.runTransaction(async (tx) => {
+      const [player, club] = await tx.getAll(
+        playerRef, db.collection("users").doc(callerUid),
+      );
+      if (accountUnavailable(club.data()) || club.get("role") !== "club" ||
+          !readClubEnrollmentRight(club.data()).active) {
+        throw new HttpsError("permission-denied", "Habilitation inactive.");
+      }
       if (!player.exists || player.get("isManagedProfile") !== true) {
         throw new HttpsError("not-found", "Joueur gere introuvable.");
       }
@@ -305,11 +379,27 @@ export const submitManagedPlayerDeclaration = onCall(
           "Ce joueur n'est pas gere par votre structure.",
         );
       }
-      if (player.get("managedPlayerArchived") === true) {
+      if (player.get("managedPlayerArchived") === true ||
+          player.get("accountErasurePending") === true) {
         throw new HttpsError(
           "failed-precondition",
           "Ce joueur n'est plus gere par votre structure.",
         );
+      }
+      requireSearchFacts(declaredFacts);
+      if (requestId) {
+        const previous = await tx.get(declarationRef);
+        if (previous.exists) {
+          const saved = previous.data() ?? {};
+          if (saved.clubUid !== callerUid ||
+              saved.managedPlayerUid !== playerUid ||
+              (saved.replacesDeclarationId ?? "") !== replaces ||
+              !isDeepStrictEqual(saved.declaredFacts, declaredFacts)) {
+            throw new HttpsError("already-exists",
+              "Cette demande a déjà été traitée. Vérifiez votre effectif.");
+          }
+          return {status: saved.status, replay: true};
+        }
       }
       const pending = await tx.get(
         db.collection(MANAGED_PLAYER_DECLARATIONS_COLLECTION)
@@ -317,7 +407,12 @@ export const submitManagedPlayerDeclaration = onCall(
           .where("status", "==", "pending_review")
           .limit(1),
       );
-      if (!pending.empty) {
+      if (replaces && (pending.empty || pending.docs[0].id !== replaces ||
+          pending.docs[0].get("clubUid") !== callerUid)) {
+        throw new HttpsError("failed-precondition",
+          "La déclaration a changé. Actualisez la fiche du joueur.");
+      }
+      if (!pending.empty && !replaces) {
         throw new HttpsError(
           "already-exists",
           "Une declaration est deja en attente d'examen pour ce joueur.",
@@ -325,9 +420,17 @@ export const submitManagedPlayerDeclaration = onCall(
       }
 
       const stamp = fieldValue.serverTimestamp();
+      // A fresh id prevents an administrator from approving unseen edits
+      // through a review dialog opened before this correction.
+      if (replaces) {
+        tx.update(pending.docs[0].ref, {
+          status: "withdrawn", replacedBy: declarationRef.id, updatedAt: stamp,
+        });
+      }
       tx.set(declarationRef, {
         id: declarationRef.id,
         managedPlayerUid: playerUid,
+        ...(replaces ? {replacesDeclarationId: replaces} : {}),
         clubUid: callerUid,
         managedPlayerNom: player.get("nom"),
         declaredFacts,
@@ -341,9 +444,11 @@ export const submitManagedPlayerDeclaration = onCall(
         rejectionReason: null,
         updatedAt: stamp,
       });
+      return {status: "pending_review", replay: false};
     });
 
     logger.info("managed player declaration submitted", {
+      replay: result.replay,
       playerUid,
       declarationId: declarationRef.id,
       clubUid: callerUid,
@@ -352,8 +457,9 @@ export const submitManagedPlayerDeclaration = onCall(
     return {
       success: true,
       code: "managed_player_declaration_submitted",
-      message: "Correction envoyee. Adfoot va l'examiner.",
-      data: {declarationId: declarationRef.id, status: "pending_review"},
+      message: result.replay ? "Cette correction a déjà été enregistrée." :
+        "Correction envoyée. Adfoot va l’examiner.",
+      data: {declarationId: declarationRef.id, status: result.status},
     };
   },
 );
@@ -418,15 +524,10 @@ export const reviewManagedPlayerDeclaration = onCall(
         throw new HttpsError("failed-precondition", "Joueur gere introuvable.");
       }
       const playerData = playerSnap.data() ?? {};
-      // Without this, an admin examining a request that has been open for
-      // a while can approve it after the club has already archived this
-      // player -- the declaration's own `status` stays "pending_review"
-      // (archiveManagedPlayer only mirrors managedPlayerArchived onto it,
-      // never cancels it), so the guard above never catches this. Approving
-      // would then revive an authDisabled/estActif:false player the
-      // structure deliberately stopped managing, and for a minor never yet
-      // approved, reactivate their account outright.
-      if (playerData["managedPlayerArchived"] === true) {
+      // Legacy declarations can still say pending_review after withdrawal.
+      // Recheck the player so a stale decision cannot reactivate the profile.
+      if (playerData["managedPlayerArchived"] === true ||
+          playerData["accountErasurePending"] === true) {
         throw new HttpsError(
           "failed-precondition",
           "La structure a retire ce joueur de sa gestion ; cette " +
@@ -455,6 +556,20 @@ export const reviewManagedPlayerDeclaration = onCall(
         return {status: "rejected" as const, playerUid};
       }
 
+      // A sports review must never undo a withdrawal or an admin suspension.
+      // A new consent after withdrawal is recorded via the profile editor.
+      if (playerData["minorConsentWithdrawnAt"] != null ||
+          playerData["minorMediaPurgePending"] === true) {
+        throw new HttpsError("failed-precondition",
+          "Vérifiez les autorisations parentales dans la fiche du joueur.");
+      }
+      const initialMinorHold = isFirstDecision &&
+        playerData["isMinorProfile"] === true &&
+        !playerData["authDisabledBy"] && !playerData["authDisabledAt"];
+      if (playerData["authDisabled"] === true && !initialMinorHold) {
+        throw new HttpsError("failed-precondition",
+          "Le profil du joueur est désactivé.");
+      }
       // Lu avant toute mutation : seule l'approbation d'un mineur peut
       // changer authDisabled/estActif (voir plus bas), et seulement a la
       // toute premiere decision -- mais le lire ici plutot que de
@@ -464,6 +579,20 @@ export const reviewManagedPlayerDeclaration = onCall(
       const related = await readProfileAccess(tx, playerUid);
 
       const declaredFacts = sanitizeDeclaredFacts(declaration["declaredFacts"]);
+      // Older corrections may only contain the fields that changed.
+      requireSearchFacts({
+        ...sanitizeDeclaredFacts(playerData), ...declaredFacts,
+      }, true);
+      // The declaring club owns this accountless profile. Derive affiliation
+      // from the reviewed link, never from a field submitted by the client.
+      const clubUid = String(declaration["clubUid"] ?? "");
+      if (!isSafeDocumentId(clubUid) ||
+          clubUid !== playerData["managedByClubUid"]) {
+        throw new HttpsError("failed-precondition",
+          "Structure de gestion incohérente.");
+      }
+      const club = await tx.get(db.collection("users").doc(clubUid));
+      const clubName = managingClubName(club.data());
       const isMinor = playerData["isMinorProfile"] === true;
       const guardianAlreadyApproved =
         playerData["minorProfileApproved"] === true;
@@ -472,11 +601,9 @@ export const reviewManagedPlayerDeclaration = onCall(
         null;
 
       const verifiedBefore = isProfileCurrentlyVerified(playerData);
-      const factsChanged = Object.entries(declaredFacts).some(([key, value]) =>
-        !isDeepStrictEqual(playerData[key], value));
-
+      const reviewedFields = {...declaredFacts, currentClubName: clubName};
       const updates: Record<string, unknown> = {
-        ...declaredFacts,
+        ...reviewedFields,
         updatedAt: stamp,
       };
       if (isFirstDecision) {
@@ -487,16 +614,21 @@ export const reviewManagedPlayerDeclaration = onCall(
       if (guardianConsent) {
         updates["minorProfileApproved"] = true;
         updates["minorMediaConsentApproved"] = guardianConsent.mediaAllowed;
+      }
+      if (initialMinorHold && (guardianConsent || guardianAlreadyApproved)) {
         updates["authDisabled"] = false;
         updates["estActif"] = true;
       }
-      if (
-        factsChanged && verifiedBefore &&
-        Object.keys(declaredFacts).some((key) =>
-          TRUST_SENSITIVE_PROFILE_FIELDS.includes(key))
-      ) {
+      const trustChanged = Object.entries(reviewedFields).some(
+        ([key, value]) => TRUST_SENSITIVE_PROFILE_FIELDS.includes(key) &&
+          !isDeepStrictEqual(playerData[key], value));
+      if (verifiedBefore && trustChanged) {
+        // This decision already approves publication, just like the first
+        // review. The prior certification does not cover the new facts.
         updates["profileVerified"] = false;
-        updates["profileVerificationStatus"] = "pending";
+        updates["profileVerificationStatus"] = "unverified";
+        updates["profileVerifiedAt"] = fieldValue.delete();
+        updates["profileVerifiedBy"] = fieldValue.delete();
         updates["profileVerificationUpdatedAt"] = stamp;
         updates["profileVerificationUpdatedBy"] = adminUid;
         updates["profileVerificationInvalidatedAt"] = stamp;
@@ -509,6 +641,8 @@ export const reviewManagedPlayerDeclaration = onCall(
       writeProfileAccess(tx, playerUid, {...playerData, ...updates}, related);
       tx.update(declarationRef, {
         status: "approved",
+        mediaAllowed: !isMinor || (guardianConsent?.mediaAllowed ??
+          playerData["minorMediaConsentApproved"] === true),
         reviewedAt: stamp,
         reviewedBy: adminUid,
         updatedAt: stamp,
@@ -542,8 +676,7 @@ export const reviewManagedPlayerDeclaration = onCall(
         "managed_player_declaration_approved" :
         "managed_player_declaration_rejected",
       message: result.status === "approved" ?
-        "Declaration approuvee. Le joueur est visible comme les autres." :
-        "Declaration refusee.",
+        "Déclaration approuvée." : "Déclaration refusée.",
       data: result,
     };
   },
@@ -569,24 +702,36 @@ export const archiveManagedPlayer = onCall(
       throw new HttpsError("invalid-argument", "playerUid est requis.");
     }
     const claims = token as Record<string, unknown> | null;
-    const isAdmin = claims?.["admin"] === true ||
+    const adminClaim = claims?.["admin"] === true ||
       claims?.["platformAdmin"] === true ||
       claims?.["superAdmin"] === true;
 
     const playerRef = db.collection("users").doc(playerUid);
     await db.runTransaction(async (tx) => {
+      const caller = await tx.get(db.collection("users").doc(callerUid));
+      if (!caller.exists || accountUnavailable(caller.data())) {
+        throw new HttpsError("permission-denied", "Compte inactif.");
+      }
+      const isAdmin = adminClaim && isActiveAdminProfile(caller.data());
       const player = await tx.get(playerRef);
       if (!player.exists || player.get("isManagedProfile") !== true) {
         throw new HttpsError("not-found", "Joueur gere introuvable.");
       }
-      if (!isAdmin && player.get("managedByClubUid") !== callerUid) {
+      if (!isAdmin && (caller.get("role") !== "club" ||
+          player.get("managedByClubUid") !== callerUid)) {
         throw new HttpsError(
           "permission-denied",
           "Seule la structure qui gere ce joueur, ou Adfoot, peut y mettre " +
             "fin.",
         );
       }
-      if (player.get("managedPlayerArchived") === true) return;
+      if (player.get("managedPlayerArchived") === true) {
+        // Older releases left a withheld document behind. A retry repairs
+        // that marker without changing the original time or author.
+        const projection = db.collection("public_profiles").doc(playerUid);
+        if ((await tx.get(projection)).exists) tx.delete(projection);
+        return;
+      }
 
       // Sans ceci, la structure continuerait de voir "Corriger" et
       // "Ajouter une video" sur une fiche qu'elle vient elle-meme de
@@ -612,11 +757,14 @@ export const archiveManagedPlayer = onCall(
         managedPlayerArchived: true,
         managedPlayerArchivedAt: fieldValue.serverTimestamp(),
         managedPlayerArchivedBy: callerUid,
+        profilePublic: false,
+        isSearchable: false,
         authDisabled: true,
         estActif: false,
         updatedAt: fieldValue.serverTimestamp(),
       };
       tx.update(playerRef, updates);
+      tx.delete(db.collection("public_profiles").doc(playerUid));
       writeProfileAccess(
         tx, playerUid, {...player.data(), ...updates}, related,
       );
@@ -638,12 +786,12 @@ export const archiveManagedPlayer = onCall(
       }
     });
 
-    logger.info("managed player archived", {playerUid, by: callerUid, isAdmin});
+    logger.info("managed player archived", {playerUid, by: callerUid});
 
     return {
       success: true,
       code: "managed_player_archived",
-      message: "Joueur retire de la gestion de la structure.",
+      message: "Joueur retiré de l’effectif de la structure.",
       data: {playerUid},
     };
   },

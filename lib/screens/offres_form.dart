@@ -734,6 +734,7 @@ class OffreFormScreenState extends State<OffreFormScreen> {
       dateFin: _dateFin!,
       recruteur: currentUser,
       candidats: isEditing ? editingOffre!.candidats : [],
+      privateParticipantCount: editingOffre?.privateParticipantCount,
       statut: isEditing
           ? Offre.normalizeStatus(editingOffre!.statut)
           : 'ouverte',

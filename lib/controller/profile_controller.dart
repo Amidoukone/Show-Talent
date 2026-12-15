@@ -372,7 +372,6 @@ class ProfileController extends GetxController {
         profileLoadErrorTitle = title;
         profileLoadErrorMessage = message;
         update();
-        AdFeedback.error(title, message);
         return;
       }
       profileLoadErrorTitle = 'profileUnavailableTitle'.tr;
@@ -382,10 +381,8 @@ class ProfileController extends GetxController {
         unawaited(_handleProtectedAccessDenied());
         return;
       }
-      AdFeedback.error(
-        'profileUnavailableTitle'.tr,
-        'profileLoadUnavailableShortMessage'.tr,
-      );
+      // ProfileScreen displays the specific reason together with a retry
+      // action. A second generic snackbar also leaked onto unrelated routes.
     } finally {
       // Guarantees the screen can always leave its loading state: a settled
       // attempt that produced neither a profile nor an error message would

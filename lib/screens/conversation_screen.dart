@@ -61,36 +61,13 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
     setState(() => _isOpeningConversation = true);
     final l10n = AppLocalizations.of(context)!;
     try {
-      // The cached policy is good enough here: it's kept fresh on app start
-      // and the FAB label above already renders off it with no fetch at all.
-      // Forcing a fresh server read on every tap added a full round trip to
-      // a path users described as slow to open.
       final policy = await MessagingPolicyService().fetch();
       if (!mounted) return;
-      if (!policy.mediatedOnly || policy.isSupport(user.uid)) {
+      if (policy.isSupport(user.uid)) {
         await Get.to(() => const SelectUserScreen());
         return;
       }
-      final uid = policy.supportUid;
-      // Support's identity rarely changes, so the directory cache (already
-      // warm after any earlier visit to this screen, see usersById below)
-      // answers most taps with no network call at all.
-      if (uid != null) {
-        await userController.ensurePublicUsers([uid]);
-      }
-      final support = uid == null ? null : userController.usersCache[uid];
-      if (!mounted) return;
-      if (support == null) {
-        AdFeedback.warning(l10n.profileMessagingErrorTitle, l10n.selectUserConversationUnavailableMessage);
-        return;
-      }
-      final id = await chatController.createOrGetConversation(
-        currentUserId: user.uid,
-        otherUserId: support.uid,
-        currentUserName: user.nom,
-        otherUserName: support.nom,
-      );
-      if (mounted) await Get.to(() => ChatScreen(conversationId: id, otherUser: support));
+      await ChatScreen.openSupport(user, l10n);
     } catch (_) {
       if (mounted) AdFeedback.error(l10n.profileMessagingErrorTitle, l10n.selectUserConversationUnavailableMessage);
     } finally {
@@ -145,8 +122,7 @@ class _ConversationsScreenState extends State<ConversationsScreen> {
           foregroundColor: cs.onPrimary,
           icon: const Icon(Icons.chat_bubble_outline),
           label: Text(
-            MessagingPolicyService().cached.mediatedOnly &&
-                !MessagingPolicyService().cached.isSupport(currentUser.uid)
+            !MessagingPolicyService().cached.isSupport(currentUser.uid)
                 ? 'Adfoot Support' : l10n.conversationsNewButton,
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),

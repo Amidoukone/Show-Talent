@@ -140,7 +140,7 @@
           </li>
           <li>
             <h3 data-en="Set your password">Définissez votre mot de passe</h3>
-            <p data-en="You receive an activation link by email, set your password and confirm your address. The link is valid for one hour.">Vous recevez un lien d’activation par e-mail, définissez votre mot de passe et confirmez votre adresse. Le lien est valable une heure.</p>
+            <p data-en="Verify your email using the first link, then use the second to set your password within one hour.">Vérifiez votre adresse avec le premier lien reçu par e-mail, puis utilisez le second pour définir votre mot de passe dans l’heure.</p>
           </li>
           <li>
             <h3 data-en="Complete your profile">Complétez votre profil</h3>
@@ -319,7 +319,7 @@
           <form class="contact-form" id="access-form">
             <div class="field">
               <label for="f-role" data-en="I am">Je suis</label>
-              <select id="f-role" name="role" required>
+              <select id="f-role" required>
                 <option value="joueur" data-en="A player">Un joueur</option>
                 <option value="parent" data-en="A parent or guardian">Un parent ou tuteur</option>
                 <option value="club" data-en="A club">Un club</option>
@@ -330,25 +330,25 @@
 
             <div class="field">
               <label for="f-name" data-en="Name">Nom</label>
-              <input type="text" id="f-name" name="name" required placeholder="Votre nom complet" data-en-placeholder="Your full name" />
+              <input type="text" id="f-name" required placeholder="Votre nom complet" data-en-placeholder="Your full name" />
             </div>
 
             <div class="field">
               <label for="f-email" data-en="Email">E-mail</label>
-              <input type="email" id="f-email" name="email" required placeholder="vous@exemple.com" data-en-placeholder="you@example.com" />
+              <input type="email" id="f-email" required placeholder="vous@exemple.com" data-en-placeholder="you@example.com" />
             </div>
 
             <div class="field">
               <label for="f-city" data-en="City and country">Ville et pays</label>
-              <input type="text" id="f-city" name="city" placeholder="Bamako, Mali" data-en-placeholder="Bamako, Mali" />
+              <input type="text" id="f-city" placeholder="Bamako, Mali" data-en-placeholder="Bamako, Mali" />
             </div>
 
             <div class="field">
               <label for="f-message" data-en="Your message">Votre message</label>
-              <textarea id="f-message" name="message" required placeholder="Pour un joueur : âge, poste, club actuel. Pour une structure : votre rôle et votre organisation." data-en-placeholder="For a player: age, position, current club. For an organisation: your role and your club."></textarea>
+              <textarea id="f-message" required placeholder="Pour un joueur : âge, poste, club actuel. Pour une structure : votre rôle et votre organisation." data-en-placeholder="For a player: age, position, current club. For an organisation: your role and your club."></textarea>
             </div>
 
-            <button type="submit" class="btn btn-primary" data-en="Prepare my email request">Préparer ma demande par e-mail</button>
+            <button type="submit" disabled class="btn btn-primary" data-en="Prepare my email request">Préparer ma demande par e-mail</button>
             <p class="form-note" data-en="The button opens your email app with the message ready to send to support@adfoot.org. If nothing opens, write to us directly at that address.">Le bouton ouvre votre application e-mail avec le message prêt à partir vers support@adfoot.org. Si rien ne s’ouvre, écrivez-nous directement à cette adresse.</p>
           </form>
         </div>
@@ -510,6 +510,7 @@
             '&body=' +
             encodeURIComponent(body);
         });
+        form.querySelector('button[type="submit"]').disabled = false;
       }
     })();
   </script>

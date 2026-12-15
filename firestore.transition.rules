@@ -17,10 +17,12 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(uid));
     }
 
-    // authDisabled is the only remaining hard access stop.
+    // Block access while disabled or while personal data is being erased.
     function hasActiveAccount(uid) {
       return hasUserDoc(uid) &&
-        userDoc(uid).data.authDisabled != true;
+        userDoc(uid).data.authDisabled != true &&
+        userDoc(uid).data.get("managedPlayerArchived", false) != true &&
+        userDoc(uid).data.get("accountErasurePending", false) != true;
     }
 
     function signedInAndActive() {
@@ -45,17 +47,17 @@ service cloud.firestore {
       return signedInAndActive() && userRole() == "joueur";
     }
 
-    // Gate is the signed custom claim only — the Firestore `role` field is
-    // operator-editable (console, script, bad merge) and must never be
-    // sufficient on its own to unlock admin-only reads/writes. Mirrors
-    // assertAdminCaller() in functions/src/admin_account_support.ts.
+    // Require a signed administrative claim and a current, enabled admin profile.
     function isAdminOperator() {
       return signedIn() &&
         (
-          request.auth.token.admin == true ||
-          request.auth.token.platformAdmin == true ||
-          request.auth.token.superAdmin == true
-        );
+          request.auth.token.get('admin', false) == true ||
+          request.auth.token.get('platformAdmin', false) == true ||
+          request.auth.token.get('superAdmin', false) == true
+        ) && userDoc(request.auth.uid).data.get("role", "") == "admin" &&
+        userDoc(request.auth.uid).data.get("authDisabled", false) != true &&
+        userDoc(request.auth.uid).data.get("managedPlayerArchived", false) != true &&
+        userDoc(request.auth.uid).data.get("accountErasurePending", false) != true;
     }
 
     function changesOnly(allowedKeys) {
@@ -399,8 +401,39 @@ service cloud.firestore {
       return currentOfferCandidates().removeAll(nextOfferCandidates());
     }
 
+    function opportunityField(primary, secondary, third) {
+      let current = resource.data.get(primary, null);
+      let alias = resource.data.get(secondary, null);
+      return current != null ? current : (alias != null ? alias : resource.data.get(third, null));
+    }
+
+    function opportunityAcceptsEntries() {
+      // Older records can predate dateFin. Respect their stored closing date when present.
+      let end = resource.data.get("dateFin", resource.data.get("endDate",
+        resource.data.get("expirationDate", resource.data.get("expiresAt", null))));
+      return resource.data.get("archivedAt", null) == null &&
+        (end == null || (end is timestamp && request.time < end) ||
+          (end is int && request.time.toMillis() < end));
+    }
+
+    function eventIsOpenToAll() {
+      return opportunityField("estPublic", "isPublic", "public") != false;
+    }
+
+    function eventCapacityMax() {
+      let capacity = opportunityField("capaciteMax", "capacity", "maxParticipants");
+      return capacity == null ? null :
+        (capacity is number || (capacity is string && capacity.matches('^[+-]?[0-9]+$')) ? int(capacity) : 0);
+    }
+
+    function canEnterOpportunity(owner) {
+      return userDoc(request.auth.uid).data.get("isMinorProfile", true) == false &&
+        opportunityAcceptsEntries() && !isBlockedPair(request.auth.uid, owner);
+    }
+
     function canApplyToOffer() {
-      return nextOfferCandidates().size() == currentOfferCandidates().size() + 1 &&
+      return canEnterOpportunity(resource.data.recruteur.uid) &&
+        nextOfferCandidates().size() == currentOfferCandidates().size() + 1 &&
         nextOfferCandidates().hasAll(currentOfferCandidates()) &&
         offerCandidatesAdded().size() == 1 &&
         offerCandidatesAdded()[0].uid == request.auth.uid;
@@ -479,7 +512,10 @@ service cloud.firestore {
     }
 
     function canJoinEvent() {
-      return nextEventParticipants().size() == currentEventParticipants().size() + 1 &&
+      let capacity = eventCapacityMax();
+      return canEnterOpportunity(resource.data.organisateur.uid) && eventIsOpenToAll() &&
+        (capacity == null || currentEventParticipants().size() < capacity) &&
+        nextEventParticipants().size() == currentEventParticipants().size() + 1 &&
         nextEventParticipants().hasAll(currentEventParticipants()) &&
         eventParticipantsAdded().size() == 1 &&
         eventParticipantsAdded()[0].uid == request.auth.uid;
@@ -730,11 +766,34 @@ service cloud.firestore {
         resource.data.uid == request.auth.uid;
     }
 
+    // Keep the migration marker and totals server-owned even during rollback.
+    function validLegacyOpportunity() {
+      let data = request.resource.data;
+      return !data.keys().hasAny(["privateParticipation", "participantCount"]) &&
+        (!exists(/databases/$(database)/documents/config/opportunity_privacy) ||
+         get(/databases/$(database)/documents/config/opportunity_privacy).data.get("enabled", false) != true ||
+         (data.get("viewedBy", []) in [[], null] &&
+          data.get("participants", []) in [[], null] &&
+          data.get("candidats", []) in [[], null] &&
+          data.get("applications", []) in [[], null] &&
+          data.get("inscrits", []) in [[], null]));
+    }
+
+    function preservesParticipation(ownerField) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(["privateParticipation", "participantCount"]) &&
+        request.resource.data[ownerField].uid == resource.data[ownerField].uid &&
+        (resource.data.get("privateParticipation", false) != true ||
+         !changed.hasAny(["participants", "candidats", "applications", "inscrits",
+                          "viewedBy", "vues", "views"]));
+    }
+
     match /offres/{offreId} {
       allow read: if signedInAndActive();
       allow create: if isRecruiterOrClub() &&
-        request.resource.data.recruteur.uid == request.auth.uid;
+        request.resource.data.recruteur.uid == request.auth.uid && validLegacyOpportunity();
       allow update: if signedInAndActive() &&
+        preservesParticipation("recruteur") &&
         (
           resource.data.recruteur.uid == request.auth.uid ||
           canMutateOfferCandidates() ||
@@ -747,8 +806,9 @@ service cloud.firestore {
     match /events/{eventId} {
       allow read: if signedInAndActive();
       allow create: if isRecruiterOrClub() &&
-        request.resource.data.organisateur.uid == request.auth.uid;
+        request.resource.data.organisateur.uid == request.auth.uid && validLegacyOpportunity();
       allow update: if signedInAndActive() &&
+        preservesParticipation("organisateur") &&
         (
           resource.data.organisateur.uid == request.auth.uid ||
           canMutateEventParticipants() ||

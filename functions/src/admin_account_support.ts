@@ -1,6 +1,7 @@
 /* eslint-disable linebreak-style */
 /* eslint-disable require-jsdoc */
 
+import {accountUnavailable} from "./account_access";
 import {randomBytes} from "crypto";
 import type {ActionCodeSettings} from "firebase-admin/auth";
 import {HttpsError} from "firebase-functions/v2/https";
@@ -127,16 +128,16 @@ function isPrivilegedClaims(
     token["superAdmin"] === true;
 }
 
+export function isActiveAdminProfile(
+  data?: FirebaseFirestore.DocumentData,
+): boolean {
+  return data?.role === "admin" && !accountUnavailable(data);
+}
+
 async function assertAdminCaller(
   request: AdminCallableRequestLike,
 ): Promise<string> {
   const {uid, token} = await resolveCallableAuth(request);
-  // Gate is the signed custom claim only. The Firestore `role` field is
-  // operator-editable (console, script, or a bad merge) and must never be
-  // sufficient on its own to unlock admin callables — see
-  // docs/shared-backend-contract.md. scripts/create_admin_account.mjs
-  // always sets the claim alongside `role`, so this doesn't change how
-  // admins are provisioned, only what's checked at call time.
   if (!isPrivilegedClaims(token)) {
     throw new HttpsError(
       "permission-denied",
@@ -144,6 +145,10 @@ async function assertAdminCaller(
     );
   }
 
+  const operator = await db.collection("users").doc(uid).get();
+  if (!isActiveAdminProfile(operator.data())) {
+    throw new HttpsError("permission-denied", "Compte administrateur inactif.");
+  }
   return uid;
 }
 

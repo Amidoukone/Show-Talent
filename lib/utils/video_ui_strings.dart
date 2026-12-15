@@ -125,6 +125,9 @@ class VideoUiStrings {
   static String get shareWithCaptionPrefix => 'shareWithCaptionPrefix'.tr;
   static String get copyLink => 'copyLink'.tr;
   static String get shareLinkCopied => 'shareLinkCopied'.tr;
+  static String get shareConfirmationTitle => 'shareConfirmationTitle'.tr;
+  static String get shareConfirmationMessage => 'shareConfirmationMessage'.tr;
+  static String get shareSent => 'shareSent'.tr;
   static String get moreShareOptions => 'moreShareOptions'.tr;
   static String get shareToWhatsApp => 'shareToWhatsApp'.tr;
   static String get shareToTelegram => 'shareToTelegram'.tr;

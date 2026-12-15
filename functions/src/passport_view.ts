@@ -13,6 +13,7 @@
 // (passport_view_tickets, passport_view_limits) rather than reusing the CV
 // ones, so the two never share a rate budget or an expiry sweep.
 
+import {accountUnavailable} from "./account_access";
 import {createHash, randomBytes} from "node:crypto";
 import {Timestamp} from "firebase-admin/firestore";
 import {onCall, onRequest, HttpsError} from "firebase-functions/v2/https";
@@ -23,7 +24,7 @@ import {auth, db, fieldValue, storage} from "./firebase";
 import {resolveCallableAuth} from "./callable_auth";
 import {LOW_CPU_REGION_OPTIONS, MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {hasSubmittedProfileForReview} from "./public_profile_projection";
-import {isBlockedPair} from "./admin_account_support";
+import {isActiveAdminProfile, isBlockedPair} from "./admin_account_support";
 
 const PASSPORT_TICKET_LIFETIME_MS = 5 * 60_000;
 const MAX_PASSPORT_BYTES = 8 * 1024 * 1024;
@@ -87,7 +88,7 @@ async function authorizedPassportPath(
   const ownerData = owner.data();
   if (!ownerData || ownerData.role !== "joueur") return null;
 
-  if (hasAdminClaim(claims)) {
+  if (hasAdminClaim(claims) && isActiveAdminProfile(viewer.data())) {
     return passportObjectPath(
       ownerData.passportPhotoUrl,
       ownerUid,
@@ -96,7 +97,7 @@ async function authorizedPassportPath(
   }
 
   const viewerData = viewer.data();
-  if (!viewerData || viewerData.authDisabled === true) return null;
+  if (!viewerData || accountUnavailable(viewerData)) return null;
 
   if (viewerUid === ownerUid) {
     return passportObjectPath(

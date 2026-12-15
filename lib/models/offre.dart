@@ -44,7 +44,14 @@ class Offre {
   DateTime? archivedAt;
   DateTime? lastUpdated;
 
+  // Local read state only. Never serialize to the public document.
+  bool participationUnavailable = false;
+  // Le total privé inclut aussi les autres joueurs, absents de la liste locale.
+  int? privateParticipantCount;
+  int get participantCount => privateParticipantCount ?? candidats.length;
+
   Offre({
+    this.privateParticipantCount,
     required this.id,
     required this.titre,
     required this.description,
@@ -111,6 +118,13 @@ class Offre {
     if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
     if (value is String) return DateTime.tryParse(value);
     return null;
+  }
+
+  static List<Map<String, dynamic>> candidateRows(Map<String, dynamic> map) {
+    if (map['privateParticipation'] == true) return [];
+    final rows = _readFirst(map, ['candidats', 'participants', 'applications']);
+    if (rows is! List) return [];
+    return rows.whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList();
   }
 
   static dynamic _readFirst(Map<String, dynamic> map, List<String> keys) {
@@ -184,16 +198,10 @@ class Offre {
               ['recruteurPhoto', 'ownerPhoto', 'authorPhoto', 'photoProfil'],
             ),
           };
-    final rawCandidats =
-        _readFirst(map, ['candidats', 'participants', 'applications']);
-    final candidatMaps = rawCandidats is List
-        ? rawCandidats
-            .whereType<Map>()
-            .map((candidate) => Map<String, dynamic>.from(candidate))
-            .toList()
-        : const <Map<String, dynamic>>[];
 
     return Offre(
+      privateParticipantCount: map['privateParticipation'] == true
+          ? (map['participantCount'] as num?)?.toInt() ?? 0 : null,
       id: resolvedId,
       titre: _readFirst(map, ['titre', 'title', 'intitule', 'poste'])
               ?.toString() ??
@@ -210,7 +218,7 @@ class Offre {
         _readFirst(map, ['dateFin', 'endDate', 'expirationDate', 'expiresAt']),
       ),
       recruteur: AppUser.fromEmbeddedMap(recruteurMap),
-      candidats: List<AppUser>.from(candidatMaps.map(AppUser.fromEmbeddedMap)),
+      candidats: List<AppUser>.from(candidateRows(map).map(AppUser.fromEmbeddedMap)),
       statut: normalizeStatus(
         _readFirst(map, ['statut', 'status'])?.toString() ?? 'ouverte',
       ),

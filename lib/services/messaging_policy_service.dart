@@ -32,21 +32,27 @@ class MessagingPolicy {
 
   bool isSupport(String uid) => supportUids.contains(uid);
 
+  bool isSupportConversation(String sender, String recipient) =>
+      sender.isNotEmpty && recipient.isNotEmpty && sender != recipient &&
+      (isSupport(sender) || isSupport(recipient));
+
+  /// Public contact buttons always lead to the configured support account.
+  String? supportFor(String senderUid) {
+    final uid = supportUid;
+    if (senderUid.trim().isEmpty || uid == null || uid.trim().isEmpty ||
+        uid == senderUid || uid.contains('/')) {
+      return null;
+    }
+    return uid;
+  }
+
   /// Si une conversation peut s'ouvrir avec [uid].
   bool canOpenConversationWith(String uid, {String? senderUid}) =>
       !mediatedOnly ||
       isSupport(uid) ||
       (senderUid != null && isSupport(senderUid));
 
-  /// A minor's contact request is held by the administration and opens no chat.
-  ///
-  /// For an ordinary (non-minor, non-managed) target, `mediatedOnly` never
-  /// dead-ends this: unlike a plain chat (`canOpenConversationWith`),
-  /// `ChatRepository.startGuidedConversation` routes a mediated request to
-  /// Adfoot Support itself rather than refusing it. Blocking it here too
-  /// would leave that redirect unreachable -- every call site that gates the
-  /// "mise en relation" sheet on this check would show the mediated notice
-  /// and return before ever calling it.
+  /// Only verified recruiters can ask Support about a protected profile.
   bool canRequestProfileContact(
     String uid, {
     String? senderUid,

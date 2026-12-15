@@ -17,10 +17,12 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(uid));
     }
 
-    // authDisabled is the only remaining hard access stop.
+    // Block access while disabled or while personal data is being erased.
     function hasActiveAccount(uid) {
       return hasUserDoc(uid) &&
-        userDoc(uid).data.authDisabled != true;
+        userDoc(uid).data.authDisabled != true &&
+        userDoc(uid).data.get("managedPlayerArchived", false) != true &&
+        userDoc(uid).data.get("accountErasurePending", false) != true;
     }
 
     function signedInAndActive() {
@@ -73,7 +75,9 @@ service cloud.firestore {
     function hasSubmittedProfileForReview(uid) {
       let data = hasUserDoc(uid) ? userDoc(uid).data : {};
       let reviewStatus = data.get("profileVerificationStatus", "");
-      return !(reviewStatus is string && reviewStatus.trim().lower() in ["rejected", "pending"]) &&
+      return data.get("managedPlayerArchived", false) != true &&
+        (data.get("isManagedProfile", false) != true || data.get("profileSubmittedAt", null) != null) &&
+        !(reviewStatus is string && reviewStatus.trim().lower() in ["rejected", "pending"]) &&
         (data.get("profileVerified", false) == true ||
           (reviewStatus is string && reviewStatus.trim().lower() == "verified") ||
           (data.get("profileSubmissionRequired", false) != true && data.get("profileSubmittedAt", null) != null));
@@ -196,17 +200,17 @@ service cloud.firestore {
         userDoc(utilisateurIds[1]).data.get("isManagedProfile", false) != true;
     }
 
-    // Gate is the signed custom claim only — the Firestore `role` field is
-    // operator-editable (console, script, bad merge) and must never be
-    // sufficient on its own to unlock admin-only reads/writes. Mirrors
-    // assertAdminCaller() in functions/src/admin_account_support.ts.
+    // Require a signed administrative claim and a current, enabled admin profile.
     function isAdminOperator() {
       return signedIn() &&
         (
           request.auth.token.get('admin', false) == true ||
           request.auth.token.get('platformAdmin', false) == true ||
           request.auth.token.get('superAdmin', false) == true
-        );
+        ) && userDoc(request.auth.uid).data.get("role", "") == "admin" &&
+        userDoc(request.auth.uid).data.get("authDisabled", false) != true &&
+        userDoc(request.auth.uid).data.get("managedPlayerArchived", false) != true &&
+        userDoc(request.auth.uid).data.get("accountErasurePending", false) != true;
     }
 
     function changesOnly(allowedKeys) {
@@ -625,10 +629,15 @@ service cloud.firestore {
     // Firestore actually holds. Re-serialising an untouched row through the
     // model would change bytes the rule has no reason to accept.
 
+    function opportunityField(primary, secondary, third) {
+      let current = resource.data.get(primary, null);
+      let alias = resource.data.get(secondary, null);
+      return current != null ? current : (alias != null ? alias : resource.data.get(third, null));
+    }
+
     function currentOfferCandidates() {
-      return ("candidats" in resource.data) && resource.data.candidats is list
-        ? resource.data.candidats
-        : [];
+      let rows = opportunityField("candidats", "participants", "applications");
+      return rows is list ? rows : [];
     }
 
     function nextOfferCandidates() {
@@ -637,12 +646,18 @@ service cloud.firestore {
         [];
     }
 
-    function offerCandidatesAdded() {
-      return nextOfferCandidates().removeAll(currentOfferCandidates());
+    function privateOpportunityRollout() {
+      return exists(/databases/$(database)/documents/config/opportunity_privacy) &&
+        get(/databases/$(database)/documents/config/opportunity_privacy).data.get("enabled", false) == true;
     }
 
-    function offerCandidatesRemoved() {
-      return currentOfferCandidates().removeAll(nextOfferCandidates());
+    function opportunityAcceptsEntries() {
+      // Older records can predate dateFin. Respect their stored closing date when present.
+      let end = resource.data.get("dateFin", resource.data.get("endDate",
+        resource.data.get("expirationDate", resource.data.get("expiresAt", null))));
+      return resource.data.get("archivedAt", null) == null &&
+        (end == null || (end is timestamp && request.time < end) ||
+          (end is int && request.time.toMillis() < end));
     }
 
     function canApplyToOffer() {
@@ -650,6 +665,7 @@ service cloud.firestore {
       let next = nextOfferCandidates();
       let added = next.removeAll(current);
       return !isCurrentUserMinor() &&
+        opportunityAcceptsEntries() &&
         !isBlockedPair(request.auth.uid, resource.data.recruteur.uid) &&
         next.size() == current.size() + 1 &&
         next.hasAll(current) &&
@@ -668,7 +684,8 @@ service cloud.firestore {
     }
 
     function canMutateOfferCandidates() {
-      return isSignedInPlayer() &&
+      return resource.data.get("privateParticipation", false) != true &&
+        isSignedInPlayer() &&
         resource.data.recruteur.uid != request.auth.uid &&
         resource.data.statut == "ouverte" &&
         changesOnly(["candidats", "lastUpdated"]) &&
@@ -700,7 +717,8 @@ service cloud.firestore {
     // FieldValue.increment and arrayUnion are resolved before rules run, so
     // request.resource.data holds the computed result the client will get.
     function canMutateOfferViews() {
-      return signedInAndActive() &&
+      return resource.data.get("privateParticipation", false) != true &&
+        signedInAndActive() &&
         resource.data.recruteur.uid != request.auth.uid &&
         changesOnly(["vues", "viewedBy", "lastUpdated"]) &&
         request.resource.data.viewedBy is list &&
@@ -713,9 +731,8 @@ service cloud.firestore {
     }
 
     function currentEventParticipants() {
-      return ("participants" in resource.data) && resource.data.participants is list
-        ? resource.data.participants
-        : [];
+      let rows = opportunityField("participants", "inscrits", "candidats");
+      return rows is list ? rows : [];
     }
 
     function nextEventParticipants() {
@@ -724,27 +741,35 @@ service cloud.firestore {
         [];
     }
 
-    function eventParticipantsAdded() {
-      return nextEventParticipants().removeAll(currentEventParticipants());
-    }
-
-    function eventParticipantsRemoved() {
-      return currentEventParticipants().removeAll(nextEventParticipants());
-    }
-
     // Absent veut dire ouvert a tous : c'est le defaut pose par le modele
     // mobile (`estPublic: ... ?? true` dans Event.fromMap) pour tout
     // document plus ancien que ce champ, et lire un champ absent fait
     // echouer l'evaluation de la regle (donc refuser), pas la traiter comme
     // null -- voir currentEventViewers() juste au-dessus pour le meme garde.
     function eventIsOpenToAll() {
-      return !("estPublic" in resource.data) || resource.data.estPublic != false;
+      return opportunityField("estPublic", "isPublic", "public") != false;
     }
 
     function eventCapacityMax() {
-      return ("capaciteMax" in resource.data) && resource.data.capaciteMax is int
-        ? resource.data.capaciteMax
-        : null;
+      let capacity = opportunityField("capaciteMax", "capacity", "maxParticipants");
+      return capacity == null ? null :
+        (capacity is number || (capacity is string && capacity.matches('^[+-]?[0-9]+$')) ? int(capacity) : 0);
+    }
+
+    function canChangeLegacySelection() {
+      let current = currentEventParticipants();
+      let next = nextEventParticipants();
+      let added = next.removeAll(current);
+      let capacity = eventCapacityMax();
+      return !eventIsOpenToAll() &&
+        resource.data.get("privateParticipation", false) == false &&
+        resource.data.statut == "ouvert" &&
+        ((current.hasAll(next) && next.size() == current.size() - 1) ||
+          (added.size() == 1 && next.size() == current.size() + 1 && next.hasAll(current) &&
+           opportunityAcceptsEntries() && (capacity == null || next.size() <= capacity) &&
+           added[0].uid is string && hasActiveAccount(added[0].uid) &&
+           userDoc(added[0].uid).data.role == "joueur" && userDoc(added[0].uid).data.isMinorProfile == false &&
+           !isBlockedPair(added[0].uid, request.auth.uid)));
     }
 
     function canJoinEvent() {
@@ -753,6 +778,7 @@ service cloud.firestore {
       let added = next.removeAll(current);
       let capacity = eventCapacityMax();
       return !isCurrentUserMinor() &&
+        opportunityAcceptsEntries() &&
         !isBlockedPair(request.auth.uid, resource.data.organisateur.uid) &&
         eventIsOpenToAll() &&
         (capacity == null || current.size() < capacity) &&
@@ -797,7 +823,8 @@ service cloud.firestore {
     // increment et arrayUnion sont resolus avant l'evaluation des regles, donc
     // request.resource.data porte deja le resultat que le client obtiendra.
     function canMutateEventViews() {
-      return signedInAndActive() &&
+      return resource.data.get("privateParticipation", false) != true &&
+        signedInAndActive() &&
         resource.data.organisateur.uid != request.auth.uid &&
         changesOnly(["views", "viewedBy", "lastUpdated"]) &&
         request.resource.data.viewedBy is list &&
@@ -810,7 +837,8 @@ service cloud.firestore {
     }
 
     function canMutateEventParticipants() {
-      return isSignedInPlayer() &&
+      return resource.data.get("privateParticipation", false) != true &&
+        isSignedInPlayer() &&
         resource.data.organisateur.uid != request.auth.uid &&
         resource.data.statut == "ouvert" &&
         changesOnly(["participants", "lastUpdated"]) &&
@@ -855,8 +883,9 @@ service cloud.firestore {
     // plutot que de ne tenir que sur l'invariant d'un seul autre fichier.
     // Miroir de `assertCanInteractWithVideo()` (functions/src/actions.ts).
     function videoConsentGranted() {
-      return resource.data.get("playerConsentRequired", false) != true ||
-        resource.data.get("playerConsentAt", null) != null;
+      return resource.data.get("playerConsentDecision", "") != "refused" &&
+        (resource.data.get("playerConsentRequired", false) != true ||
+          resource.data.get("playerConsentAt", null) != null);
     }
 
     function canToggleVideoLike() {
@@ -947,8 +976,7 @@ service cloud.firestore {
             resource.data.get("playerUid", "") == request.auth.uid ||
             resource.data.get("uploadedByClubUid", "") == request.auth.uid)) ||
         (resource.data.status == "ready" &&
-          (resource.data.get("playerConsentRequired", false) != true ||
-            resource.data.get("playerConsentAt", null) != null) &&
+          videoConsentGranted() &&
           (canReadAuthoredPlayerVideo() ||
             canReadVideoSubject(resource.data.get("playerUid", ""))));
     }
@@ -956,6 +984,9 @@ service cloud.firestore {
     function canReadVideoSubject(uid) {
       let owner = uid != "" && hasUserDoc(uid) ? userDoc(uid).data : {};
       return owner.get("authDisabled", false) != true &&
+        owner.get("managedPlayerArchived", false) != true &&
+        (owner.get("isManagedProfile", false) != true || owner.get("profileSubmittedAt", null) != null) &&
+        owner.get("accountErasurePending", false) != true &&
         owner.get("estActif", true) != false &&
         owner.get("profilePublic", true) != false &&
         (owner.get("isMinorProfile", null) == false ||
@@ -1410,6 +1441,9 @@ service cloud.firestore {
       allow create: if isRecruiterOrClub() &&
         request.resource.data.recruteur.uid == request.auth.uid &&
         request.resource.data.keys().hasOnly(offerKeys()) &&
+        (!privateOpportunityRollout() ||
+          (request.resource.data.get("candidats", []).size() == 0 &&
+           request.resource.data.get("viewedBy", []) in [[], null])) &&
         opportunityTextIsAllowed('localisation') &&
         opportunityFieldIsAllowed('remuneration', false) &&
         // Jamais scannee pour les chiffres (comme remuneration) : c'est une
@@ -1424,6 +1458,7 @@ service cloud.firestore {
           (
             resource.data.recruteur.uid == request.auth.uid &&
             writtenKeysAreAllowed(offerKeys()) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(["candidats", "vues", "viewedBy"]) &&
             opportunityTextIsAllowed('localisation') &&
             opportunityFieldIsAllowed('remuneration', false) &&
             opportunityFieldIsAllowed('pieceJointeUrl', false) &&
@@ -1441,6 +1476,9 @@ service cloud.firestore {
       allow create: if isRecruiterOrClub() &&
         request.resource.data.organisateur.uid == request.auth.uid &&
         request.resource.data.keys().hasOnly(eventKeys()) &&
+        (!privateOpportunityRollout() ||
+          (request.resource.data.get("participants", []).size() == 0 &&
+           request.resource.data.get("viewedBy", []) in [[], null])) &&
         opportunityTextIsAllowed('lieu') &&
         // Memes URLs Storage que pieceJointeUrl sur une offre : jamais
         // scannees pour les chiffres, seulement pour les mots-cles de
@@ -1453,6 +1491,9 @@ service cloud.firestore {
           (
             resource.data.organisateur.uid == request.auth.uid &&
             writtenKeysAreAllowed(eventKeys()) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(["views", "viewedBy"]) &&
+            (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["participants"]) ||
+              canChangeLegacySelection()) &&
             opportunityTextIsAllowed('lieu') &&
             opportunityFieldIsAllowed('streamingUrl', false) &&
             opportunityFieldIsAllowed('flyerUrl', false) &&

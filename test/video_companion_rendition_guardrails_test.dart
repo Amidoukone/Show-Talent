@@ -137,7 +137,9 @@ void main() {
     test('admin deletion already covered the prefix', () {
       final adminActions = _read('functions/src/admin_content_actions.ts');
 
-      expect(adminActions, contains('path.startsWith("mp4/")'));
+      final paths = _read('functions/src/storage_download_url.ts');
+      expect(adminActions, contains('await videoObjectPaths(videoId)'));
+      expect(paths, contains(r'getFiles({prefix: `mp4/${id}/`})'));
     });
   });
 

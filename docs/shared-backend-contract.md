@@ -371,79 +371,84 @@ Le portail admin appelle les deux depuis « Gestion des utilisateurs » (action
 `$requiredCallables` de `scripts/check-admin-mobile-contract.ps1`, avec leurs
 entrees dans `lib/utils/admin_callable_action_catalog.dart` cote admin.
 
-### Joueurs geres : `declareManagedPlayer`, `submitManagedPlayerDeclaration`,
-### `reviewManagedPlayerDeclaration`, `archiveManagedPlayer`
+### Joueurs gérés par une structure
 
-Un second cas de delegation aux clubs, additif au rattachement decrit plus
-haut et qui reste inchange : un joueur **sans aucun compte Firebase Auth**,
-declare et entierement pilote par sa structure (club, academie, centre de
-formation). Different du rattachement sur le point qui en est la raison
-d etre : il n y a personne pour confirmer une declaration, ni pour consentir
-a une video. La structure en est l unique titulaire, de facon directe et
-exclusive.
+Un joueur géré possède une fiche `users/{uid}` sans compte Firebase Auth.
+Le club est identifié par `managedByClubUid`. Le serveur renseigne
+`isManagedProfile`, `managedPlayerArchived` et `currentClubName`.
+Il réserve `futureAuthClaimUid` à une éventuelle conversion future.
+Le portail ne propose ni invitation, ni changement de rôle, ni gestion de
+connexion pour cette fiche. Un club doit régler la situation de ses joueurs
+gérés actifs avant de changer de rôle.
 
-Le joueur gere est un document `users/{autoId}` ordinaire, sans `UserRecord`
-Auth derriere -- `updateManagedAccountProfile`/`loadManagedTarget` le
-supportent deja (`createdByAdmin: true` suffit). Champs distinctifs :
-`isManagedProfile: true`, `managedByClubUid`, `managedPlayerArchived`
-(toujours pose, jamais absent -- sert au comptage du plafond),
-`futureAuthClaimUid` (reserve pour une eventuelle conversion future vers un
-compte propre, non lu par aucun code aujourd hui).
+**Création.** Le club habilité appelle `declareManagedPlayer` avec
+`{nom, birthDate, declaredFacts, requestId?}`. Un administrateur précise aussi `clubUid`.
+Le plafond `clubEnrollment.managedPlayerLimit` compte les fiches actives,
+y compris les dossiers en attente ou refusés. Sa valeur par défaut est zéro.
+Un renouvellement via `setClubEnrollmentRight` conserve le plafond si le
+paramètre est omis. La date complète reste dans `users/{uid}/private/contact`.
+Le serveur calcule le statut de mineur à la création et protège la fiche
+jusqu’à la décision de l’administration.
 
-**Plafond contractuel.** `clubEnrollment.managedPlayerLimit` (entier, 0 par
-defaut y compris pour un club habilite avant que ce champ n existe) plafonne
-le nombre de joueurs geres actifs simultanement. Distinct du droit
-d enroler lui-meme : un club habilite a declarer des joueurs a compte n a pas
-automatiquement celui de declarer des joueurs geres. Pose par
-`setClubEnrollmentRight` (parametre optionnel `managedPlayerLimit` ; omis a
-un renouvellement, il est preserve et non remis a zero).
+**Données sportives.** Le serveur applique `sanitizeDeclaredFacts`. Les
+tableaux `positionCodes` et `nationalities` doivent chacun conserver au moins
+une valeur valide. Le club peut préciser `strongFoot`, `currentClubLevel`,
+`heightCm` (120 à 230) et `weightKg` (30 à 150). Les anciennes fiches
+incomplètes peuvent être complétées sans changer l’identifiant du joueur.
 
-**Quarantaine.** `managed_player_declarations/{declarationId}` reprend le
-gabarit de `player_club_links` : `allow write: if false`, lecture restreinte
-a `clubUid == request.auth.uid || isAdminOperator()` -- pas de troisieme
-partie, il n y a pas de joueur. Champs : `managedPlayerUid`, `clubUid`,
-`managedPlayerNom` (reference seule, pour que la structure retrouve qui est
-qui avant toute premiere approbation -- jamais fusionne dans le profil),
-`declaredFacts` (meme forme que pour le rattachement, via
-`sanitizeDeclaredFacts`), `status` (`pending_review` / `approved` /
-`rejected`).
+**Correction.** Seule la structure propriétaire habilitée peut appeler
+`submitManagedPlayerDeclaration` avec `{playerUid, declaredFacts, requestId?}`.
+Pour remplacer une demande en attente, elle fournit aussi
+`replacesDeclarationId`. La transaction passe l’ancienne demande à
+`withdrawn` et crée une nouvelle demande `pending_review` avec un identifiant
+distinct. Un examen ouvert sur l’ancienne demande échoue. Les données
+déjà approuvées restent en vigueur pendant la nouvelle revue.
 
-- `declareManagedPlayer` (club habilite ou admin pour son compte) : cree le
-  joueur et sa premiere declaration. Charge utile : `{clubUid?, nom,
-  birthDate, declaredFacts?}`. `birthDate` part immediatement dans
-  `users/{uid}/private/contact`, et `isMinorProfile`/`authDisabled` sont
-  derives a la creation (pas de trigger asynchrone pour une classification
-  de securite) : un mineur nait `authDisabled: true`, en attente de
-  `reviewManagedPlayerDeclaration`.
-- `submitManagedPlayerDeclaration` (structure proprietaire) : corrige les
-  faits sportifs d un joueur deja declare. Jamais une reecriture directe,
-  toujours une nouvelle declaration `pending_review` -- refuse s il en existe
-  deja une en attente.
-- `reviewManagedPlayerDeclaration` (**admin seul**) : approuve ou refuse.
-  Approuver fait ce que `confirmClubLink` fait pour un joueur a compte --
-  publier les faits acceptes et valoir soumission du dossier -- sauf qu il
-  n y a personne d autre pour le faire. Pour un mineur pas encore approuve,
-  exige `guardianConsent` au meme format que partout ailleurs dans ce depot
-  (`validateGuardianConsent` dans `minor_consent.ts`) : c est le moment ou
-  l administration consigne que la structure, responsable de l avoir obtenu
-  par son accord signe, l a effectivement obtenu -- jamais une case cochee
-  dans la declaration elle-meme. Charge utile : `{declarationId, decision:
-  "approve"|"reject", rejectionReason?, guardianConsent?}`.
-- `archiveManagedPlayer` (structure proprietaire ou admin) : met fin a la
-  gestion. Le document reste, en historique ; `authDisabled: true` /
-  `estActif: false` le font disparaitre de la recherche et des favoris
-  exactement comme un compte desactive, et liberent la place sur le plafond.
+**Reprise après interruption.** Le mobile conserve un identifiant aléatoire
+par formulaire ouvert. Une nouvelle tentative avec les mêmes données et le
+même identifiant retrouve la décision courante, même si le plafond est
+atteint depuis la création. Le serveur vérifie les droits du club avant
+chaque reprise. Une modification du contenu avec la même référence après
+enregistrement renvoie `already-exists`. Les anciennes versions peuvent
+omettre la référence. Après fermeture du formulaire, vérifier l’effectif
+avant de saisir une nouvelle demande. Aucun rapprochement automatique sur
+le nom et la date de naissance ne doit fusionner deux joueurs.
 
-**Un seul des quatre est un callable admin.** L ecran de revue des
-`managed_player_declarations` existe desormais cote admin
-(`ManagedPlayerDeclarationReviewWidget`, `AdminContentService.reviewManagedPlayerDeclaration`),
-donc `reviewManagedPlayerDeclaration` est entre dans `$requiredCallables` de
-`scripts/check-admin-mobile-contract.ps1`, suivant la meme regle que
-`setClubEnrollmentRight`/`setManagedAccountMembership` ci-dessus : un
-callable y entre quand le portail a une interface qui l appelle, pas a sa
-creation. `declareManagedPlayer`, `submitManagedPlayerDeclaration` et
-`archiveManagedPlayer` restent hors de cette liste, et le resteront : ce sont
-des actions de la structure cote mobile, jamais des actions admin.
+**Décision.** Le portail appelle `reviewManagedPlayerDeclaration` avec
+`{declarationId, decision, rejectionReason?, guardianConsent?}`.
+Seul un administrateur actif peut accepter (`approve`) ou refuser (`reject`).
+Un refus exige un motif. Le portail propose un motif modifiable quand un
+poste ou une nationalité manque. Pour une ancienne correction partielle,
+l’examen tient aussi compte des données sportives déjà enregistrées.
+L’accord parental requis pour un mineur est validé par `validateGuardianConsent`.
+
+Une première approbation renseigne `profileSubmittedAt`. La publication
+et la certification sont distinctes. Une correction approuvée portant sur
+un champ certifié retire le badge jusqu’à une nouvelle certification.
+Le serveur contrôle l’habilitation et le consentement média au dépôt et
+à la finalisation d’une vidéo. Le champ `mediaAllowed` de la déclaration
+sert uniquement à présenter la décision au club.
+Un retrait parental modifie aussi la dernière déclaration approuvée,
+y compris si une correction est en attente. La revue sportive ne permet
+pas de lever une suspension ou un retrait parental. Le nouvel accord
+parental doit être enregistré depuis la fiche par un administrateur.
+
+**Retrait.** Le club propriétaire ou un administrateur peut appeler
+`archiveManagedPlayer`. La transaction retire la projection publique, masque
+les vidéos du fil, désactive la fiche et libère la place. La déclaration
+la plus récente reçoit `managedPlayerArchived: true`. Une demande en attente
+passe à `withdrawn`. Le mobile regroupe les déclarations par joueur avant
+de filtrer les archives pour éviter de réafficher une ancienne approbation.
+Un second retrait supprime une éventuelle projection résiduelle en
+conservant la date et l’auteur du retrait initial. Les comptes créés
+ou mis à jour conservent les compteurs et les sous-collections de suivi
+sans initialiser les anciens tableaux `followersList` et `followingsList`.
+
+Les documents `managed_player_declarations/{declarationId}` sont accessibles
+en lecture à la structure propriétaire et à l’administration. Seul le serveur
+les écrit. Parmi ces quatre opérations, le portail utilise uniquement
+`reviewManagedPlayerDeclaration`, contrôlée par
+`scripts/check-admin-mobile-contract.ps1`.
 
 ### Liste verifiee par le garde-fou
 
@@ -549,3 +554,48 @@ Le backend Firebase partage est la source d autorite unique pour :
   et le renvoi tant que l’accord manque. Enregistrer l’accord depuis le portail,
   laisser l’autorisation média décochée, activer le compte et renvoyer le lien.
   Ouvrir le message sur appareil et vérifier l’activation puis la connexion.
+
+## Participations et notifications — révision du 14 décembre 2026
+
+- La fonction `opportunityParticipation` accepte `allowPartial: true`
+  pour `read`. Une liste vide représente une lecture autorisée sans ligne
+  visible. Une valeur nulle ou une clé absente signifie que la liste est
+  indisponible. Dans ce cas le client conserve la fiche et désactive les
+  actions sur les inscriptions. La propriété locale `participationUnavailable`
+  ne doit jamais être enregistrée dans Firestore. Les anciens clients
+  conservent le comportement strict pour une relation incohérente.
+- Pour un événement sur sélection, l’organisateur transmet `participantUid`
+  avec `select` ou `unselect` pour une fiche privée. Sur une fiche historique,
+  le mobile relit le document dans une transaction et applique les règles de
+  sélection existantes. Une conversion entre affichage et action doit amener
+  le client à appeler la fonction après la transaction.
+- Le nombre global `participantCount` et la liste visible sont distincts.
+  Pour les listes privées, le serveur compare le compteur à la liste complète
+  dans la même transaction et contrôle l’unicité des identifiants avant de
+  filtrer la réponse selon le lecteur. Une incohérence bloque la modification
+  de la liste. La réponse contient uniquement `uid`, `nom`, `role` et
+  `photoProfil`. Le mobile peut ignorer une lecture si le compteur vaut zéro.
+  Un compteur nul erroné doit donc être recherché lors du contrôle de migration.
+  Le mobile ajuste le total local seulement si la présence du joueur change.
+  En cas de refus, il rétablit la liste et le total ensemble, sauf si une
+  nouvelle version a déjà remplacé la fiche.
+- Le suivi des vues est indépendant de la lecture des membres.
+  Les anciennes vues restent dédupliquées par `viewedBy` dans la relation
+  privée. Les nouvelles vues privées utilisent un témoin serveur par lecteur
+  dans `participation_views/{generation}/viewers/{uid}` sous la publication.
+  La génération reprend les secondes et nanosecondes de la création du parent.
+  La suppression retire les témoins de la génération concernée.
+- Une campagne mémorise `sourceCreatedAt`. Le serveur vérifie à nouveau la
+  publication et son propriétaire juste avant chaque lot. Une campagne sans
+  source vérifiable devient `cancelled`. Les bilans des campagnes terminées
+  distinguent `no_targets`, `accepted`, `partial` et `rejected`. Les compteurs
+  `eligible` et `withoutDevices` décrivent des profils. Les compteurs
+  `targeted`, `sent` et `failed` décrivent des appareils. Le succès du service
+  d’envoi ne confirme pas la réception sur téléphone.
+- Les nouveaux reçus de message ne recopient plus les identifiants de
+  l’émetteur et du destinataire. Leur déduplication repose sur le chemin du
+  message. Leur durée de vie suit celle de la conversation. Le retrait des
+  anciens reçus lors de la purge exige les index de groupe ascendants
+  `messages.senderUid` et `messages.recipientUid`.
+
+Voir le [plan de validation et de mise en service](checklists/corrections-audit-2026-12-14.md).

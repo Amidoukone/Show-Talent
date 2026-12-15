@@ -9,7 +9,6 @@ import 'package:adfoot/models/player_football_profile.dart';
 import 'package:adfoot/models/video.dart';
 import 'package:adfoot/screens/profil_video_scrollview.dart';
 import 'package:adfoot/utils/football_vocabulary_labels.dart';
-import 'package:adfoot/widgets/contact_intake_sheet.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -19,7 +18,6 @@ import 'package:adfoot/controller/favorite_controller.dart';
 import 'package:adfoot/controller/follow_controller.dart';
 import 'package:adfoot/controller/profile_controller.dart';
 import 'package:adfoot/controller/auth_controller.dart';
-import 'package:adfoot/controller/chat_controller.dart';
 import 'package:adfoot/controller/user_controller.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/screens/chat_screen.dart';
@@ -216,7 +214,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final AuthController _authController = Get.find<AuthController>();
   final FollowController _followController = Get.find<FollowController>();
   final BlockController _blockController = Get.find<BlockController>();
-  final ChatController _chatController = Get.find<ChatController>();
   final ImagePicker _imagePicker = ImagePicker();
   final VideoManager _videoManager = VideoManager();
   final ScrollController _scrollController = ScrollController();
@@ -855,17 +852,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_blockController.isBlocked(user.uid)) return false;
     final currentUser = Get.find<UserController>().user ?? _authController.user;
     if (currentUser == null) return false;
-    // Messagerie mediatisee : la seule conversation qui existe est celle avec
-    // Adfoot. Le bouton disparait donc sur les autres fiches, et le message
-    // qui le remplace dit ou ecrire.
-    //
-    // La regle Firestore est l'autorite et refuserait de toute facon. Ce
-    // controle-ci evite de proposer une action vouee a echouer, ce qui se lit
-    // comme un bogue et non comme une regle.
-    // Un joueur gere emprunte la meme porte "mediatisee" qu'un mineur :
-    // personne pour repondre directement, donc le meme recruteur-verifie
-    // exige. Parametre nomme pour le mineur, reutilise tel quel plutot que
-    // de faire bouger les quatre autres appelants de ce service.
     if (!MessagingPolicyService().cached.canRequestProfileContact(
       user.uid,
       senderUid: currentUser.uid,
@@ -874,47 +860,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
     )) {
       return false;
     }
-    if (user.isMinorProfile || user.isManagedProfile) return true;
-    return currentUser.allowMessages && user.allowMessages;
+    return currentUser.allowMessages && !currentUser.isMinorProfile &&
+        !currentUser.isManagedProfile;
   }
 
-  void _showMessagingDisabledNotice(AppUser user) {
-    final currentUser = Get.find<UserController>().user ?? _authController.user;
-    if (currentUser == null) return;
-
-    final isSenderDisabled = !currentUser.allowMessages;
-    final isRecipientDisabled = !user.allowMessages;
-
+  void _showMessagingDisabledNotice() {
     final l10n = AppLocalizations.of(context)!;
-
-    // Le mode mediatise passe avant les preferences : si la messagerie
-    // directe est fermee, dire a l'utilisateur que son destinataire a
-    // desactive ses messages serait faux, et il chercherait a le contacter
-    // autrement plutot qu'a passer par Adfoot.
-    final policy = MessagingPolicyService().cached;
-    if (!policy.canRequestProfileContact(
-      user.uid,
-      senderUid: currentUser.uid,
-      targetIsMinor: user.isMinorProfile || user.isManagedProfile,
-      senderIsVerifiedRecruiter: currentUser.isVerifiedRecruiter,
-    )) {
-      AdFeedback.info(
-        l10n.messagingMediatedTitle,
-        l10n.messagingMediatedMessage,
-      );
+    final current = Get.find<UserController>().user ?? _authController.user;
+    if (current != null && !current.allowMessages) {
+      AdFeedback.warning(l10n.profileMessagingDisabledTitle,
+          l10n.profileMessagingDisabledSenderMessage);
       return;
     }
-
-    String message;
-    if (isSenderDisabled && isRecipientDisabled) {
-      message = l10n.profileMessagingDisabledBothMessage;
-    } else if (isSenderDisabled) {
-      message = l10n.profileMessagingDisabledSenderMessage;
-    } else {
-      message = l10n.profileMessagingDisabledRecipientMessage;
-    }
-
-    AdFeedback.warning(l10n.profileMessagingDisabledTitle, message);
+    AdFeedback.info(l10n.messagingMediatedTitle, l10n.messagingMediatedMessage);
   }
 
   Future<void> _handleSendMessage(AppUser user) async {
@@ -935,102 +893,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     setState(() => _isMessageActionLoading = true);
     try {
-      await MessagingPolicyService().fetch();
-      final existingConversationId = (user.isMinorProfile || user.isManagedProfile)
-          ? null
-          : await _chatController.findExistingConversationId(
-              currentUserId: currentUserId,
-              otherUserId: user.uid,
-            );
-
-      if (existingConversationId != null && existingConversationId.isNotEmpty) {
-        if (!mounted) {
-          return;
-        }
-
-        await Get.to(
-          () => ChatScreen(
-            conversationId: existingConversationId,
-            otherUser: user,
-          ),
-        );
-        return;
-      }
-
-      if (!mounted) {
-        return;
-      }
-
       if (!_canSendMessage(user)) {
-        _showMessagingDisabledNotice(user);
+        _showMessagingDisabledNotice();
         return;
       }
-
-      final draft = await Get.bottomSheet<GuidedContactDraft>(
-        ContactIntakeSheet(
-          currentUser: currentUser,
-          otherUser: user,
-          context: ContactContext.profile(
-            profileUid: user.uid,
-            title: user.nom,
-          ),
-        ),
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-      );
-
-      if (draft == null) {
-        return;
-      }
-
-      final result = await _chatController.startGuidedConversation(
-        currentUser: currentUser,
-        otherUser: user,
-        context: draft.context,
-        contactReason: draft.reasonCode,
-        introMessage: draft.introMessage,
-      );
-
-      final conversationId = result.conversationId;
-      if (result.createdIntake) {
-        AdFeedback.info(
-          l10n.profileContactRecordedTitle,
-          l10n.profileContactRecordedMessage,
-        );
-      }
-
-      // Minor and managed-player contact requests are held for the agency;
-      // no conversation or private message is opened until the
-      // admin-mediated process permits it.
-      if (user.isMinorProfile || user.isManagedProfile) return;
-
-      // Mediated: the conversation opened is with Adfoot Support, not with
-      // `user` -- the "contact recorded" feedback above already told the
-      // requester their request was taken into account.
-      final partnerUid = result.conversationPartnerUid;
-      if (partnerUid != null && partnerUid != user.uid) return;
-
-      if (conversationId.isEmpty) {
-        AdFeedback.error(
-          l10n.profileMessagingErrorTitle,
-          l10n.profileMessagingUnavailableMessage,
-        );
-        return;
-      }
-
-      if (!mounted) {
-        return;
-      }
-
-      await Get.to(
-        () => ChatScreen(conversationId: conversationId, otherUser: user),
-      );
-    } on ChatFlowException catch (error) {
-      AdFeedback.error(l10n.profileMessagingErrorTitle, error.message);
-    } catch (_) {
-      AdFeedback.error(
-        l10n.profileMessagingErrorTitle,
-        l10n.profileMessagingUnavailableMessage,
+      await ChatScreen.openSupport(
+        currentUser,
+        l10n,
+        source: ContactContext.profile(profileUid: user.uid, title: user.nom),
+        protectedProfile: user.isMinorProfile || user.isManagedProfile,
       );
     } finally {
       if (mounted) {

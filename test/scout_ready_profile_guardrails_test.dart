@@ -520,6 +520,23 @@ void main() {
       );
     });
 
+    for (final flag in ['managedPlayerArchived', 'accountErasurePending']) {
+      test('$flag masque aussi une fiche complète déjà publiée', () {
+        final player = AppUser.fromMap(<String, dynamic>{
+          'uid': 'p1',
+          'nom': 'Awa Traore',
+          'role': 'joueur',
+          'profileVerified': true,
+          'emailVerified': true,
+          ..._completeFootballFile(),
+          flag: true,
+        });
+        expect(player.isFindableByRecruiters, isFalse);
+        expect(player.isAdultProfilePublishedForFavorites, isFalse);
+        expect(player.isProfileTrusted, isFalse);
+      });
+    }
+
     test('un compte desactive n est pas trouvable, meme complet', () {
       final user = AppUser.fromMap(<String, dynamic>{
         'uid': 'p1',
@@ -585,7 +602,11 @@ void main() {
     test('le serveur ecarte toujours les memes etats de compte', () {
       expect(server, contains('if (role !== "joueur") return false;'));
       expect(server, contains('if (data.estActif === false) return false;'));
-      expect(server, contains('if (data.authDisabled === true) return false;'));
+      expect(server, contains('if (accountUnavailable(data)) return false;'));
+      final access = _read('functions/src/account_access.ts');
+      for (final flag in ['authDisabled', 'accountErasurePending', 'managedPlayerArchived']) {
+        expect(access, contains('data.$flag === true'));
+      }
       expect(
         server,
         contains('if (data.profilePublic === false) return false;'),

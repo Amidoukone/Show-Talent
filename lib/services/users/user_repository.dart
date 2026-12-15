@@ -12,6 +12,8 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:get/get.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 enum UserAccessIssue { missingProfile, adminPortalOnly, disabledAccount }
 
@@ -520,27 +522,47 @@ class UserRepository {
   /// `NotificationService.listenTokenRefresh` was dead code, because this
   /// method could not throw.
   ///
-  /// The first attempt is deliberately unchanged — one callable, one
-  /// Firestore fallback, no delay. Three of this method's callers `await` it,
+  /// Returns true only after the callable confirms the first attempt.
+  /// Three of this method's callers `await` it,
   /// and one of them sits in `AuthController._syncState`, on the path a
   /// sign-in waits for. Retrying inline would put up to 24 seconds of backoff
   /// in front of the session, which is exactly the class of bug this codebase
   /// has been digging itself out of. The retry therefore runs detached, and
   /// the caller returns as quickly as it always did.
-  Future<void> saveFcmToken(String uid, String token) async {
+  Future<bool> saveFcmToken(String uid, String token) async {
     final sanitized = token.trim();
     if (uid.trim().isEmpty || sanitized.isEmpty) {
-      return;
+      return false;
     }
 
     final serial = ++_fcmTokenSaveSerial;
 
     if (await _writeFcmToken(uid, sanitized)) {
-      return;
+      return true;
     }
 
     // Not awaited, and that is the whole point — see above.
     unawaited(_retryFcmTokenSave(uid, sanitized, serial));
+    return false;
+  }
+
+  static Future<String>? _installationId;
+
+  static Future<String> _loadInstallationId() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      const key = 'push_installation_id';
+      final existing = prefs.getString(key);
+      if (existing != null && existing.isNotEmpty) return existing;
+      final generated = const Uuid().v4();
+      if (!await prefs.setString(key, generated)) {
+        throw StateError('Enregistrement de l’installation impossible.');
+      }
+      return generated;
+    } catch (_) {
+      _installationId = null;
+      rethrow;
+    }
   }
 
   /// Detaches the device FCM token on sign-out so the next user on the same
@@ -558,16 +580,25 @@ class UserRepository {
       );
       await CallableAuthGuard.call(callable, <String, dynamic>{
         if (sanitized.isNotEmpty) 'token': sanitized,
+        'installationId': await (_installationId ??= _loadInstallationId()),
       }).timeout(const Duration(seconds: 6));
-    } catch (_) {}
+    } catch (error) {
+      AppLogger.error(
+        'Device notification detachment failed (${error.runtimeType})',
+        source: 'notifications/token_detach',
+      );
+    }
   }
 
   /// Tokens are stored by the callable in a server-only document.
   Future<bool> _writeFcmToken(String uid, String token) async {
     try {
+      final installation = await (_installationId ??= _loadInstallationId());
+      if (FirebaseAuth.instance.currentUser?.uid != uid) return false;
       final callable = _functions.httpsCallable('saveUserFcmToken');
       await CallableAuthGuard.call(callable, {
         'token': token,
+        'installationId': installation,
         // Which kind of device this token belongs to, and which build
         // registered it. `user_push_tokens` recorded neither, so a listing of
         // it could not answer the only question the iOS notification outage

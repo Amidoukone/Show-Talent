@@ -84,11 +84,13 @@ class ManagedPlayerRepository {
   /// enregistre au besoin l'accord parental exactement comme pour tout
   /// autre joueur mineur enrole par un club.
   Future<ActionResponse> declarePlayer({
+    required String requestId,
     required String nom,
     required DateTime birthDate,
     Map<String, dynamic> declaredFacts = const <String, dynamic>{},
   }) {
     return _call('declareManagedPlayer', <String, dynamic>{
+      'requestId': requestId,
       'nom': nom.trim(),
       'birthDate': DateTime.utc(
         birthDate.year,
@@ -104,11 +106,15 @@ class ManagedPlayerRepository {
   /// Jamais une reecriture directe : une nouvelle declaration en attente
   /// d'examen, exactement comme pour le rattachement d'un joueur a compte.
   Future<ActionResponse> submitCorrection({
+    required String requestId,
     required String playerUid,
     required Map<String, dynamic> declaredFacts,
+    String? replacesDeclarationId,
   }) {
     return _call('submitManagedPlayerDeclaration', <String, dynamic>{
+      'requestId': requestId,
       'playerUid': playerUid.trim(),
+      'replacesDeclarationId': ?replacesDeclarationId,
       'declaredFacts': declaredFacts,
     });
   }

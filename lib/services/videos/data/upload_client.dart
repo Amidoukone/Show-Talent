@@ -261,7 +261,19 @@ class UploadClient {
         region: AppEnvironmentConfig.functionsRegion,
       );
 
-  UploadSessionState? _cachedSession;
+  // All instances use one checkpoint. Invalidate in-flight operations before
+  // queuing its deletion, including callbacks from a previous controller.
+  static int _generation = 0;
+
+  void _checkSession(String? owner, int generation, [CancelToken? token]) {
+    if (token?.isCancelled == true) throw token!.cancelError!;
+    if (_generation != generation) {
+      throw UploadClientException('uploadCancelled'.tr);
+    }
+    if (owner == null || owner != _currentOwnerUid) {
+      throw UploadClientException('callableAuthRequiredMessage'.tr);
+    }
+  }
 
   bool _isRetryableCallableError(Object error) {
     if (error is FirebaseFunctionsException) {
@@ -277,9 +289,11 @@ class UploadClient {
   Future<T> _callCallableWithRetry<T>(
     HttpsCallable callable,
     String callableName,
-    dynamic parameters,
-  ) async {
+    dynamic parameters, {
+    void Function()? beforeAttempt,
+  }) async {
     for (var attempt = 1; attempt <= _maxCallableRetries; attempt++) {
+      beforeAttempt?.call();
       try {
         return await CallableAuthGuard.callDataWithHttpFallback<T>(
           callable,
@@ -351,44 +365,72 @@ class UploadClient {
   }
 
   Future<UploadSessionState?> loadPersistedSession() async {
-    if (_cachedSession != null) return _cachedSession;
-
+    final generation = _generation;
     try {
+      await _checkpoint;
       final file = File(await _cachePath());
       if (!await file.exists()) return null;
       final data = jsonDecode(await file.readAsString());
-      _cachedSession = UploadSessionState.fromJson(data);
-      return _cachedSession;
-    } catch (_) {
+      if (generation != _generation) return null;
+      return UploadSessionState.fromJson(data);
+    } catch (error) {
+      AppLogger.warning(
+        'Upload session unavailable (${error.runtimeType})',
+        source: 'upload/read_session',
+      );
       return null;
     }
   }
 
-  Future<void> persistSession(UploadSessionState session) async {
-    _cachedSession = session;
+  // All controllers share a single disk checkpoint. Serialize writes and
+  // deletion so an in-flight write cannot restore a cancelled upload.
+  static Future<void> _checkpoint = Future<void>.value();
+
+  Future<void> persistSession(UploadSessionState session) {
+    return _checkpoint = _checkpoint.then((_) => _writeCheckpoint(session));
+  }
+
+  Future<void> _writeCheckpoint(UploadSessionState session) async {
     try {
-      final file = File(await _cachePath());
-      await file.writeAsString(jsonEncode(session.toJson()));
-    } catch (error, stackTrace) {
+      // Keep the last valid checkpoint until the next one is complete.
+      final path = await _cachePath();
+      final pending = File('$path.pending');
+      await pending.writeAsString(jsonEncode(session.toJson()), flush: true);
+      await pending.rename(path);
+    } catch (error) {
       // This file is what makes an interrupted upload resumable. Swallowing
       // the failure meant the app went on believing it could resume, and the
       // user re-uploaded tens of megabytes from zero after a crash or a kill
       // with nothing, anywhere, explaining why.
       AppLogger.warning(
-        'upload session not persisted; a resume will not be possible',
+        'Upload checkpoint failed (${error.runtimeType})',
         source: 'upload/persist_session',
-        error: error,
-        stackTrace: stackTrace,
       );
     }
   }
 
-  Future<void> clearPersistedSession() async {
-    _cachedSession = null;
+  Future<void> clearPersistedSession() {
+    _generation++;
+    return _checkpoint = _checkpoint.then((_) => _clearCheckpoint());
+  }
+
+  Future<void> _clearCheckpoint() async {
     try {
-      final file = File(await _cachePath());
-      if (await file.exists()) await file.delete();
-    } catch (_) {}
+      final path = await _cachePath();
+      await Future.wait([
+        _deleteIfPresent(File(path)),
+        _deleteIfPresent(File('$path.pending')),
+      ]);
+    } catch (error) {
+      AppLogger.warning(
+        'Upload checkpoint cleanup failed (${error.runtimeType})',
+        source: 'upload/clear_session',
+      );
+    }
+  }
+
+  static Future<void> _deleteIfPresent(File file) async {
+    if (await file.exists()) await file.delete();
   }
 
   Future<UploadSessionState> ensureSession({
@@ -397,7 +439,10 @@ class UploadClient {
     String contentType = 'video/mp4',
     String? playerUid,
   }) async {
+    final generation = _generation;
+    final owner = _currentOwnerUid;
     final persisted = await loadPersistedSession();
+    _checkSession(owner, generation);
     if (persisted != null &&
         persisted.localFilePath == localFilePath &&
         persisted.ownerUid != null &&
@@ -456,11 +501,13 @@ class UploadClient {
     String? playerUid,
   }) async {
     final effectiveSessionId = sessionId ?? const Uuid().v4();
+    final generation = _generation;
     final ownerUid = _currentOwnerUid;
     if (ownerUid == null) {
       throw UploadClientException('callableAuthRequiredMessage'.tr);
     }
     await _reserveSession(localFilePath, effectiveSessionId, playerUid);
+    _checkSession(ownerUid, generation);
 
     final callable = _functions.httpsCallable(
       'createUploadSession',
@@ -475,13 +522,11 @@ class UploadClient {
         'fileSizeBytes': fileSizeBytes,
         if (playerUid != null && playerUid.isNotEmpty) 'playerUid': playerUid,
       },
+      beforeAttempt: () => _checkSession(ownerUid, generation),
     );
 
     const callableName = 'createUploadSession';
-    if (_currentOwnerUid != ownerUid) {
-      await clearPersistedSession();
-      throw UploadClientException('callableAuthRequiredMessage'.tr);
-    }
+    _checkSession(ownerUid, generation);
     final session = UploadSessionState(
       sessionId: _requireString(data, 'sessionId', callableName),
       uploadUrl: _requireString(data, 'uploadUrl', callableName),
@@ -500,11 +545,13 @@ class UploadClient {
   }
 
   Future<UploadSessionState> refreshSession(UploadSessionState session) async {
+    final generation = _generation;
     final file = File(session.localFilePath);
     final fileSizeBytes = await _readValidFileLength(
       file: file,
       label: 'video',
     );
+    _checkSession(session.ownerUid, generation);
     final refreshed = await _createSession(
       localFilePath: session.localFilePath,
       fileSizeBytes: fileSizeBytes,
@@ -548,10 +595,13 @@ class UploadClient {
     required Duration retryDelay,
     required String uploadLabel,
     bool failFastOnSessionGone = false,
+    void Function()? checkSession,
   }) async {
     int? lastStatusCode;
 
     for (var attempt = 1; attempt <= _maxChunkRetries; attempt++) {
+      checkSession?.call();
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
       try {
         final response = await _httpClient.put(
           uploadUrl,
@@ -610,10 +660,12 @@ class UploadClient {
   Future<int> _queryRemoteOffset(
     UploadSessionState session,
     int totalBytes,
+    CancelToken? cancelToken,
   ) async {
     try {
       final response = await _httpClient.put(
         session.uploadUrl,
+        cancelToken: cancelToken,
         data: Stream<List<int>>.empty(),
         options: Options(
           headers: {
@@ -629,17 +681,11 @@ class UploadClient {
       if (_isTerminalSuccessStatus(response.statusCode)) {
         return totalBytes - 1;
       }
-    } catch (error, stackTrace) {
-      // -1 means "start from the beginning", and it was returned both when
-      // the server said nothing had arrived and when the probe itself failed.
-      // The two are opposite situations -- one is correct, the other silently
-      // re-uploads a file that is already largely on the server -- and they
-      // were indistinguishable in every log.
+    } catch (error) {
+      if (cancelToken?.isCancelled == true) rethrow;
       AppLogger.warning(
-        'resume probe failed; restarting the upload from the first byte',
+        'Resume probe failed (${error.runtimeType})',
         source: 'upload/resume_probe',
-        error: error,
-        stackTrace: stackTrace,
       );
     }
     return -1;
@@ -673,25 +719,31 @@ class UploadClient {
     void Function()? onUrlRefreshed,
   }) async {
     var current = session;
+    final generation = _generation;
+    void checkSession() =>
+        _checkSession(session.ownerUid, generation, cancelToken);
     final totalBytes = await _readValidFileLength(file: file, label: 'video');
-    var uploadedBytes = session.uploadedBytes;
     var sessionRefreshCount = 0;
-
-    final remoteOffset = await _queryRemoteOffset(current, totalBytes);
-    if (remoteOffset >= 0) {
-      uploadedBytes = _clampUploadedBytes(remoteOffset + 1, totalBytes);
-    } else if (uploadedBytes < 0 || uploadedBytes >= totalBytes) {
-      uploadedBytes = 0;
-      await persistSession(current.copyWith(uploadedBytes: 0));
-    }
+    checkSession();
+    final remoteOffset = await _queryRemoteOffset(
+      current,
+      totalBytes,
+      cancelToken,
+    );
+    checkSession();
+    // Only the server can confirm a prefix. A stale local offset must never
+    // cause the first bytes of a fresh upload to be skipped.
+    var uploadedBytes = _clampUploadedBytes(remoteOffset + 1, totalBytes);
 
     while (uploadedBytes < totalBytes) {
+      checkSession();
       if (current.isExpired) {
         if (sessionRefreshCount >= _maxSessionRefreshes) {
           throw UploadClientException('uploadClientTransferTooSlowMessage'.tr);
         }
         sessionRefreshCount++;
         current = await refreshSession(current);
+        checkSession();
         uploadedBytes = 0;
         await persistSession(current.copyWith(uploadedBytes: 0));
         onUrlRefreshed?.call();
@@ -715,8 +767,10 @@ class UploadClient {
           retryDelay: _videoRetryDelay,
           uploadLabel: 'video',
           failFastOnSessionGone: true,
+          checkSession: checkSession,
         );
       } on UploadClientException catch (error) {
+        checkSession();
         final isSessionGone =
             error.statusCode != null &&
             _sessionGoneStatuses.contains(error.statusCode);
@@ -730,6 +784,7 @@ class UploadClient {
         // sitting on the device.
         sessionRefreshCount++;
         current = await refreshSession(current);
+        checkSession();
         uploadedBytes = 0;
         await persistSession(current.copyWith(uploadedBytes: 0));
         onUrlRefreshed?.call();
@@ -737,6 +792,7 @@ class UploadClient {
         continue;
       }
 
+      checkSession();
       if (response.statusCode == 308) {
         final lastPersistedByte = _extractLastByte(
           response.headers.value('range'),
@@ -750,6 +806,7 @@ class UploadClient {
       }
 
       await persistSession(current.copyWith(uploadedBytes: uploadedBytes));
+      checkSession();
       onProgress(uploadedBytes / totalBytes);
     }
 

@@ -1,8 +1,9 @@
 /* eslint-disable linebreak-style */
 
+import {accountUnavailable} from "./account_access";
 import {onDocumentWritten} from "firebase-functions/v2/firestore";
 import {onSchedule} from "firebase-functions/v2/scheduler";
-import {FieldPath} from "firebase-admin/firestore";
+import {FieldPath, Timestamp} from "firebase-admin/firestore";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
 import {db} from "./firebase";
 import {MAX_POSITION_CODES, POSITION_CODES} from "./football_vocabulary";
@@ -160,7 +161,7 @@ function computeIsSearchable(
   // Un compte desactive ou suspendu ne doit pas remonter : il ne peut pas
   // repondre.
   if (data.estActif === false) return false;
-  if (data.authDisabled === true) return false;
+  if (accountUnavailable(data)) return false;
 
   // Un profil prive a explicitement demande a ne pas etre vu.
   if (data.profilePublic === false) return false;
@@ -237,6 +238,7 @@ export const deriveUserSearchFields = onDocumentWritten(
   {
     ...LOW_CPU_REGION_OPTIONS,
     document: "users/{uid}",
+    retry: true,
   },
   async (event) => {
     // Une suppression n'a rien a deriver, et refreshUserSearchFields
@@ -246,6 +248,24 @@ export const deriveUserSearchFields = onDocumentWritten(
     await refreshUserSearchFields(event.params.uid);
   },
 );
+
+/**
+ * Keep creates, deletes and unexpected values on the full processing path.
+ * @param {object} change Private contact snapshots.
+ * @return {boolean} Whether age-dependent fields need a refresh.
+ */
+export function contactAgeChanged(change?: {
+  before: FirebaseFirestore.DocumentSnapshot;
+  after: FirebaseFirestore.DocumentSnapshot;
+}): boolean {
+  if (!change?.before.exists || !change.after.exists) return true;
+  const before = change.before.get("birthDate");
+  const after = change.after.get("birthDate");
+  if (before instanceof Timestamp && after instanceof Timestamp) {
+    return !before.isEqual(after);
+  }
+  return before !== after || (before != null && typeof before !== "string");
+}
 
 /**
  * Refreshes them when the private contact document changes.
@@ -261,8 +281,10 @@ export const deriveUserSearchFieldsFromContact = onDocumentWritten(
   {
     ...LOW_CPU_REGION_OPTIONS,
     document: "users/{uid}/private/contact",
+    retry: true,
   },
   async (event) => {
+    if (!contactAgeChanged(event.data)) return;
     await refreshUserSearchFields(event.params.uid);
   },
 );

@@ -9,6 +9,7 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/auth/auth_diagnostics.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/events/event_repository.dart';
+import 'package:adfoot/services/opportunity_participation.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
@@ -17,8 +18,14 @@ import 'package:adfoot/services/app_logger.dart';
 class EventController extends GetxController {
   static const int _eventPageSize = EventRepository.defaultPageSize;
 
-  final EventRepository _eventRepository = EventRepository();
-  final AuthSessionService _authSessionService = AuthSessionService();
+  EventController({
+    EventRepository? eventRepository,
+    AuthSessionService? authSessionService,
+  }) : _eventRepository = eventRepository ?? EventRepository(),
+       _authSessionService = authSessionService ?? AuthSessionService();
+
+  final EventRepository _eventRepository;
+  final AuthSessionService _authSessionService;
 
   final Rx<List<Event>> _events = Rx<List<Event>>([]);
   List<Event> get events => _events.value;
@@ -39,6 +46,14 @@ class EventController extends GetxController {
   String? _activeAuthUid;
   String? _activeEventsQueryKey;
   bool _hasLoadedAdditionalPages = false;
+  int _generation = 0;
+  int _pageGeneration = 0;
+  int _retryCount = 0;
+  Set<String> _liveIds = {};
+  Object? _boundary;
+  bool _current(int generation) =>
+      generation == _generation && _activeAuthUid != null &&
+      _authSessionService.currentUser?.uid == _activeAuthUid;
   int _rebindSerial = 0;
 
   bool _isPermissionDenied(Object error) =>
@@ -151,6 +166,19 @@ class EventController extends GetxController {
       return;
     }
 
+    if (currentUid == null) {
+      unawaited(_stopEventsStream(clearData: true));
+      return;
+    }
+    if (_activeAuthUid != currentUid) {
+      _events.value = const <Event>[];
+    }
+    if (_activeAuthUid != currentUid || _activeEventsQueryKey != queryKey) {
+      _retryCount = 0;
+    }
+    final generation = ++_generation;
+    _liveIds = {};
+    _boundary = null;
     _activeAuthUid = currentUid;
     _activeEventsQueryKey = queryKey;
     _activeFilter = effectiveFilter;
@@ -161,16 +189,28 @@ class EventController extends GetxController {
     if (_events.value.isEmpty) {
       _isLoading.value = true;
     }
-    await _eventsSub?.cancel();
+    _eventsSub?.cancel();
 
     _eventsSub = _eventRepository
         .watchEvents(limit: _eventPageSize, filter: effectiveFilter)
         .listen(
           (batch) {
+            if (!_current(generation)) return;
+            _retryCount = 0;
+            final boundary = batch.boundary ?? batch.events.lastOrNull?.id;
+            if (boundary != _boundary) {
+              _boundary = boundary;
+              _pageGeneration++;
+              _isLoadingMore.value = false;
+              _hasLoadedAdditionalPages = false;
+            }
+            final previousIds = _liveIds;
+            _liveIds = batch.events.map((row) => row.id).toSet();
             final updatedEvents = _prepareEvents(batch.events);
             if (_hasLoadedAdditionalPages) {
               final mergedById = <String, Event>{
-                for (final event in _events.value) event.id: event,
+                for (final event in _events.value)
+                  if (!previousIds.contains(event.id)) event.id: event,
               };
               for (final event in updatedEvents) {
                 mergedById[event.id] = event;
@@ -186,24 +226,14 @@ class EventController extends GetxController {
             _isLoading.value = false;
           },
           onError: (Object error) {
-            _isLoading.value = false;
-
-            // Dropped because the stream is finished — a Firestore snapshot
-            // subscription does not deliver again after an error — and
-            // holding the dead handle is what made this unrecoverable.
-            //
-            // `fetchEvents` returns early while `_eventsSub` is not null for
-            // the same uid and query, so every later call was a no-op: the
-            // `idTokenChanges` event on each hourly token refresh, and the
-            // screen asking again on its next build. The Événements tab
-            // stayed on whatever it last held — usually nothing — until the
-            // app was restarted.
-            //
-            // This is the symptom that was previously blamed on GetX
-            // disposing route-scoped controllers. It was never that: these
-            // controllers are permanent. It was this.
+            if (!_current(generation)) return;
+            // A failed asyncMap conversion need not terminate its upstream.
+            _eventsSub?.cancel();
             _eventsSub = null;
-
+            _generation++;
+            _isLoadingMore.value = false;
+            _hasMoreEvents.value = false;
+            _isLoading.value = false;
             AppLogger.error(
               'events stream stopped; the tab will not refresh until it is '
               'rebound',
@@ -254,17 +284,14 @@ class EventController extends GetxController {
   Future<void> _scheduleRebind() async {
     final serial = ++_rebindSerial;
 
-    for (var attempt = 1; attempt <= _rebindAttempts; attempt++) {
-      await Future<void>.delayed(_rebindDelay * attempt);
-
-      if (serial != _rebindSerial) return;
-      if (_authSessionService.currentUser == null) return;
-      // Quelqu'un d'autre a rebranche entre-temps (l'ecran, ou la rotation
-      // du jeton) : il n'y a plus rien a faire.
-      if (_eventsSub != null) return;
-
-      await fetchEvents(forceRefresh: true);
-    }
+    if (_retryCount >= _rebindAttempts) return;
+    final generation = _generation;
+    await Future<void>.delayed(_rebindDelay * ++_retryCount);
+    if (serial != _rebindSerial) return;
+    if (_authSessionService.currentUser == null) return;
+    if (!_current(generation)) return;
+    if (_eventsSub != null) return;
+    await fetchEvents(forceRefresh: true);
   }
 
   /// Nombre de rebranchements apres le premier echec.
@@ -286,6 +313,10 @@ class EventController extends GetxController {
       return;
     }
 
+    final generation = _generation;
+    final pageGeneration = _pageGeneration;
+    bool valid() => _current(generation) && pageGeneration == _pageGeneration;
+    if (!valid()) return;
     _isLoadingMore.value = true;
     try {
       final page = await _eventRepository.fetchEventsPage(
@@ -293,6 +324,7 @@ class EventController extends GetxController {
         startAfter: cursor,
         filter: _activeFilter,
       );
+      if (!valid()) return;
       final mergedById = <String, Event>{
         for (final event in _events.value) event.id: event,
       };
@@ -309,6 +341,7 @@ class EventController extends GetxController {
       _events.value = _sortEvents(mergedById.values);
       update();
     } on FirebaseException catch (error, st) {
+      if (!valid()) return;
       AppLogger.warning(
         'Firestore events pagination failed: $error',
         source: 'EventController.loadMoreEvents',
@@ -319,6 +352,7 @@ class EventController extends GetxController {
         unawaited(_handleProtectedAccessDenied());
       }
     } catch (error, st) {
+      if (!valid()) return;
       AppLogger.warning(
         'Event pagination failed: $error',
         source: 'EventController.loadMoreEvents',
@@ -326,12 +360,16 @@ class EventController extends GetxController {
         stackTrace: st,
       );
     } finally {
-      _isLoadingMore.value = false;
+      if (valid()) _isLoadingMore.value = false;
     }
   }
 
   Future<void> _stopEventsStream({bool clearData = false}) async {
-    await _eventsSub?.cancel();
+    _generation++;
+    _retryCount = 0;
+    _liveIds = {};
+    _boundary = null;
+    final previous = _eventsSub;
     _eventsSub = null;
     _activeAuthUid = null;
     _activeEventsQueryKey = null;
@@ -346,10 +384,13 @@ class EventController extends GetxController {
       _isLoading.value = false;
       update();
     }
+    await previous?.cancel();
   }
 
   @override
   void onClose() {
+    _generation++;
+    _rebindSerial++;
     _authSub?.cancel();
     _eventsSub?.cancel();
     super.onClose();
@@ -472,6 +513,7 @@ class EventController extends GetxController {
         dateFin: event.dateFin,
         organisateur: event.organisateur,
         participants: event.participants,
+        privateParticipantCount: event.privateParticipantCount,
         statut: Event.normalizeStatus(event.statut),
         lieu: event.lieu,
         estPublic: event.estPublic,
@@ -492,6 +534,9 @@ class EventController extends GetxController {
       );
 
       await _eventRepository.createEvent(payload);
+      if (_authSessionService.currentUser?.uid != utilisateur.uid) {
+        return _sessionRevokedResponse();
+      }
 
       final fanout = await _notifyPlayersOfNewEvent(payload, utilisateur);
       if (!fanout.success) {
@@ -551,8 +596,9 @@ class EventController extends GetxController {
     }
 
     try {
+      final generation = _generation;
       await _eventRepository.updateEvent(event);
-      _replaceLocalEvent(event);
+      if (_current(generation)) _replaceLocalEvent(event);
       return ActionResponse(
         success: true,
         code: 'updated',
@@ -596,7 +642,11 @@ class EventController extends GetxController {
     if (auth != null) return auth;
 
     try {
+      final generation = _generation;
       final event = await _eventRepository.fetchEventById(eventId);
+      if (_authSessionService.currentUser?.uid != utilisateur.uid) {
+        return _sessionRevokedResponse();
+      }
       if (event == null) {
         return ActionResponse.failure(
           code: 'not-found',
@@ -614,7 +664,7 @@ class EventController extends GetxController {
       }
 
       await _eventRepository.deleteEvent(eventId);
-      _removeLocalEvent(eventId);
+      if (_current(generation)) _removeLocalEvent(eventId);
       return ActionResponse(
         success: true,
         code: 'deleted',
@@ -650,6 +700,30 @@ class EventController extends GetxController {
     }
   }
 
+  Future<Event?> selectParticipant(Event event, AppUser player, bool selected) async {
+    final generation = _generation;
+    final organizerUid = _authSessionService.currentUser?.uid;
+    if (organizerUid == null || organizerUid != event.organisateur.uid ||
+        event.participationUnavailable) {
+      return null;
+    }
+    await _eventRepository.selectParticipant(eventId: event.id,
+      organizerUid: organizerUid, player: player, selected: selected);
+    if (!_current(generation)) return null;
+    final updated = await _eventRepository.fetchEventById(event.id);
+    if (!_current(generation) || updated == null || updated.participationUnavailable ||
+        updated.organisateur.uid != organizerUid ||
+        updated.participants.any((row) => row.uid == player.uid) != selected) {
+      return null;
+    }
+    final index = _events.value.indexWhere((entry) => entry.id == updated.id);
+    if (index != -1) {
+      _events.value = List<Event>.of(_events.value)..[index] = updated;
+      update();
+    }
+    return updated;
+  }
+
   Future<ActionResponse> registerToEvent(
     String eventId,
     AppUser participant,
@@ -662,10 +736,16 @@ class EventController extends GetxController {
       );
     }
 
+    if (_authSessionService.currentUser?.uid != participant.uid) {
+      return _sessionRevokedResponse();
+    }
     final localEvent = _findLocalEvent(eventId);
     final previousParticipants = localEvent == null
         ? null
-        : List<AppUser>.from(localEvent.participants);
+        : ParticipationSnapshot(
+            localEvent.participants,
+            localEvent.privateParticipantCount,
+          );
     if (localEvent != null) {
       _setLocalEventParticipantState(localEvent, participant, registered: true);
     }
@@ -675,6 +755,9 @@ class EventController extends GetxController {
         eventId: eventId,
         participant: participant,
       );
+      if (_authSessionService.currentUser?.uid != participant.uid) {
+        return _sessionRevokedResponse();
+      }
       if (localEvent != null) {
         _setLocalEventParticipantState(
           localEvent,
@@ -690,6 +773,9 @@ class EventController extends GetxController {
         toast: ToastLevel.success,
       );
     } on EventRepositoryException catch (e) {
+      if (_authSessionService.currentUser?.uid != participant.uid) {
+        return _sessionRevokedResponse();
+      }
       if (localEvent != null) {
         if (e.code == 'already_registered') {
           _setLocalEventParticipantState(
@@ -707,6 +793,9 @@ class EventController extends GetxController {
         toast: ToastLevel.info,
       );
     } on FirebaseException catch (error, st) {
+      if (_authSessionService.currentUser?.uid != participant.uid) {
+        return _sessionRevokedResponse();
+      }
       if (localEvent != null && previousParticipants != null) {
         _restoreLocalEventParticipants(localEvent, previousParticipants);
       }
@@ -753,10 +842,16 @@ class EventController extends GetxController {
       );
     }
 
+    if (_authSessionService.currentUser?.uid != participant.uid) {
+      return _sessionRevokedResponse();
+    }
     final localEvent = _findLocalEvent(eventId);
     final previousParticipants = localEvent == null
         ? null
-        : List<AppUser>.from(localEvent.participants);
+        : ParticipationSnapshot(
+            localEvent.participants,
+            localEvent.privateParticipantCount,
+          );
     if (localEvent != null) {
       _setLocalEventParticipantState(
         localEvent,
@@ -770,6 +865,9 @@ class EventController extends GetxController {
         eventId: eventId,
         participant: participant,
       );
+      if (_authSessionService.currentUser?.uid != participant.uid) {
+        return _sessionRevokedResponse();
+      }
       if (localEvent != null) {
         _setLocalEventParticipantState(
           localEvent,
@@ -785,6 +883,9 @@ class EventController extends GetxController {
         toast: ToastLevel.success,
       );
     } on EventRepositoryException catch (e) {
+      if (_authSessionService.currentUser?.uid != participant.uid) {
+        return _sessionRevokedResponse();
+      }
       if (localEvent != null) {
         if (e.code == 'not_registered') {
           _setLocalEventParticipantState(
@@ -802,6 +903,9 @@ class EventController extends GetxController {
         toast: ToastLevel.info,
       );
     } on FirebaseException catch (error, st) {
+      if (_authSessionService.currentUser?.uid != participant.uid) {
+        return _sessionRevokedResponse();
+      }
       if (localEvent != null && previousParticipants != null) {
         _restoreLocalEventParticipants(localEvent, previousParticipants);
       }
@@ -919,23 +1023,33 @@ class EventController extends GetxController {
     AppUser participant, {
     required bool registered,
   }) {
+    if (!identical(_findLocalEvent(event.id), event)) return;
+    event.privateParticipantCount = OpportunityParticipation.adjustedCount(
+      event.privateParticipantCount,
+      wasPresent: event.participants.any((row) => row.uid == participant.uid),
+      present: registered,
+    );
     event.participants.removeWhere(
       (candidate) => candidate.uid == participant.uid,
     );
     if (registered) {
       event.participants.add(participant);
     }
-    _replaceLocalEvent(event);
+    _events.value = List<Event>.of(_events.value);
+    update();
   }
 
   void _restoreLocalEventParticipants(
     Event event,
-    List<AppUser> previousParticipants,
+    ParticipationSnapshot previousParticipants,
   ) {
+    if (!identical(_findLocalEvent(event.id), event)) return;
+    event.privateParticipantCount = previousParticipants.total;
     event.participants
       ..clear()
-      ..addAll(previousParticipants);
-    _replaceLocalEvent(event);
+      ..addAll(previousParticipants.players);
+    _events.value = List<Event>.of(_events.value);
+    update();
   }
 
   /// Remplace l'entree locale par l'evenement qui vient d'etre enregistre,
@@ -963,6 +1077,7 @@ class EventController extends GetxController {
       dateFin: event.dateFin,
       organisateur: event.organisateur,
       participants: previous.participants,
+        privateParticipantCount: previous.privateParticipantCount,
       statut: event.statut,
       lieu: event.lieu,
       estPublic: event.estPublic,
@@ -980,6 +1095,7 @@ class EventController extends GetxController {
       lastUpdated: event.lastUpdated,
     );
 
+    merged.participationUnavailable = previous.participationUnavailable;
     final next = List<Event>.from(existing);
     next[index] = merged;
     _events.value = _sortEvents(next);

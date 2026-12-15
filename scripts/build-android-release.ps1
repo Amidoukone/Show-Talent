@@ -754,22 +754,6 @@ try {
         throw "AAB output not found under '$bundleDir'."
     }
 
-    $artifactsDir = Join-Path $repoRoot "artifacts/android"
-    New-Item -ItemType Directory -Path $artifactsDir -Force | Out-Null
-
-    $timestamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
-    $artifactPath = Join-Path $artifactsDir ("adfoot-{0}-{1}.aab" -f $Environment, $timestamp)
-    Copy-Item -LiteralPath $aabPath -Destination $artifactPath -Force
-
-    $artifactFile = Get-Item -LiteralPath $artifactPath
-    $artifactSizeMb = [math]::Round(($artifactFile.Length / 1MB), 2)
-
-    Write-Host ""
-    Write-Host "AAB generated successfully."
-    Write-Host "Source AAB : $aabPath"
-    Write-Host "Artifact   : $artifactPath"
-    Write-Host "Size (MB)  : $artifactSizeMb"
-
     # A build that succeeds is not a build that contains your code: on
     # 2 September 2026 this script produced a signed, correctly versioned
     # 1.0.7+31 whose Dart snapshot was the previous release's. Every check
@@ -786,10 +770,24 @@ try {
                 throw "The bundle does not contain the code of this checkout. Do not upload it. See the report above; -SkipContentCheck bypasses this gate."
             }
         } else {
-            Write-Host ""
-            Write-Host "Bundle content check skipped: $contentCheckScript not found." -ForegroundColor Yellow
+            throw "Required bundle content check not found: $contentCheckScript"
         }
     }
+
+    # Keep rejected bundles out of the directory used for store submissions.
+    $artifactsDir = Join-Path $repoRoot "artifacts/android"
+    New-Item -ItemType Directory -Path $artifactsDir -Force | Out-Null
+    $timestamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
+    $artifactPath = Join-Path $artifactsDir ("adfoot-{0}-{1}.aab" -f $Environment, $timestamp)
+    Copy-Item -LiteralPath $aabPath -Destination $artifactPath -ErrorAction Stop
+    $artifactFile = Get-Item -LiteralPath $artifactPath
+    $artifactSizeMb = [math]::Round(($artifactFile.Length / 1MB), 2)
+
+    Write-Host ""
+    Write-Host "AAB generated successfully."
+    Write-Host "Source AAB : $aabPath"
+    Write-Host "Artifact   : $artifactPath"
+    Write-Host "Size (MB)  : $artifactSizeMb"
 } finally {
     Set-BuildKeepAwake -Release
     if ($null -ne $releaseBuildLock) {

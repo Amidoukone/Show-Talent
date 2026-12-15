@@ -134,6 +134,31 @@ void main() {
   }
 
   group('an interrupted session is resumed, never duplicated', () {
+    test('a partial write preserves the last complete checkpoint', () async {
+      final path = '${tempDir.path}/checkpoint.json';
+      UploadClient client() =>
+          UploadClient(cachePathProvider: () async => path);
+      final writer = client();
+      await writer.persistSession(buildSession());
+      await writer.persistSession(buildSession().copyWith(uploadedBytes: 2));
+      await File('$path.pending').writeAsString('{"sessionId":');
+      expect((await client().loadPersistedSession())?.uploadedBytes, 2);
+      await writer.clearPersistedSession();
+      expect(await File('$path.pending').exists(), isFalse);
+      expect(await client().loadPersistedSession(), isNull);
+    });
+
+    test('cancellation wins over an outstanding checkpoint write', () async {
+      final path = '${tempDir.path}/cancel.json';
+      final writer = UploadClient(cachePathProvider: () async => path);
+      await Future.wait([
+        writer.persistSession(buildSession()),
+        writer.clearPersistedSession(),
+      ]);
+      expect(await File(path).exists(), isFalse);
+      expect(await File('$path.pending').exists(), isFalse);
+    });
+
     test('signing out never reuses a prior signed upload URL', () async {
       String? currentUid = 'test-owner';
       final client = RefreshingUploadClient(
@@ -232,6 +257,7 @@ void main() {
     // this layer would still be retrying, so it abandoned sessions the last
     // attempt would have completed -- and the server had already created them.
     final client = UploadClient(
+      currentUserUid: () => 'test-owner',
       httpClient: TestUploadHttpClient(
         (path, {data, options, cancelToken}) async => buildResponse(200),
       ),
@@ -245,12 +271,95 @@ void main() {
     );
   });
 
+  test('clearing the checkpoint invalidates every reader', () async {
+    final path = '${tempDir.path}/shared.json';
+    final reader = UploadClient(cachePathProvider: () async => path);
+    final writer = UploadClient(cachePathProvider: () async => path);
+    await writer.persistSession(buildSession());
+    expect(await reader.loadPersistedSession(), isNotNull);
+    await writer.clearPersistedSession();
+    expect(await reader.loadPersistedSession(), isNull);
+  });
+
+  for (final mode in ['cancel', 'switch', 'clear']) {
+    test(
+      'an outstanding probe stops before sending bytes after $mode',
+      () async {
+        final file = await createFile('probe.bin', [1, 2, 3, 4]);
+        final path = '${tempDir.path}/interrupted.json';
+        var uid = 'test-owner';
+        var calls = 0;
+        final token = CancelToken();
+        final client = UploadClient(
+          currentUserUid: () => uid,
+          cachePathProvider: () async => path,
+          httpClient: TestUploadHttpClient((
+            url, {
+            data,
+            options,
+            cancelToken,
+          }) async {
+            calls++;
+            expect(cancelToken, same(token));
+            if (mode == 'cancel') token.cancel();
+            if (mode == 'switch') uid = 'other';
+            if (mode == 'clear') {
+              await UploadClient(cachePathProvider: () async => path)
+                  .clearPersistedSession();
+            }
+            return buildResponse(308);
+          }),
+        );
+        await expectLater(
+          client.uploadFile(
+            session: buildSession(),
+            file: file,
+            onProgress: (_) => fail('Unexpected progress'),
+            cancelToken: token,
+          ),
+          throwsA(
+            mode == 'cancel'
+                ? isA<DioException>()
+                : isA<UploadClientException>(),
+          ),
+        );
+        expect(calls, 1);
+        expect(await File(path).exists(), isFalse);
+      },
+    );
+  }
+
+  test('a server with no bytes overrides a stale partial checkpoint', () async {
+    final file = await createFile('partial.bin', [1, 2, 3, 4]);
+    final ranges = <String>[];
+    final client = UploadClient(
+      currentUserUid: () => 'test-owner',
+      cachePathProvider: () async => '${tempDir.path}/partial.json',
+      httpClient: TestUploadHttpClient((
+        url, {
+        data,
+        options,
+        cancelToken,
+      }) async {
+        ranges.add(options!.headers!['Content-Range'] as String);
+        return buildResponse(ranges.length == 1 ? 308 : 200);
+      }),
+    );
+    await client.uploadFile(
+      session: buildSession().copyWith(uploadedBytes: 2),
+      file: file,
+      onProgress: (_) {},
+    );
+    expect(ranges, ['bytes */4', 'bytes 0-3/4']);
+  });
+
   test('uploadFile accepts 200, 201 and 204 terminal statuses', () async {
     for (final statusCode in const [200, 201, 204]) {
       final file = await createFile('video_$statusCode.bin', [1, 2, 3, 4]);
       final progressValues = <double>[];
 
       final client = UploadClient(
+        currentUserUid: () => 'test-owner',
         httpClient: TestUploadHttpClient((
           path, {
           data,
@@ -290,6 +399,7 @@ void main() {
     var uploadCalls = 0;
 
     final client = UploadClient(
+      currentUserUid: () => 'test-owner',
       httpClient: TestUploadHttpClient((
         path, {
         data,
@@ -385,6 +495,7 @@ void main() {
       final progressValues = <double>[];
 
       final client = UploadClient(
+        currentUserUid: () => 'test-owner',
         httpClient: TestUploadHttpClient((
           path, {
           data,
@@ -422,6 +533,7 @@ void main() {
     var uploadAttempts = 0;
 
     final client = UploadClient(
+      currentUserUid: () => 'test-owner',
       httpClient: TestUploadHttpClient((
         path, {
         data,

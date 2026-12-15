@@ -483,7 +483,7 @@ class ChatRepository {
     // facon avant d'appeler ce meme createOrGetConversation.
     String? supportName;
     try {
-      final supportDoc = await _usersCollection.doc(supportUid).get();
+      final supportDoc = await _publicProfilesCollection.doc(supportUid).get();
       supportName = supportDoc.data()?['nom']?.toString();
     } catch (_) {
       // Non bloquant : _buildParticipantNames omet simplement l'entree.

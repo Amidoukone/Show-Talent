@@ -33,6 +33,7 @@ definitions:
       xcode-project use-profiles
   artifacts: &artifacts
     - build/ios/ipa/*.ipa
+    - ios/Podfile.lock
     - /tmp/xcodebuild_logs/*.log
 
 workflows:
@@ -291,19 +292,20 @@ workflows:
           echo "App trouvee : $APP_PATH"
           xcrun simctl install "$DEVICE_UDID" "$APP_PATH"
 
-          set +e
-          xcrun simctl launch --console-pty "$DEVICE_UDID" org.adfoot.app.staging \
-            > /tmp/adfoot_launch.log 2>&1 &
-          LAUNCH_PID=$!
+          # Check the app itself. A successful install does not rule out a
+          # Firebase crash during bootstrap. Keep raw logs on the simulator.
+          LAUNCH_RESULT=$(xcrun simctl launch "$DEVICE_UDID" org.adfoot.app.staging)
+          APP_PID=$(printf '%s\n' "$LAUNCH_RESULT" | awk '/^org\.adfoot\.app\.staging: [0-9]+$/ {print $2}')
+          if [ -z "$APP_PID" ]; then
+            echo "Impossible de confirmer le lancement du processus iOS." >&2
+            exit 1
+          fi
           sleep 20
-          kill $LAUNCH_PID 2>/dev/null
-          set -e
-
-          echo "===== Sortie console de l'app (20s apres le lancement) ====="
-          cat /tmp/adfoot_launch.log || echo "(rien capture)"
-          echo "===== Rapports de crash recents pour Runner ====="
-          find "$HOME/Library/Logs/DiagnosticReports" -iname "*Runner*" -mmin -10 2>/dev/null \
-            -exec sh -c 'echo "--- $1 ---"; cat "$1"' _ {} \; || echo "(aucun rapport de crash trouve)"
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "AdFoot a quitté le simulateur pendant le démarrage." >&2
+            exit 1
+          fi
+          echo "AdFoot fonctionne toujours après 20 secondes."
       - name: Keep the VM alive for interactive VNC use
         script: |
           set -e

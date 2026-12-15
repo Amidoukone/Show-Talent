@@ -2,6 +2,7 @@ import 'package:adfoot/models/event.dart';
 import 'package:adfoot/models/football_vocabulary.dart';
 import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/events/event_repository.dart';
+import 'package:adfoot/services/opportunity_participation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -54,6 +55,85 @@ Event _event({
 
 void main() {
   group('EventRepository', () {
+    test('selection preserves existing rows, enforces capacity and removes only the chosen player', () async {
+      final db = FakeFirebaseFirestore();
+      final repository = EventRepository(firestore: db);
+      await repository.createEvent(_event(capacity: 2));
+      final ref = db.doc('events/event-1');
+      final old = {'uid': 'other', 'custom': true};
+      await ref.update({
+        'estPublic': false, 'dateFin': DateTime.now().add(const Duration(days: 2)),
+        'participants': [old],
+      });
+      Future<void> select(AppUser player, {bool add = true, String owner = 'club-1'}) =>
+          repository.selectParticipant(eventId: ref.id, organizerUid: owner,
+            player: player, selected: add);
+      final player = _user('selected', 'joueur');
+      await expectLater(select(player, owner: 'another'), throwsStateError);
+      await expectLater(select(_user('minor', 'joueur')..isMinorProfile = true), throwsStateError);
+      await select(player);
+      await select(player);
+      final rows = (await ref.get()).get('participants') as List;
+      expect(rows, hasLength(2));
+      expect(rows.first, old);
+      expect(rows.last, {'uid':'selected','role':'joueur','nom':player.nom,'photoProfil':''});
+      await expectLater(select(_user('extra', 'joueur')), throwsStateError);
+      await select(player, add: false);
+      expect((await ref.get()).get('participants'), [old]);
+      await ref.update({'estPublic': true});
+      await expectLater(select(player), throwsStateError);
+    });
+
+    test('first registration preserves the original rows from inscrits', () async {
+      final firestore = FakeFirebaseFirestore();
+      final repository = EventRepository(firestore: firestore);
+      await repository.createEvent(_event());
+      final ref = firestore.doc('events/event-1');
+      final original = {'uid': 'older', 'historicalField': 'preserved'};
+      await ref.update({'participants': FieldValue.delete(), 'inscrits': [original]});
+      final player = _user('current', 'joueur');
+      await repository.registerParticipant(eventId: ref.id, participant: player);
+      expect((await ref.get()).data()!['participants'], [original, player.toEmbeddedMap()]);
+      await repository.unregisterParticipant(eventId: ref.id, participant: player);
+      expect((await ref.get()).data()!['participants'], [original]);
+    });
+
+    test('a migrated empty event ignores historical names in detail and feed', () async {
+      final firestore = FakeFirebaseFirestore();
+      final repository = EventRepository(firestore: firestore);
+      await repository.createEvent(_event());
+      await firestore.doc('events/event-1').update({
+        'privateParticipation': true,
+        'participantCount': 0,
+        'participants': [_user('withdrawn', 'joueur').toEmbeddedMap()],
+      });
+
+      final detail = await repository.fetchEventById('event-1');
+      final page = await repository.fetchEventsPage();
+      expect(detail!.participants, isEmpty);
+      expect(page.events.single.participants, isEmpty);
+    });
+
+    test('a conversion between display and action routes the write once', () async {
+      final firestore = FakeFirebaseFirestore();
+      final ref = firestore.collection('events').doc('event-1');
+      await ref.set({'participants': []});
+      final displayed = await ref.get();
+      await ref.update({'privateParticipation': true, 'participants': FieldValue.delete()});
+      final calls = <List<String>>[];
+
+      await OpportunityParticipation.update(
+        ref,
+        action: 'join',
+        knownPrivate: displayed.data()?['privateParticipation'] == true,
+        writeLegacy: (_, snapshot) => fail('unexpected legacy write for ${snapshot.id}'),
+        writePrivate: (kind, id, action) async => calls.add([kind, id, action]),
+      );
+
+      expect(calls, [['events', 'event-1', 'join']]);
+      expect((await ref.get()).data()!.containsKey('participants'), isFalse);
+    });
+
     test(
       'registerParticipant updates only participants and lastUpdated data',
       () async {

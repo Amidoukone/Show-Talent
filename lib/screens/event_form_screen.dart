@@ -710,6 +710,7 @@ class _EventFormScreenState extends State<EventFormScreen> {
           dateFin: endDate!,
           organisateur: widget.event!.organisateur,
           participants: widget.event!.participants,
+          privateParticipantCount: widget.event!.privateParticipantCount,
           statut: Event.normalizeStatus(statut),
           lieu: locationController.text.trim(),
           estPublic: estPublic,

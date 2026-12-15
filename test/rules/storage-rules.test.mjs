@@ -99,6 +99,9 @@ function profile(uid, role, overrides = {}) {
 
 await env.withSecurityRulesDisabled(async (ctx) => {
   const db = ctx.firestore();
+  await setDoc(doc(db, 'users', 'admin_1'), profile('admin_1', 'admin'));
+  await setDoc(doc(db, 'users', 'erasing_admin'),
+    profile('erasing_admin', 'admin', {accountErasurePending: true}));
   await setDoc(doc(db, 'users', PLAYER), profile(PLAYER, 'joueur'));
   await setDoc(doc(db, 'users', RECRUITER), profile(RECRUITER, 'recruteur'));
   await setDoc(
@@ -188,6 +191,20 @@ const admin = env
   .authenticatedContext('admin_1', { admin: true })
   .storage();
 const anonymous = env.unauthenticatedContext().storage();
+
+for (const [id, flags, video] of [
+  ['archived_player', {managedPlayerArchived: true}, {}],
+  ['pending_managed', {isManagedProfile: true, profileSubmittedAt: null, profileVerified: true}, {}],
+  ['withdrawn_consent', {}, {playerConsentRequired: true, playerConsentDecision: 'refused', playerConsentAt: new Date()}],
+]) {
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), 'users', id), profile(id, 'joueur', flags));
+    await setDoc(doc(ctx.firestore(), 'videos', id), {uid: PLAYER, playerUid: id, status: 'ready', ...video});
+    await uploadBytes(ref(ctx.storage(), 'videos/' + id + '.mp4'), bytes(1024));
+  });
+  await check('media public interdit ' + id, 'deny', () =>
+    getBytes(ref(anonymous, 'videos/' + id + '.mp4')));
+}
 
 /* ---------------- Profile photo ---------------- */
 
@@ -289,6 +306,9 @@ await check("un CV n'est pas lisible sans compte", 'deny', () =>
 // to treat as sufficient.
 await check("un operateur admin lit le CV d'un profil masque", 'allow', () =>
   getBytes(ref(admin, `cvs/${PRIVATE_PLAYER}/cv_1.pdf`)));
+await check("un administrateur en cours de suppression ne lit plus les CV", 'deny', () =>
+  getBytes(ref(env.authenticatedContext('erasing_admin', {admin: true}).storage(),
+    `cvs/${PRIVATE_PLAYER}/cv_1.pdf`)));
 
 /* ---------------- Passport photo ---------------- */
 

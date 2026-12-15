@@ -1,16 +1,7 @@
 #!/usr/bin/env node
 
-// Verifies that every user who looks like an admin in Firestore (role
-// "admin", or a legacy admin/platformAdmin/superAdmin boolean field) also
-// carries the matching Firebase Auth custom claim. Run this against staging
-// then production BEFORE relying on assertAdminCaller()/isAdminOperator()
-// requiring the claim alone (see functions/src/admin_account_support.ts and
-// firestore.rules) — it's the safety net for that tightening, not a
-// replacement for it. Exits non-zero if any gap is found.
-//
-// Usage:
-//   node scripts/audit_admin_claims.mjs --service-account /path/to/sa.json
-
+// Read-only, bidirectional audit. Output contains aggregate counts only.
+import {adminKeys, compareAdminClaims} from './admin-claim-consistency.mjs';
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -19,7 +10,6 @@ import {cert, getApps, initializeApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {getFirestore} from "firebase-admin/firestore";
 
-const ADMIN_CLAIM_KEYS = ["admin", "platformAdmin", "superAdmin"];
 
 const HELP_TEXT = `Usage:
   node scripts/audit_admin_claims.mjs --service-account /path/to/sa.json
@@ -45,6 +35,7 @@ function parseArgs(argv) {
       options[key] = true;
       continue;
     }
+    if (key !== "service-account") throw new Error("Option inconnue");
     const next = argv[index + 1];
     if (!next || next.startsWith("--")) {
       throw new Error(`La valeur de --${key} est manquante.`);
@@ -93,35 +84,15 @@ function loadServiceAccount(serviceAccountPath) {
   return parsed;
 }
 
-function hasPrivilegedClaim(customClaims) {
-  if (!customClaims || typeof customClaims !== "object") return false;
-  return ADMIN_CLAIM_KEYS.some((key) => customClaims[key] === true);
-}
-
 async function collectFirestoreAdminSignals(db) {
-  const candidates = new Map();
-
-  const addDocs = (snapshot, reason) => {
-    for (const doc of snapshot.docs) {
-      const existing = candidates.get(doc.id) ?? new Set();
-      existing.add(reason);
-      candidates.set(doc.id, existing);
-    }
-  };
-
-  const usersRef = db.collection("users");
-  addDocs(await usersRef.where("role", "==", "admin").get(), "role == \"admin\"");
-  addDocs(await usersRef.where("admin", "==", true).get(), "admin == true");
-  addDocs(
-    await usersRef.where("platformAdmin", "==", true).get(),
-    "platformAdmin == true",
-  );
-  addDocs(
-    await usersRef.where("superAdmin", "==", true).get(),
-    "superAdmin == true",
-  );
-
-  return candidates;
+  const profiles = new Map();
+  const users = db.collection("users");
+  for (const [field, value] of [["role", "admin"], ...adminKeys.map(key => [key, true])]) {
+    const page = await users.where(field, "==", value)
+      .select("role", "authDisabled", "managedPlayerArchived", "accountErasurePending").get();
+    for (const doc of page.docs) profiles.set(doc.id, doc.data());
+  }
+  return profiles;
 }
 
 async function main() {
@@ -145,67 +116,17 @@ async function main() {
   const auth = getAuth();
   const db = getFirestore();
 
-  const candidates = await collectFirestoreAdminSignals(db);
-
-  process.stdout.write(
-    `Audit ${serviceAccount.project_id}: ${candidates.size} compte(s) avec un signal d'administration Firestore.\n`,
-  );
-
-  const gaps = [];
-  const orphans = [];
-
-  for (const [uid, reasons] of candidates) {
-    let userRecord;
-    try {
-      userRecord = await auth.getUser(uid);
-    } catch (error) {
-      const code =
-        error && typeof error === "object" && "code" in error ? error.code : "";
-      if (code === "auth/user-not-found") {
-        orphans.push({uid, reasons: [...reasons]});
-        continue;
-      }
-      throw error;
-    }
-
-    if (!hasPrivilegedClaim(userRecord.customClaims)) {
-      gaps.push({uid, email: userRecord.email ?? null, reasons: [...reasons]});
-    }
+  try {
+    const profiles = await collectFirestoreAdminSignals(db);
+    const result = await compareAdminClaims(profiles, (limit, token) => auth.listUsers(limit, token));
+    console.log(JSON.stringify({projectId: serviceAccount.project_id, ...result}));
+    if (Object.keys(result.issues).length) process.exitCode = 1;
+  } finally {
+    await db.terminate();
   }
-
-  if (orphans.length > 0) {
-    process.stdout.write(
-      `\n${orphans.length} document(s) Firestore avec signal admin mais sans utilisateur Auth associe :\n`,
-    );
-    for (const orphan of orphans) {
-      process.stdout.write(`  - ${orphan.uid} (${orphan.reasons.join(", ")})\n`);
-    }
-  }
-
-  if (gaps.length === 0) {
-    process.stdout.write(
-      "\nAucun ecart : tout signal d'administration Firestore a son custom claim correspondant.\n",
-    );
-    return;
-  }
-
-  process.stdout.write(
-    `\n${gaps.length} compte(s) ont un signal d'administration Firestore SANS custom claim correspondant :\n`,
-  );
-  for (const gap of gaps) {
-    process.stdout.write(
-      `  - ${gap.uid}${gap.email ? ` (${gap.email})` : ""} : ${gap.reasons.join(", ")}\n`,
-    );
-  }
-  process.stdout.write(
-    "\nCes comptes perdront l'acces admin une fois assertAdminCaller()/isAdminOperator() resserres. " +
-      "Pose le claim manquant (via scripts/create_admin_account.mjs --claim admin --role admin) avant de deployer.\n",
-  );
-  process.exitCode = 1;
 }
 
-main().catch((error) => {
-  const message = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`Erreur: ${message}\n`);
+main().catch(error => {
+  console.error("Audit administrateur interrompu", error?.code ?? "configuration");
   process.exitCode = 1;
 });

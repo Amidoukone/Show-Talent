@@ -25,13 +25,17 @@
  * qu'on quitte n'est plus une plateforme.
  */
 
+import {accountUnavailable} from "./account_access";
+import {revokeVideoLinks} from "./video_media_revocation";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {FieldPath} from "firebase-admin/firestore";
 import {isDeepStrictEqual} from "node:util";
 
 import {auth, db, fieldValue} from "./firebase";
+import {scanFreeText} from "./contact_redaction";
 import {
+  isActiveAdminProfile,
   LOW_CPU_CALLABLE_OPTIONS,
   getString,
   isSafeDocumentId,
@@ -68,6 +72,45 @@ export {LINK_STATUS} from "./club_enrollment";
 
 const LINKS = CLUB_LINKS_COLLECTION;
 const OPEN_STATUSES = OPEN_LINK_STATUSES;
+
+// Approval to appear in a public directory is separate from confirmation
+// of a squad place. Only the current club may resolve this name.
+export const confirmedSquadName = onCall(
+  LOW_CPU_CALLABLE_OPTIONS, async (request) => {
+    const {uid} = await resolveCallableAuth(request);
+    const id = getString(request.data, "linkId");
+    if (!isSafeDocumentId(id)) {
+      throw new HttpsError("invalid-argument", "Rattachement invalide.");
+    }
+    return db.runTransaction(async (tx) => {
+      const [club, link] = await tx.getAll(
+        db.collection("users").doc(uid), db.collection(LINKS).doc(id));
+      const playerUid = link.get("playerUid");
+      const unavailable = {nom: null};
+      if (club.get("role") !== ENROLLER_ROLE ||
+          club.get("authDisabled") !== false || club.get("estActif") !== true ||
+          club.get("accountErasurePending") === true ||
+          !readClubEnrollmentRight(club.data()).active ||
+          link.get("clubUid") !== uid || link.get("reviewRequired") === true ||
+          link.get("status") !== LINK_STATUS.confirmed ||
+          !isSafeDocumentId(playerUid)) return unavailable;
+      const player = await tx.get(db.collection("users").doc(playerUid));
+      if (player.get("role") !== "joueur" ||
+          player.get("clubAffiliation.linkId") !== id ||
+          player.get("clubAffiliation.clubUid") !== uid ||
+          player.get("isMinorProfile") !== false ||
+          player.get("authDisabled") !== false ||
+          player.get("estActif") !== true ||
+          player.get("profilePublic") !== true ||
+          player.get("profileVerificationStatus") === "rejected" ||
+          player.get("accountErasurePending") === true) return unavailable;
+      const blocks = await tx.getAll(db.doc("blocks/" + uid + "_" + playerUid),
+        db.doc("blocks/" + playerUid + "_" + uid));
+      if (blocks.some((block) => block.exists)) return unavailable;
+      const name = getString(player.data() ?? {}, "nom").trim();
+      return {nom: name && !scanFreeText(name).redacted ? name : null};
+    });
+  });
 
 /**
  * Faits sportifs qu'un club peut declarer.
@@ -167,7 +210,7 @@ async function loadPlayer(
       "Seul un compte joueur peut etre rattache a un club.",
     );
   }
-  if (data["authDisabled"] === true) {
+  if (accountUnavailable(data)) {
     throw new HttpsError("failed-precondition", "Ce compte est inactif.");
   }
   return data;
@@ -255,10 +298,10 @@ export const proposeClubLink = onCall(
       const player = await tx.get(playerRef);
       const currentClub = await tx.get(db.collection("users").doc(clubUid));
       if (!currentClub.exists || currentClub.get("role") !== "club" ||
-        currentClub.get("authDisabled") === true) {
+        accountUnavailable(currentClub.data())) {
         throw new HttpsError("permission-denied", "Club indisponible.");
       }
-      if (!player.exists || player.get("authDisabled") === true ||
+      if (!player.exists || accountUnavailable(player.data()) ||
         player.get("role") !== "joueur") {
         throw new HttpsError("failed-precondition", "Joueur indisponible.");
       }
@@ -366,7 +409,7 @@ export const confirmClubLink = onCall(
         .doc(String(data["clubUid"])));
       const right = readClubEnrollmentRight(clubSnapshot.data());
       if (!playerSnapshot.exists ||
-      playerSnapshot.get("authDisabled") === true ||
+      accountUnavailable(playerSnapshot.data()) ||
       playerSnapshot.get("role") !== "joueur") {
         throw new HttpsError("permission-denied", "Compte joueur inactif.");
       }
@@ -386,7 +429,7 @@ export const confirmClubLink = onCall(
       const revokedSinceDeclaration = revokedAt != null &&
         (declaredAt == null || revokedAt.getTime() > declaredAt.getTime());
       if (!clubSnapshot.exists || clubSnapshot.get("role") !== "club" ||
-      clubSnapshot.get("authDisabled") === true ||
+      accountUnavailable(clubSnapshot.data()) ||
       (data["declaredByAdmin"] !== true &&
         (!right.active || revokedSinceDeclaration))) {
         throw new HttpsError("failed-precondition",
@@ -503,7 +546,7 @@ export const contestClubLink = onCall(
       }
       const data = snapshot.data() ?? {};
       const player = await tx.get(db.collection("users").doc(uid));
-      if (!player.exists || player.get("authDisabled") === true) {
+      if (!player.exists || accountUnavailable(player.data())) {
         throw new HttpsError("permission-denied", "Compte inactif.");
       }
       if (data["playerUid"] !== uid) {
@@ -565,9 +608,11 @@ export const endClubLink = onCall(
       }
       const data = snapshot.data() ?? {};
       const claims = token as Record<string, unknown> | null;
-      const isAdmin = claims?.["admin"] === true ||
+      const caller = await tx.get(db.collection("users").doc(uid));
+      const isAdmin = isActiveAdminProfile(caller.data()) &&
+        (claims?.["admin"] === true ||
       claims?.["platformAdmin"] === true ||
-      claims?.["superAdmin"] === true;
+      claims?.["superAdmin"] === true);
 
       // Le club declarant peut aussi clore, pour enregistrer un depart qu'il
       // constate. Il ne peut pas empecher le joueur de clore.
@@ -587,12 +632,11 @@ export const endClubLink = onCall(
       }
 
       const playerUid = String(data["playerUid"] ?? "");
-      const caller = await tx.get(db.collection("users").doc(uid));
       const playerRef = playerUid ?
         db.collection("users").doc(playerUid) : null;
       const player = playerRef ? await tx.get(playerRef) : null;
       if (!isAdmin && (!caller.exists ||
-      caller.get("authDisabled") === true)) {
+      accountUnavailable(caller.data()))) {
         throw new HttpsError("permission-denied", "Compte inactif.");
       }
 
@@ -948,7 +992,7 @@ export const respondToClubVideo = onCall(
 
       const data = snapshot.data() ?? {};
       const player = await tx.get(db.collection("users").doc(uid));
-      if (!player.exists || player.get("authDisabled") === true) {
+      if (!player.exists || accountUnavailable(player.data())) {
         throw new HttpsError("permission-denied", "Compte joueur inactif.");
       }
       if (data["playerUid"] !== uid) {
@@ -996,6 +1040,13 @@ export const respondToClubVideo = onCall(
         updatedAt: fieldValue.serverTimestamp(),
       });
     });
+
+    if (!accepted) {
+      const restricted = await videoRef.get();
+      if (restricted.exists) {
+        await revokeVideoLinks(videoId, restricted.updateTime!);
+      }
+    }
 
     logger.info("club video consent recorded", {videoId, uid, accepted});
 

@@ -3,6 +3,7 @@
 /* eslint-disable require-jsdoc */
 /* eslint-disable eol-last */
 
+import {accountUnavailable} from "./account_access";
 import {createHash, randomUUID} from "crypto";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import {videoSubjectUid} from "./profile_access_sync";
@@ -472,7 +473,7 @@ async function assertUploadCallerEligible(
     );
   }
 
-  if (userData.authDisabled === true) {
+  if (accountUnavailable(userData)) {
     throw new HttpsError(
       "permission-denied",
       "Compte inactif pour l’upload vidéo.",
@@ -489,7 +490,7 @@ async function assertUploadCallerEligible(
     userData;
 
   if (subjectData.role !== VIDEO_UPLOAD_ROLE ||
-    subjectData.authDisabled === true) {
+    accountUnavailable(subjectData)) {
     throw new HttpsError("permission-denied", "Profil joueur inactif.");
   }
 
@@ -533,7 +534,7 @@ async function assertTransactionalUploadEligibility(
 ): Promise<void> {
   const subject = await transaction.get(db.collection("users").doc(subjectUid));
   if (!subject.exists || subject.get("role") !== VIDEO_UPLOAD_ROLE ||
-    subject.get("authDisabled") === true ||
+    accountUnavailable(subject.data()) ||
     (subject.get("isMinorProfile") === true &&
       (subject.get("minorProfileApproved") !== true ||
         subject.get("minorMediaConsentApproved") !== true ||
@@ -543,7 +544,7 @@ async function assertTransactionalUploadEligibility(
   if (clubUid && subject.get("isManagedProfile") === true) {
     const club = await transaction.get(db.collection("users").doc(clubUid));
     if (subject.get("managedByClubUid") !== clubUid || !club.exists ||
-      club.get("role") !== ENROLLER_ROLE || club.get("authDisabled") === true ||
+      club.get("role") !== ENROLLER_ROLE || accountUnavailable(club.data()) ||
       !readClubEnrollmentRight(club.data()).active ||
       !hasSubmittedProfileForReview(subject.data() ?? {})) {
       throw new HttpsError("failed-precondition",
@@ -558,7 +559,7 @@ async function assertTransactionalUploadEligibility(
       .where("playerUid", "==", subjectUid)
       .where("status", "==", LINK_STATUS.confirmed).limit(1));
     if (!club.exists || club.get("role") !== ENROLLER_ROLE ||
-      club.get("authDisabled") === true ||
+      accountUnavailable(club.data()) ||
       !readClubEnrollmentRight(club.data()).active || links.empty) {
       throw new HttpsError("failed-precondition", "Rattachement inactif.");
     }

@@ -13,7 +13,9 @@ void main() {
         'lib/screens/profile_screen.dart',
       ).readAsStringSync();
 
-      expect(profileScreen, contains('Get.find<ChatController>()'));
+      final chatScreen = File('lib/screens/chat_screen.dart').readAsStringSync();
+      expect(profileScreen, contains('ChatScreen.openSupport('));
+      expect(chatScreen, contains('Get.find<ChatController>()'));
       expect(
         appBindings,
         contains("import '../controller/chat_controller.dart';"),

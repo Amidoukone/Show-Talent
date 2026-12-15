@@ -1,3 +1,4 @@
+import 'package:adfoot/services/opportunity_participation.dart';
 import 'package:adfoot/models/football_vocabulary.dart';
 import 'package:adfoot/models/offre.dart';
 import 'package:adfoot/models/user.dart';
@@ -32,7 +33,9 @@ class OfferFeedPage {
 }
 
 class OfferLiveBatch {
+  final Object? boundary;
   const OfferLiveBatch({
+    this.boundary,
     required this.offers,
     required this.cursor,
     required this.fetchedCount,
@@ -111,9 +114,14 @@ class OfferRepository {
     int limit = defaultPageSize,
     OfferQueryFilter filter = const OfferQueryFilter(),
   }) {
-    return _buildQuery(filter).limit(limit).snapshots().map((snapshot) {
+    return _buildQuery(filter).limit(limit).snapshots().asyncMap((snapshot) async {
+      final last = snapshot.docs.lastOrNull;
       return OfferLiveBatch(
-        offers: _parseSnapshotDocs(snapshot.docs),
+        boundary: last == null ? null : (
+          last.id, last.data()['dateCreation'],
+          filter.endingAfter == null ? null : last.data()['dateFin'],
+        ),
+        offers: await _parseSnapshotDocs(snapshot.docs),
         cursor: snapshot.docs.isEmpty
             ? null
             : OfferFeedCursor._(snapshot.docs.last),
@@ -135,7 +143,7 @@ class OfferRepository {
 
     final snapshot = await query.get();
     return OfferFeedPage(
-      offers: _parseSnapshotDocs(snapshot.docs),
+      offers: await _parseSnapshotDocs(snapshot.docs),
       cursor: snapshot.docs.isEmpty
           ? startAfter
           : OfferFeedCursor._(snapshot.docs.last),
@@ -150,33 +158,36 @@ class OfferRepository {
     if (viewer.uid == offer.recruteur.uid) return;
 
     final docRef = _offersCollection.doc(offer.id);
+    return OpportunityParticipation.update(
+      docRef,
+      action: 'view',
+      knownPrivate: offer.privateParticipantCount != null,
+      writeLegacy: (txn, snap) {
+        final data = snap.data();
+        if (data == null) return;
 
-    await _firestore.runTransaction((txn) async {
-      final snap = await txn.get(docRef);
-      final data = snap.data();
-      if (data == null) return;
+        final rawRecruiter = data['recruteur'];
+        final recruiterMap = rawRecruiter is Map
+            ? Map<String, dynamic>.from(rawRecruiter)
+            : null;
+        final recruiterId = recruiterMap?['uid']?.toString();
 
-      final rawRecruiter = data['recruteur'];
-      final recruiterMap = rawRecruiter is Map
-          ? Map<String, dynamic>.from(rawRecruiter)
-          : null;
-      final recruiterId = recruiterMap?['uid']?.toString();
+        final viewedByRaw = data['viewedBy'];
+        final viewedBy = viewedByRaw is List
+            ? viewedByRaw.map((entry) => entry.toString()).toList()
+            : <String>[];
 
-      final viewedByRaw = data['viewedBy'];
-      final viewedBy = viewedByRaw is List
-          ? viewedByRaw.map((entry) => entry.toString()).toList()
-          : <String>[];
+        if (viewer.uid == recruiterId || viewedBy.contains(viewer.uid)) {
+          return;
+        }
 
-      if (viewer.uid == recruiterId || viewedBy.contains(viewer.uid)) {
-        return;
-      }
-
-      txn.update(docRef, {
-        'vues': FieldValue.increment(1),
-        'viewedBy': FieldValue.arrayUnion([viewer.uid]),
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
+        txn.update(docRef, {
+          'vues': FieldValue.increment(1),
+          'viewedBy': FieldValue.arrayUnion([viewer.uid]),
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      },
+    );
   }
 
   Future<void> publishOffer(Offre offer) {
@@ -207,45 +218,48 @@ class OfferRepository {
 
   Future<void> applyToOffer({required AppUser player, required Offre offer}) {
     final docRef = _offersCollection.doc(offer.id);
+    return OpportunityParticipation.update(
+      docRef,
+      action: 'join',
+      knownPrivate: offer.privateParticipantCount != null,
+      writeLegacy: (txn, snap) {
+        if (!snap.exists) {
+          throw OfferRepositoryException(
+            code: 'not-found',
+            message: 'offreNotFoundMessage'.tr,
+          );
+        }
 
-    return _firestore.runTransaction((txn) async {
-      final snap = await txn.get(docRef);
-      if (!snap.exists) {
-        throw OfferRepositoryException(
-          code: 'not-found',
-          message: 'offreNotFoundMessage'.tr,
+        final data = snap.data() ?? <String, dynamic>{};
+        final status = Offre.normalizeStatus(
+          data['statut']?.toString() ?? offer.statut,
         );
-      }
+        if (!_isOpenStatus(status)) {
+          throw OfferRepositoryException(
+            code: 'offer_closed',
+            message: 'offreClosedApplyMessage'.tr,
+          );
+        }
 
-      final data = snap.data() ?? <String, dynamic>{};
-      final status = Offre.normalizeStatus(
-        data['statut']?.toString() ?? offer.statut,
-      );
-      if (!_isOpenStatus(status)) {
-        throw OfferRepositoryException(
-          code: 'offer_closed',
-          message: 'offreClosedApplyMessage'.tr,
+        final candidates = Offre.candidateRows(data);
+        final alreadyApplied = candidates.any(
+          (candidate) => candidate['uid']?.toString() == player.uid,
         );
-      }
+        if (alreadyApplied) {
+          throw OfferRepositoryException(
+            code: 'already_applied',
+            message: 'offreAlreadyAppliedMessage'.tr,
+          );
+        }
 
-      final candidates = _extractCandidateMaps(data['candidats']);
-      final alreadyApplied = candidates.any(
-        (candidate) => candidate['uid']?.toString() == player.uid,
-      );
-      if (alreadyApplied) {
-        throw OfferRepositoryException(
-          code: 'already_applied',
-          message: 'offreAlreadyAppliedMessage'.tr,
-        );
-      }
+        candidates.add(player.toEmbeddedMap());
 
-      candidates.add(player.toEmbeddedMap());
-
-      txn.update(docRef, {
-        'candidats': candidates,
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
+        txn.update(docRef, {
+          'candidats': candidates,
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      },
+    );
   }
 
   Future<void> withdrawFromOffer({
@@ -253,48 +267,51 @@ class OfferRepository {
     required Offre offer,
   }) {
     final docRef = _offersCollection.doc(offer.id);
+    return OpportunityParticipation.update(
+      docRef,
+      action: 'leave',
+      knownPrivate: offer.privateParticipantCount != null,
+      writeLegacy: (txn, snap) {
+        if (!snap.exists) {
+          throw OfferRepositoryException(
+            code: 'not-found',
+            message: 'offreNotFoundMessage'.tr,
+          );
+        }
 
-    return _firestore.runTransaction((txn) async {
-      final snap = await txn.get(docRef);
-      if (!snap.exists) {
-        throw OfferRepositoryException(
-          code: 'not-found',
-          message: 'offreNotFoundMessage'.tr,
+        final data = snap.data() ?? <String, dynamic>{};
+        final status = Offre.normalizeStatus(
+          data['statut']?.toString() ?? offer.statut,
         );
-      }
+        if (!_isOpenStatus(status)) {
+          throw OfferRepositoryException(
+            code: 'offer_closed',
+            message: 'offreClosedWithdrawMessage'.tr,
+          );
+        }
 
-      final data = snap.data() ?? <String, dynamic>{};
-      final status = Offre.normalizeStatus(
-        data['statut']?.toString() ?? offer.statut,
-      );
-      if (!_isOpenStatus(status)) {
-        throw OfferRepositoryException(
-          code: 'offer_closed',
-          message: 'offreClosedWithdrawMessage'.tr,
+        final candidates = Offre.candidateRows(data);
+        final isCandidate = candidates.any(
+          (candidate) => candidate['uid']?.toString() == player.uid,
         );
-      }
 
-      final candidates = _extractCandidateMaps(data['candidats']);
-      final isCandidate = candidates.any(
-        (candidate) => candidate['uid']?.toString() == player.uid,
-      );
+        if (!isCandidate) {
+          throw OfferRepositoryException(
+            code: 'not_applied',
+            message: 'offreNotAppliedMessage'.tr,
+          );
+        }
 
-      if (!isCandidate) {
-        throw OfferRepositoryException(
-          code: 'not_applied',
-          message: 'offreNotAppliedMessage'.tr,
-        );
-      }
+        final remainingCandidates = candidates
+            .where((candidate) => candidate['uid']?.toString() != player.uid)
+            .toList();
 
-      final remainingCandidates = candidates
-          .where((candidate) => candidate['uid']?.toString() != player.uid)
-          .toList();
-
-      txn.update(docRef, {
-        'candidats': remainingCandidates,
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
+        txn.update(docRef, {
+          'candidats': remainingCandidates,
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      },
+    );
   }
 
   Map<String, dynamic> _payloadForCreate(Offre offer) {
@@ -345,15 +362,18 @@ class OfferRepository {
     return payload;
   }
 
-  List<Offre> _parseSnapshotDocs(
+  Future<List<Offre>> _parseSnapshotDocs(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-  ) {
+  ) async {
+    final scoped = await OpportunityParticipation.read('offres', docs);
     final now = DateTime.now();
     final fetched = <Offre>[];
 
     for (final doc in docs) {
       try {
         final offer = Offre.fromDoc(doc);
+        offer.participationUnavailable = offer.privateParticipantCount != null && !scoped.containsKey(doc.id);
+        if (scoped.containsKey(doc.id)) offer.candidats = scoped[doc.id]!;
         final normalizedStatus = Offre.normalizeStatus(offer.statut);
         if (offer.statut != normalizedStatus) {
           offer.statut = normalizedStatus;
@@ -463,14 +483,4 @@ class OfferRepository {
     return Offre.normalizeStatus(status) == 'ouverte';
   }
 
-  static List<Map<String, dynamic>> _extractCandidateMaps(dynamic raw) {
-    if (raw is! List) {
-      return <Map<String, dynamic>>[];
-    }
-
-    return raw
-        .whereType<Map>()
-        .map((entry) => Map<String, dynamic>.from(entry))
-        .toList();
-  }
 }

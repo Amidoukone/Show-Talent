@@ -85,7 +85,7 @@ class _EventListScreenState extends State<EventListScreen> {
 
   bool _isFull(Event event) {
     final capacity = event.capaciteMax;
-    return capacity != null && event.participants.length >= capacity;
+    return capacity != null && event.participantCount >= capacity;
   }
 
   @override
@@ -317,7 +317,7 @@ class _EventListScreenState extends State<EventListScreen> {
                                           _buildChip(
                                             Icons.group_outlined,
                                             l10n.eventParticipantsCountLabel(
-                                              event.participants.length,
+                                              event.participantCount,
                                             ),
                                           ),
                                           _buildChip(
@@ -1069,6 +1069,7 @@ class _EventListScreenState extends State<EventListScreen> {
                       dateFin: event.dateFin,
                       organisateur: event.organisateur,
                       participants: event.participants,
+                      privateParticipantCount: event.privateParticipantCount,
                       statut: value,
                       lieu: event.lieu,
                       estPublic: event.estPublic,
@@ -1169,6 +1170,9 @@ class _EventListScreenState extends State<EventListScreen> {
       );
     }
 
+    if (event.participationUnavailable) {
+      return Text(l10n.opportunityListUnavailable);
+    }
     final canRegister = currentUser.role == 'joueur' &&
         !currentUser.isMinorProfile &&
         event.estPublic;

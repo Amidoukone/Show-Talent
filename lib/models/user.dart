@@ -204,6 +204,8 @@ class AppUser {
   /// basculement vers le contact medie cote mobile -- voir
   /// chat_repository.dart et targetIsManagedProfile() dans firestore.rules.
   bool isManagedProfile;
+  final bool managedPlayerArchived;
+  final bool accountErasurePending;
 
   /// Reserve pour une eventuelle conversion future d'un joueur gere vers un
   /// compte propre. Aucun code ne le lit aujourd'hui -- voir le CLAUDE.md
@@ -364,6 +366,8 @@ class AppUser {
     this.minorProfileApproved = false,
     this.minorMediaConsentApproved = false,
     this.isManagedProfile = false,
+    this.managedPlayerArchived = false,
+    this.accountErasurePending = false,
     this.futureAuthClaimUid,
 
     // CGU
@@ -599,6 +603,8 @@ class AppUser {
       minorProfileApproved: map['minorProfileApproved'] == true,
       minorMediaConsentApproved: map['minorMediaConsentApproved'] == true,
       isManagedProfile: map['isManagedProfile'] == true,
+      managedPlayerArchived: map['managedPlayerArchived'] == true,
+      accountErasurePending: map['accountErasurePending'] == true,
       futureAuthClaimUid: map['futureAuthClaimUid'] as String?,
     );
   }
@@ -762,7 +768,9 @@ class AppUser {
   bool get isFan => role == 'fan';
   bool get canPublishOpportunities => isOpportunityPublisherRole(role);
 
-  bool get isEffectivelyActiveAccount => !authDisabled && emailVerified;
+  bool get _removedFromDirectory => managedPlayerArchived || accountErasurePending;
+  bool get isEffectivelyActiveAccount =>
+      !authDisabled && emailVerified && !_removedFromDirectory;
   bool get isProfileTrusted => profileVerified && isEffectivelyActiveAccount;
   bool get profileVerificationNeedsReview =>
       !profileVerified && profileVerificationStatus == 'pending';
@@ -787,7 +795,7 @@ class AppUser {
 
   /// Matches the adult publication gate, including grandfathered profiles.
   bool get isAdultProfilePublishedForFavorites =>
-      !isMinorProfile && profilePublic &&
+      !_removedFromDirectory && !isMinorProfile && profilePublic &&
       profileVerificationStatus != 'pending' && profileVerificationStatus != 'rejected' &&
       (isPublishedProfile || profileVerified || profileVerificationStatus == 'verified' ||
           (!profileSubmissionRequired && profileSubmittedAt != null));
@@ -995,6 +1003,7 @@ class AppUser {
   bool get isFindableByRecruiters {
     if (!isPlayer) return false;
     if (!estActif || authDisabled) return false;
+    if (_removedFromDirectory) return false;
     if (!profilePublic) return false;
     return missingSearchRequirements.isEmpty;
   }

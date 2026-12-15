@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:adfoot/services/app_logger.dart';
 
 class FeatureFlagConfig {
@@ -14,8 +15,9 @@ class FeatureFlagConfig {
     final rawPercent = data['rolloutPercent'];
     return FeatureFlagConfig(
       adaptiveEnabled: data['adaptiveEnabled'] == true,
-      rolloutPercent:
-          rawPercent is num ? rawPercent.round().clamp(0, 100).toInt() : 0,
+      rolloutPercent: rawPercent is num
+          ? rawPercent.round().clamp(0, 100).toInt()
+          : 0,
     );
   }
 
@@ -40,7 +42,9 @@ class FeatureFlagConfig {
 }
 
 class FeatureFlagService {
-  FeatureFlagService._internal();
+  FeatureFlagService._internal() : _load = _readStreaming, _now = DateTime.now;
+  @visibleForTesting
+  FeatureFlagService.forTesting(this._load, this._now);
   static final FeatureFlagService _instance = FeatureFlagService._internal();
   factory FeatureFlagService() => _instance;
 
@@ -48,25 +52,42 @@ class FeatureFlagService {
   // singleton est construit depuis `VideoController.onInit`, et un champ
   // initialisé lèverait avant même que la première question sur un drapeau
   // soit posée.
-  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
+  final Future<Map<String, dynamic>> Function() _load;
+  final DateTime Function() _now;
+  Future<FeatureFlagConfig>? _pending;
+
+  static Future<Map<String, dynamic>> _readStreaming() async {
+    final doc = await FirebaseFirestore.instance
+        .collection('config')
+        .doc('streaming')
+        .get();
+    return doc.data() ?? {};
+  }
+
   FeatureFlagConfig _cached = const FeatureFlagConfig();
-  DateTime _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime? _refreshAt;
 
   FeatureFlagConfig get cached => _cached;
 
-  Future<FeatureFlagConfig> fetchConfig() async {
-    final now = DateTime.now();
-    if (now.difference(_lastFetch) < const Duration(minutes: 5)) {
-      return _cached;
+  Future<FeatureFlagConfig> fetchConfig() {
+    final refreshAt = _refreshAt;
+    if (refreshAt != null && _now().isBefore(refreshAt)) {
+      return Future.value(_cached);
     }
+    return _pending ??= _refresh().whenComplete(() => _pending = null);
+  }
 
+  Future<FeatureFlagConfig> _refresh() async {
     try {
-      final doc = await _firestore.collection('config').doc('streaming').get();
-      final data = doc.data() ?? {};
+      final data = await _load().timeout(const Duration(seconds: 5));
       _cached = FeatureFlagConfig.fromData(data);
-      _lastFetch = now;
-    } catch (e) {
-      AppLogger.debug('FeatureFlagService fetch error: $e');
+      _refreshAt = _now().add(const Duration(minutes: 5));
+    } catch (error) {
+      _refreshAt = _now().add(const Duration(seconds: 30));
+      AppLogger.warning(
+        'Streaming configuration unavailable (${error.runtimeType})',
+        source: 'video/streaming_config',
+      );
     }
 
     return _cached;

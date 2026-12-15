@@ -2,6 +2,7 @@
 /* eslint-disable max-len */
 /* eslint-disable require-jsdoc */
 
+import {accountUnavailable} from "./account_access";
 import {createHash, randomBytes} from "node:crypto";
 import {Timestamp} from "firebase-admin/firestore";
 import {onCall, onRequest, HttpsError} from "firebase-functions/v2/https";
@@ -12,7 +13,7 @@ import {auth, db, fieldValue, storage} from "./firebase";
 import {resolveCallableAuth} from "./callable_auth";
 import {LOW_CPU_REGION_OPTIONS, MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {hasSubmittedProfileForReview} from "./public_profile_projection";
-import {isBlockedPair} from "./admin_account_support";
+import {isActiveAdminProfile, isBlockedPair} from "./admin_account_support";
 
 const CV_TICKET_LIFETIME_MS = 5 * 60_000;
 const MAX_CV_BYTES = 5 * 1024 * 1024;
@@ -79,12 +80,12 @@ async function authorizedCvPath(
   const ownerData = owner.data();
   if (!ownerData) return null;
 
-  if (hasAdminClaim(claims)) {
+  if (hasAdminClaim(claims) && isActiveAdminProfile(viewer.data())) {
     return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);
   }
 
   const viewerData = viewer.data();
-  if (!viewerData || viewerData.authDisabled === true) return null;
+  if (!viewerData || accountUnavailable(viewerData)) return null;
 
   if (viewerUid === ownerUid) {
     return cvObjectPath(ownerData.cvUrl, ownerUid, storage.bucket().name);

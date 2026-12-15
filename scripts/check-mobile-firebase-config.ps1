@@ -216,6 +216,24 @@ if ($null -eq $config) {
         }
     }
 
+    # The staging smoke tools use the Web SDK. A working native sign-in
+    # alone cannot detect a stale web key for the same Firebase application.
+    if ($Environment -eq "staging") {
+        $portalRoot = if ($env:ADFOOT_ADMIN_REPO) {
+            $env:ADFOOT_ADMIN_REPO
+        } else {
+            Join-Path $repoRoot "../../WEB/Show_talent_web"
+        }
+        $portal = Read-MobileConfig -Path (Join-Path $portalRoot "config/web-staging.json")
+        $webApp = Get-ConfigValue -Config $config -Key "FIREBASE_WEB_APP_ID"
+        if ($null -ne $portal -and $webApp -and
+            $webApp -ceq (Get-ConfigValue -Config $portal -Key "appId") -and
+            (Get-ConfigValue -Config $config -Key "FIREBASE_WEB_API_KEY") -cne
+            (Get-ConfigValue -Config $portal -Key "apiKey")) {
+            $errors.Add("Staging web keys differ for the same app. Compare both local configs with the Firebase Web SDK config.")
+        }
+    }
+
     if ($Environment -in @("production", "production-next")) {
         $rawAppCheckEnabled = Get-ConfigValue -Config $config -Key "APP_CHECK_ENABLED"
 

@@ -396,6 +396,10 @@ class ChatController extends GetxController {
     required String otherUserId,
   }) async {
     try {
+      final policy = await MessagingPolicyService().fetch();
+      if (!policy.canOpenConversationWith(otherUserId, senderUid: currentUserId)) {
+        return null;
+      }
       return await _chatRepository.findExistingConversationId(
         currentUserId: currentUserId,
         otherUserId: otherUserId,

@@ -73,6 +73,8 @@
   }
 
   function setBusy(isBusy) {
+    if (passwordNode) passwordNode.disabled = isBusy;
+    if (confirmNode) confirmNode.disabled = isBusy;
     if (submitNode) {
       submitNode.disabled = isBusy;
       submitNode.textContent = isBusy ?
@@ -110,29 +112,17 @@
     return out;
   }
 
-  /**
-   * Whether `apiKey` is the one this exact hostname is expected to carry.
-   *
-   * `site_pub` is deployed as-is to both adfoot-production and adfoot-staging
-   * hosting (see firebase.json's "marketing" target), so a link crafted with
-   * a different project's apiKey would otherwise be processed here under
-   * this domain's real branding -- a convincing phishing primitive, not a
-   * functional bug: nothing about the real Adfoot account is at risk, but a
-   * password typed into this page would be captured by the attacker's own
-   * project while the browser bar still reads adfoot.org.
-   *
-   * Fails open on purpose for any hostname this map does not name --
-   * generate-auth-action-domain-config.mjs lists only the domains this site
-   * is actually deployed to, so an unmapped host (a preview channel,
-   * localhost, file://) means there is nothing to compare against, not that
-   * the link is bad.
-   */
-  function isApiKeyAllowedForThisDomain(apiKey) {
+  // Mobile action links can carry a native app key. Browser calls must use
+  // the web key configured for this hostname and the same Firebase project.
+  function webKeyForAction(linkKey) {
     var domains = window.__ADFOOT_AUTH_DOMAINS__;
-    if (!domains) return true;
-    var expected = domains[window.location.hostname];
-    if (!expected) return true;
-    return expected.apiKey === apiKey;
+    var config = domains && domains[window.location.hostname];
+    if (!linkKey || !config || !config.apiKey) return "";
+    if (config.apiKey === linkKey ||
+        (Array.isArray(config.mobileApiKeys) && config.mobileApiKeys.includes(linkKey))) {
+      return config.apiKey;
+    }
+    return "";
   }
 
   function firebaseRequest(methodName, payload, apiKey) {
@@ -185,6 +175,14 @@
     return "L'opération a échoué. Vérifiez le lien puis réessayez.";
   }
 
+  function linkFailure(error) {
+    var message = userMessage(error);
+    // Reloading the sanitized URL cannot restart the action.
+    var help = error && error.code && error.name !== "AbortError" ?
+      "" : "Pour réessayer, rouvrez le lien reçu par e-mail.";
+    setState("danger", copy.initialTitle, help, message);
+  }
+
   function revealSuccess(title, description) {
     setState("success", title, description, "Opération terminée avec succès.");
     if (resetForm) resetForm.hidden = true;
@@ -224,9 +222,10 @@
   }
 
   function initReset(params) {
+    var resetReady = false;
     var resetBusy = false;
     var resetCompleted = false;
-    var apiKey = params.apiKey;
+    var apiKey = webKeyForAction(params.apiKey);
     var oobCode = params.oobCode;
     if (!oobCode) {
       showMissingCode();
@@ -235,10 +234,6 @@
     // An oobCode with no apiKey is a link that really was mangled, so this
     // stays the hard error it was.
     if (!apiKey) {
-      setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
-      return;
-    }
-    if (!isApiKeyAllowedForThisDomain(apiKey)) {
       setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
       return;
     }
@@ -255,16 +250,16 @@
             copy.initialDescription,
           ""
         );
+        resetReady = true;
+        setBusy(false);
         if (resetForm) resetForm.hidden = false;
       })
-      .catch(function (error) {
-        setState("danger", copy.initialTitle, userMessage(error), userMessage(error));
-      });
+      .catch(linkFailure);
 
     if (resetForm) {
       resetForm.addEventListener("submit", function (event) {
         event.preventDefault();
-        if (resetBusy || resetCompleted) return;
+        if (!resetReady || resetBusy || resetCompleted) return;
         var password = passwordNode ? passwordNode.value : "";
         var confirmation = confirmNode ? confirmNode.value : "";
 
@@ -302,18 +297,26 @@
             revealSuccess(copy.successTitle, copy.successDescription);
           })
           .catch(function (error) {
+            if (/INVALID_OOB_CODE|EXPIRED_OOB_CODE/.test(error && error.code)) {
+              resetReady = false;
+              resetForm.hidden = true;
+              if (passwordNode) passwordNode.value = "";
+              if (confirmNode) confirmNode.value = "";
+              linkFailure(error);
+              return;
+            }
             setState("danger", copy.initialTitle, copy.initialDescription, userMessage(error));
           })
           .finally(function () {
             resetBusy = false;
-            setBusy(false);
+            if (resetReady && !resetCompleted) setBusy(false);
           });
       });
     }
   }
 
   function initVerify(params) {
-    var apiKey = params.apiKey;
+    var apiKey = webKeyForAction(params.apiKey);
     var oobCode = params.oobCode;
     if (!oobCode) {
       showMissingCode();
@@ -323,23 +326,25 @@
       setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
       return;
     }
-    if (!isApiKeyAllowedForThisDomain(apiKey)) {
-      setState("danger", copy.initialTitle, copy.invalidLink, copy.invalidLink);
-      return;
-    }
 
     setState("info", copy.initialTitle, copy.initialDescription, copy.processing);
     firebaseRequest("accounts:update", {oobCode: oobCode}, apiKey)
       .then(function () {
         revealSuccess(copy.successTitle, copy.successDescription);
       })
-      .catch(function (error) {
-        setState("danger", copy.initialTitle, userMessage(error), userMessage(error));
-      });
+      .catch(linkFailure);
   }
 
   configureLinks();
   var params = parseParamsFromUrl(window.location.href, 0);
+  // Keep the action code in memory only, including links nested in fragments.
+  if (params.oobCode && window.history && window.history.replaceState) {
+    try {
+      window.history.replaceState(null, "", window.location.pathname);
+    } catch (_) {
+      // Some embedded browsers disallow history updates.
+    }
+  }
   if (isReset) {
     initReset(params);
   } else {

@@ -1,6 +1,5 @@
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/controller/block_controller.dart';
-import 'package:adfoot/controller/chat_controller.dart';
 import 'package:adfoot/widgets/ad_avatar.dart';
 import 'package:adfoot/config/app_routes.dart';
 import 'package:adfoot/controller/offre_controller.dart';
@@ -14,7 +13,6 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/screens/chat_screen.dart';
 import 'package:adfoot/screens/offres_form.dart';
 import 'package:adfoot/screens/profile_screen.dart';
-import 'package:adfoot/services/messaging_policy_service.dart';
 import 'package:adfoot/services/route_intent.dart';
 import 'package:adfoot/utils/account_role_policy.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
@@ -25,7 +23,6 @@ import 'package:adfoot/widgets/ad_owner_tag.dart';
 import 'package:adfoot/widgets/ad_opportunity_status_badge.dart';
 import 'package:adfoot/widgets/ad_state_panel.dart';
 import 'package:adfoot/widgets/ad_system_notice.dart';
-import 'package:adfoot/widgets/contact_intake_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
@@ -54,7 +51,6 @@ class OffreScreen extends StatefulWidget {
 class _OffreScreenState extends State<OffreScreen> {
   final OffreController offreController = Get.find<OffreController>();
   final UserController userController = Get.find<UserController>();
-  final ChatController chatController = Get.find<ChatController>();
 
   final TextEditingController _searchController = TextEditingController();
 
@@ -1213,7 +1209,7 @@ class _OffreScreenState extends State<OffreScreen> {
         ),
         const SizedBox(width: 3),
         Text(
-          '${offre.candidats.length}',
+          '${offre.participantCount}',
           style: const TextStyle(
             fontSize: 12.5,
             color: AdColors.onSurfaceMuted,
@@ -1299,9 +1295,9 @@ class _OffreScreenState extends State<OffreScreen> {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
           AdButton(
-            onPressed: () => _showCandidats(context, offre),
+            onPressed: offre.participationUnavailable ? null : () => _showCandidats(context, offre),
             leading: Icons.group,
-            label: l10n.offreViewCandidatesButton,
+            label: offre.participationUnavailable ? l10n.opportunityListUnavailable : l10n.offreViewCandidatesButton,
             size: AdButtonSize.compact,
             expanded: false,
           ),
@@ -1360,6 +1356,9 @@ class _OffreScreenState extends State<OffreScreen> {
       );
     }
 
+    if (isPostulable && offre.participationUnavailable) {
+      return Text(l10n.opportunityListUnavailable);
+    }
     if (isPostulable) {
       final bool inscrit = offre.candidats.any(
         (c) => c.uid == currentUser?.uid,
@@ -1529,108 +1528,16 @@ class _OffreScreenState extends State<OffreScreen> {
       return;
     }
 
-    if (!current.allowMessages || !otherUser.allowMessages) {
-      AdFeedback.warning(
-        l10n.profileMessagingDisabledTitle,
-        !current.allowMessages
-            ? l10n.profileMessagingDisabledSenderMessage
-            : l10n.profileMessagingDisabledRecipientMessage,
-      );
-      return;
-    }
-
-    try {
-      final existingConversationId = await chatController
-          .findExistingConversationId(
-            currentUserId: current.uid,
-            otherUserId: otherUser.uid,
-          );
-
-      if (existingConversationId != null && existingConversationId.isNotEmpty) {
-        await Get.to(
-          () => ChatScreen(
-            conversationId: existingConversationId,
-            otherUser: otherUser,
-          ),
-        );
-        return;
-      }
-
-      final policy = await MessagingPolicyService().fetch();
-      if (!policy.canRequestProfileContact(
-        otherUser.uid,
-        senderUid: current.uid,
-        targetIsMinor: otherUser.isMinorProfile,
-        senderIsVerifiedRecruiter: current.isVerifiedRecruiter,
-      )) {
-        AdFeedback.info(
-          l10n.messagingMediatedTitle,
-          l10n.messagingMediatedMessage,
-        );
-        return;
-      }
-
-      final draft = await Get.bottomSheet<GuidedContactDraft>(
-        ContactIntakeSheet(
-          currentUser: current,
-          otherUser: otherUser,
-          context: ContactContext.offer(
-            offerId: offre.id,
-            title: offre.titre,
-            sourceLabel: resolvedSourceLabel,
-          ),
-        ),
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-      );
-
-      if (draft == null) {
-        return;
-      }
-
-      final result = await chatController.startGuidedConversation(
-        currentUser: current,
-        otherUser: otherUser,
-        context: draft.context,
-        contactReason: draft.reasonCode,
-        introMessage: draft.introMessage,
-      );
-
-      if (result.createdIntake) {
-        AdFeedback.info(
-          l10n.offreContactRecordedTitle,
-          l10n.offreContactRecordedMessage,
-        );
-      }
-
-      if (otherUser.isMinorProfile) return;
-
-      // Mediated: the conversation opened is with Adfoot Support, not with
-      // `otherUser` -- the "contact recorded" feedback above already told
-      // the requester their request was taken into account.
-      final partnerUid = result.conversationPartnerUid;
-      if (partnerUid != null && partnerUid != otherUser.uid) return;
-
-      final conversationId = result.conversationId.trim();
-      if (conversationId.isEmpty) {
-        AdFeedback.error(
-          l10n.profileActionErrorTitle,
-          l10n.selectUserConversationUnavailableMessage,
-        );
-        return;
-      }
-
-      await Get.to(
-        () => ChatScreen(conversationId: conversationId, otherUser: otherUser),
-      );
-    } on ChatFlowException catch (error) {
-      AdFeedback.error(l10n.profileActionErrorTitle, error.message);
-    } catch (_) {
-      AdFeedback.error(
-        l10n.profileActionErrorTitle,
-        l10n.selectUserStartConversationFailedMessage,
-      );
-    }
+    await ChatScreen.openSupport(
+      current,
+      l10n,
+      source: ContactContext.offer(
+        offerId: offre.id,
+        title: offre.titre,
+        sourceLabel: resolvedSourceLabel,
+      ),
+      protectedProfile: otherUser.isMinorProfile || otherUser.isManagedProfile,
+    );
   }
 
   void _showOfferDetails(
@@ -1800,7 +1707,7 @@ class _OffreScreenState extends State<OffreScreen> {
                       _buildDetailTile(
                         Icons.group_outlined,
                         l10n.offreApplicationsLabel,
-                        '${offre.candidats.length}',
+                        '${offre.participantCount}',
                       ),
                       _buildDetailTile(
                         Icons.remove_red_eye_outlined,

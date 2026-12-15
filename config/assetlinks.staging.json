@@ -1,0 +1,13 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "org.adfoot.app.staging",
+      "sha256_cert_fingerprints": [
+        "61:3A:F4:33:DA:A6:45:34:0C:60:D8:D5:BE:EF:7A:A0:A0:CD:33:E9:D9:2D:47:EE:56:9D:73:24:CC:51:BB:EE",
+        "89:C0:7B:F7:9D:78:4B:6E:01:1D:46:C7:95:97:18:A4:24:B0:92:4D:52:3F:AB:25:61:6C:08:08:DA:D8:9C:B7"
+      ]
+    }
+  }
+]

@@ -59,11 +59,14 @@ void main() {
     final repository =
         File('lib/services/users/user_repository.dart').readAsStringSync();
 
-    final save = repository.indexOf('Future<void> saveFcmToken(');
+    final save = repository.indexOf('Future<bool> saveFcmToken(');
     expect(save, isNonNegative);
     final body = repository.substring(save, save + 700);
 
     expect(body, contains('unawaited(_retryFcmTokenSave('));
+    expect(body, matches(RegExp(r'serial\)\);\s+return false;')));
+    final service = File('lib/services/notifications.dart').readAsStringSync();
+    expect(service, contains('return UserRepository().saveFcmToken(user.uid, token);'));
     expect(
       body,
       isNot(contains('await _retryFcmTokenSave(')),

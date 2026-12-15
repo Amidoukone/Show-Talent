@@ -8,7 +8,7 @@ import * as logger from "firebase-functions/logger";
 
 import {db} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
-import {videoSubjectUid} from "./profile_access_sync";
+import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
 
 const DEFAULT_SHARE_BASE_URL = "https://adfoot.org";
 const DEFAULT_ANDROID_PACKAGE_NAME = "org.adfoot.app";
@@ -242,24 +242,6 @@ function buildAndroidIntentUrl(
   return `intent://${target.host}${pathAndQuery}#Intent;scheme=https;package=${packageName};S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`;
 }
 
-async function resolveAuthor(uid: string): Promise<{name: string; role: string}> {
-  if (!uid) return {name: "", role: ""};
-
-  try {
-    const snap = await db.collection("users").doc(uid).get();
-    const data = snap.data() as Record<string, unknown> | undefined;
-    if (!data) return {name: "", role: ""};
-
-    return {
-      name: getFirstString(data, ["displayName", "nom", "nomClub"]),
-      role: getString(data, "role"),
-    };
-  } catch (error) {
-    logger.warn("video share author lookup failed", {uid, error});
-    return {name: "", role: ""};
-  }
-}
-
 async function buildViewModel(
   videoId: string,
   canonicalUrl: string,
@@ -274,14 +256,8 @@ async function buildViewModel(
   // Check the current owner as well as the materialized feed audience.
   const ownerUid = videoSubjectUid(data);
   if (!ownerUid || data.publicFeedVisible !== true) return null;
-  const owner = await db.collection("users").doc(ownerUid).get();
-  if (owner.data()?.isMinorProfile !== false ||
-    owner.data()?.authDisabled === true ||
-    owner.data()?.estActif === false ||
-    owner.data()?.profilePublic === false ||
-    (data.playerConsentRequired === true && data.playerConsentAt == null)) {
-    return null;
-  }
+  const owner = (await db.collection("users").doc(ownerUid).get()).data();
+  if (!owner || !publicVideoAudience(owner, data)) return null;
 
   const videoUrl = resolveVideoUrl(data);
   const playbackUrls = resolvePlaybackUrls(data);
@@ -291,7 +267,10 @@ async function buildViewModel(
   );
   const description = getFirstString(data, ["description", "songName", "title"]);
   const thumbnailUrl = getFirstString(data, ["thumbnail", "thumbnailUrl"]);
-  const author = await resolveAuthor(ownerUid);
+  const author = {
+    name: getFirstString(owner, ["displayName", "nom", "nomClub"]),
+    role: getString(owner, "role"),
+  };
   const primaryText = caption || description;
   const title = primaryText ?
     `${truncate(primaryText, 72)} | Adfoot` :
@@ -542,7 +521,7 @@ export const videoSharePage = onRequest(
         response,
         200,
         renderVideoPage(view),
-        "public, max-age=60, s-maxage=300",
+        "private, no-store",
         request.method === "HEAD"
       );
     } catch (error) {

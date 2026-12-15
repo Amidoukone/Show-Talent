@@ -31,7 +31,7 @@ process.env.FIREBASE_CONFIG = JSON.stringify({projectId, storageBucket: `${proje
 process.env.ENABLE_LEGACY_FOLLOW_FIELD_CLEANUP = 'false';
 const require = createRequire(import.meta.url);
 const {db} = require('../functions/lib/firebase.js');
-const {buildPublicProfileProjection, syncPublicProfile} = require('../functions/lib/public_profile_projection.js');
+const {buildPublicProfileProjection, projectionIsCurrent, syncPublicProfile} = require('../functions/lib/public_profile_projection.js');
 const {publicVideoAudience, videoSubjectUid} = require('../functions/lib/profile_access_sync.js');
 const {deriveBirthYearAndMinorStatus} = require('../functions/lib/user_search_fields.js');
 const migrationId = 'public_profiles_and_follows_v5';
@@ -51,24 +51,43 @@ if (apply) {
   }
 }
 
-const readCollection = async (name) => {
-  const snapshot = await db.collection(name).limit(5001).get();
+const readCollection = async (name, ...fields) => {
+  const query = db.collection(name).limit(5001);
+  const snapshot = await (fields.length ? query.select(...fields) : query).get();
   if (snapshot.size > 5000) throw new Error(`Candidate audit limit exceeded: ${name}`);
   return new Map(snapshot.docs.map((doc) => [doc.id, doc.data()]));
 };
-const [users, profiles, videos, conversations] = await Promise.all(
-  ['users', 'public_profiles', 'videos', 'conversations'].map(readCollection),
-);
+const [users, profiles, videos, conversations] = await Promise.all([
+  readCollection('users'), readCollection('public_profiles'),
+  readCollection('videos', 'uid', 'playerUid', 'publicFeedVisible', 'playerConsentRequired',
+    'playerConsentAt', 'playerConsentDecision'),
+  readCollection('conversations', 'utilisateurIds', 'readableBy', 'lastMessageDate'),
+]);
+// Batch private reads and discard the birth dates as soon as each batch is classified.
+const protectedProfiles = new Set();
+const ids = [...users.keys()];
+for (let offset = 0; offset < ids.length; offset += 100) {
+  const batch = ids.slice(offset, offset + 100);
+  const contacts = await db.getAll(...batch.map(uid => db.doc('users/' + uid + '/private/contact')),
+    {fieldMask: ['birthDate']});
+  for (const [index, contact] of contacts.entries()) {
+    const uid = batch[index];
+    const data = users.get(uid);
+    const birthDate = contact.data()?.birthDate;
+    const age = deriveBirthYearAndMinorStatus(birthDate);
+    if (age?.isMinor === true || (age == null && (birthDate != null ||
+        data.isMinorProfile === true || data.minorProtectionRequired === true))) protectedProfiles.add(uid);
+  }
+}
 const issues = {};
+const projectionDifferences = {};
 const note = (kind) => { issues[kind] = (issues[kind] ?? 0) + 1; };
 let reviewsReconciled = 0;
 for (const [uid, data] of users) {
-  const contact = (await db.collection('users').doc(uid).collection('private').doc('contact').get()).data();
-  const age = deriveBirthYearAndMinorStatus(contact?.birthDate);
-  const isMinor = age?.isMinor === true || (age == null &&
-    (contact?.birthDate != null || data.isMinorProfile === true || data.minorProtectionRequired === true));
+  const isMinor = protectedProfiles.has(uid);
   if (data.isMinorProfile !== isMinor) note('ageMarker');
-  const projectionMatches = isDeepStrictEqual(profiles.get(uid) ?? null, buildPublicProfileProjection(uid, data, isMinor));
+  const expected = buildPublicProfileProjection(uid, data, isMinor);
+  const projectionMatches = projectionIsCurrent(profiles.get(uid), expected);
   const needsQueue = !isMinor && data.profileSubmissionRequired === true && data.profileSubmittedAt != null &&
     data.profileVerified !== true && (!data.profileVerificationStatus || data.profileVerificationStatus === 'unverified') &&
     !data.profileVerificationUpdatedAt;
@@ -77,7 +96,22 @@ for (const [uid, data] of users) {
     await syncPublicProfile(uid);
     reviewsReconciled++;
   } else {
-    if (!projectionMatches) note('projection');
+    if (!projectionMatches) {
+      if (!profiles.has(uid)) note(expected?.profileState === 'withheld' ? 'missingWithheld' : 'missingPublished');
+      else if (!expected) note('unexpectedProjection');
+      else {
+        note('projectionContent');
+        const stored = profiles.get(uid);
+        const fields = new Set([...Object.keys(stored), ...Object.keys(expected), 'updatedAt']);
+        for (const key of fields) {
+          if (key === 'updatedAt' && projectionIsCurrent({updatedAt: stored[key]}, {})) continue;
+          if (key !== 'updatedAt' && isDeepStrictEqual(stored[key], expected[key])) continue;
+          const kind = !Object.hasOwn(stored, key) ? 'missing' : !Object.hasOwn(expected, key) ? 'extra' : 'changed';
+          const label = kind + '.' + (Object.hasOwn(expected, key) || key === 'updatedAt' ? key : 'unexpectedField');
+          projectionDifferences[label] = (projectionDifferences[label] ?? 0) + 1;
+        }
+      }
+    }
     if (needsQueue) note('reviewQueue');
   }
   if (data.minorMediaPurgePending === true) note('pendingMediaPurge');
@@ -97,6 +131,6 @@ for (const data of conversations.values()) {
 const migration = (await db.collection('migration_state').doc(migrationId).get()).data();
 console.log(JSON.stringify({projectId, mode: reconcileReviews ? 'reconcile-reviews' : apply ? 'apply-and-verify' : 'read-only', reviewsReconciled,
   counts: {users: users.size, profiles: profiles.size, videos: videos.size, conversations: conversations.size},
-  migrationId, migrationComplete: migration?.completed === true, issues}, null, 2));
+  migrationId, migrationComplete: migration?.completed === true, issues, projectionDifferences}, null, 2));
 if (Object.keys(issues).length || migration?.completed !== true) process.exitCode = 1;
 await db.terminate();

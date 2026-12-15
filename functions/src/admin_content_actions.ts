@@ -2,6 +2,8 @@
 /* eslint-disable max-len */
 /* eslint-disable require-jsdoc */
 
+import {accountUnavailable, unpublishedManagedPlayer} from "./account_access";
+import {videoObjectPaths} from "./storage_download_url";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
@@ -12,10 +14,12 @@ import {
   getString,
 } from "./admin_account_support";
 import {normalizeNotificationText} from "./notification_text";
-import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
+import {
+  publicVideoAudience, videoConsentGranted, videoSubjectUid,
+} from "./profile_access_sync";
 import {
   APNS_ALERT_OPTIONS,
-  getUserPushToken,
+  getUserPushTokens,
   reportPushSendFailure,
 } from "./push_delivery";
 
@@ -165,33 +169,6 @@ function getNestedString(data: unknown, path: string): string {
   return typeof current === "string" ? current.trim() : "";
 }
 
-function extractStoragePathFromUrl(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) return null;
-
-  if (trimmed.startsWith("gs://")) {
-    const withoutPrefix = trimmed.slice(5);
-    const slashIndex = withoutPrefix.indexOf("/");
-    if (slashIndex > 0 && slashIndex < withoutPrefix.length - 1) {
-      return withoutPrefix.slice(slashIndex + 1);
-    }
-    return null;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    const marker = "/o/";
-    const markerIndex = parsed.pathname.indexOf(marker);
-    if (markerIndex >= 0) {
-      return decodeURIComponent(parsed.pathname.slice(markerIndex + marker.length));
-    }
-  } catch (_) {
-    return null;
-  }
-
-  return null;
-}
-
 function extractOwnedBucketStoragePath(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
@@ -273,82 +250,6 @@ function collectEventStoragePaths(
   return [...paths];
 }
 
-function addVideoStoragePath(
-  value: unknown,
-  out: Set<string>,
-  videoId: string,
-): void {
-  if (typeof value !== "string") return;
-  const trimmed = value.trim();
-  if (!trimmed) return;
-
-  const path = trimmed.includes("://") ?
-    extractStoragePathFromUrl(trimmed) :
-    trimmed.replace(/^\/+/, "");
-
-  if (!path || path.includes("..") || !path.includes(videoId)) {
-    return;
-  }
-
-  if (
-    path.startsWith("videos/") ||
-    path.startsWith("thumbnails/") ||
-    path.startsWith("mp4/")
-  ) {
-    out.add(path);
-  }
-}
-
-function addVideoSourceStoragePath(
-  value: unknown,
-  out: Set<string>,
-  videoId: string,
-): void {
-  const source = asRecord(value);
-  if (!source) return;
-  addVideoStoragePath(source["path"], out, videoId);
-  addVideoStoragePath(source["url"], out, videoId);
-  addVideoStoragePath(source["videoUrl"], out, videoId);
-}
-
-function collectVideoStoragePaths(
-  videoId: string,
-  data: Record<string, unknown>,
-): string[] {
-  const paths = new Set<string>([
-    `videos/${videoId}.mp4`,
-    `thumbnails/thumbnail_${videoId}.jpg`,
-    `thumbnails/thumbnail_${videoId}.jpeg`,
-    `thumbnails/thumbnail_${videoId}.png`,
-  ]);
-
-  addVideoStoragePath(data["storagePath"], paths, videoId);
-  addVideoStoragePath(data["thumbnailPath"], paths, videoId);
-  addVideoStoragePath(data["videoUrl"], paths, videoId);
-  addVideoStoragePath(data["thumbnail"], paths, videoId);
-  addVideoStoragePath(data["thumbnailUrl"], paths, videoId);
-
-  if (Array.isArray(data["sources"])) {
-    for (const source of data["sources"]) {
-      addVideoSourceStoragePath(source, paths, videoId);
-    }
-  }
-
-  const playback = asRecord(data["playback"]);
-  if (playback) {
-    addVideoSourceStoragePath(playback["sourceAsset"], paths, videoId);
-    addVideoSourceStoragePath(playback["fallback"], paths, videoId);
-
-    if (Array.isArray(playback["sources"])) {
-      for (const source of playback["sources"]) {
-        addVideoSourceStoragePath(source, paths, videoId);
-      }
-    }
-  }
-
-  return [...paths];
-}
-
 async function deleteStoragePaths(
   paths: readonly string[],
   context: {
@@ -363,12 +264,9 @@ async function deleteStoragePaths(
       await storage.bucket().file(path).delete();
       deletedPaths.push(path);
     } catch (error) {
-      logger.warn("admin content asset deletion skipped", {
-        collectionName: context.collectionName,
-        contentId: context.contentId,
-        path,
-        error,
-      });
+      if (Number((error as {code?: unknown}).code) === 404) continue;
+      logger.error("admin content asset deletion failed", {...context, path, error});
+      throw new HttpsError("unavailable", "Suppression incomplete. Reessayez pour terminer.");
     }
   }
 
@@ -665,20 +563,19 @@ async function notifyVideoOwner(params: {
     decision: params.decision,
   };
 
-  let token = "";
   try {
     const userSnap = await db.collection("users").doc(params.ownerUid).get();
     if (!userSnap.exists) {
       logger.warn("video moderation notification skipped: owner gone", logContext);
       return "owner_missing";
     }
-    if (userSnap.data()?.authDisabled === true) {
+    if (accountUnavailable(userSnap.data())) {
       logger.info("video moderation notification skipped: owner disabled", logContext);
       return "owner_missing";
     }
 
-    token = await getUserPushToken(params.ownerUid);
-    if (!token) {
+    const tokens = await getUserPushTokens(params.ownerUid);
+    if (!tokens.length) {
       // `error`, not `warn`: this is a player who will never learn that the
       // video they are waiting on went live, and the admin screen said the
       // approval succeeded.
@@ -690,8 +587,8 @@ async function notifyVideoOwner(params: {
       return "token_missing";
     }
 
-    await messaging.send({
-      token,
+    const response = await messaging.sendEachForMulticast({
+      tokens,
       notification: {
         title: normalizeNotificationText(params.title, 120),
         body: normalizeNotificationText(params.body, 300),
@@ -711,26 +608,17 @@ async function notifyVideoOwner(params: {
       apns: APNS_ALERT_OPTIONS,
     });
 
+    const failures = await Promise.all(response.responses.map((result, i) =>
+      result.success ? null : reportPushSendFailure({error: result.error, uid: params.ownerUid,
+        token: tokens[i], reason: "video_moderation"})));
+    if (!response.successCount) {
+      if (failures.every((kind) => kind === "token_unregistered")) return "token_unregistered";
+      if (failures.includes("apns_credential")) return "apns_credential";
+      return "send_failed";
+    }
     logger.info("video moderation notification sent", logContext);
     return "sent";
   } catch (sendError) {
-    // A dead token is not a transient failure: left in place it makes every
-    // future notification to this author fail silently, forever. Clearing it
-    // lets the next sign-in re-register a live one. A missing APNs credential
-    // is not transient either, and is not repaired here at all -- it is
-    // named so it stops being mistaken for one.
-    const kind = token ?
-      await reportPushSendFailure({
-        error: sendError,
-        uid: params.ownerUid,
-        token,
-        reason: "video_moderation",
-      }) :
-      "other";
-
-    if (kind === "token_unregistered") return "token_unregistered";
-    if (kind === "apns_credential") return "apns_credential";
-
     logger.error("video moderation notification failed", {
       ...logContext,
       error: sendError,
@@ -794,7 +682,7 @@ async function rejectVideoWithAdminRights(params: {
 
   const videoData = videoSnap.data() ?? {};
   const ownerUid = getString(videoData, "uid");
-  const assetPaths = collectVideoStoragePaths(params.videoId, videoData);
+  const assetPaths = await videoObjectPaths(params.videoId);
   const deletedAssetPaths = await deleteStoragePaths(assetPaths, {
     collectionName: "videos",
     contentId: params.videoId,
@@ -924,8 +812,7 @@ export const adminSetVideoStatus = onCall(
       // lui demander de consentir a son propre geste serait absurde.
       if (
         status === "approved" &&
-        videoData.playerConsentRequired === true &&
-        videoData.playerConsentAt == null
+        !videoConsentGranted(videoData)
       ) {
         throw new HttpsError(
           "failed-precondition",
@@ -950,14 +837,13 @@ export const adminSetVideoStatus = onCall(
           db.collection("users").doc(subjectUid),
         ) : null;
         if (status === "approved") {
-          if (current.optimized !== true ||
-            (current.playerConsentRequired === true &&
-              current.playerConsentAt == null)) {
+          if (current.optimized !== true || !videoConsentGranted(current)) {
             throw new HttpsError("failed-precondition",
               "La video doit etre optimisee et acceptee par le joueur.");
           }
           const profile = subject?.data();
-          if (!profile || profile.authDisabled === true ||
+          if (!profile || accountUnavailable(profile) ||
+            unpublishedManagedPlayer(profile) ||
             profile.estActif === false || profile.profilePublic === false ||
             (profile.isMinorProfile !== false &&
               (profile.minorProfileApproved !== true ||
@@ -1139,8 +1025,7 @@ export const adminDeleteVideo = onCall(
         };
       }
 
-      const videoData = videoSnap.data() ?? {};
-      const assetPaths = collectVideoStoragePaths(videoId, videoData);
+      const assetPaths = await videoObjectPaths(videoId);
       const deletedAssetPaths = await deleteStoragePaths(assetPaths, {
         collectionName: "videos",
         contentId: videoId,

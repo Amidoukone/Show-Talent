@@ -5,10 +5,40 @@ import test from 'node:test';
 const require = createRequire(import.meta.url);
 const {
   buildPublicProfileProjection,
+  projectionIsCurrent,
   publicProfileChanged,
   requiresMinorProtection,
   shouldGrandfatherSubmission,
 } = require('../../functions/lib/public_profile_projection.js');
+
+test('projection comparison accepts only a server timestamp as extra metadata', () => {
+  const {Timestamp} = createRequire(require.resolve('../../functions/lib/firebase.js'))('firebase-admin/firestore');
+  const expected = {uid: 'p', profileState: 'published', stats: {goals: 2}};
+  const stored = {...expected, updatedAt: Timestamp.now()};
+  assert.equal(projectionIsCurrent(stored, expected), true);
+  assert.equal(projectionIsCurrent({...stored, email: 'private'}, expected), false);
+  assert.equal(projectionIsCurrent({...stored, stats: {goals: 3}}, expected), false);
+  assert.equal(projectionIsCurrent({...stored, updatedAt: 'invalid'}, expected), false);
+  assert.equal(projectionIsCurrent(undefined, null), true);
+  assert.equal(projectionIsCurrent(undefined, expected), false);
+  assert.equal(projectionIsCurrent(stored, null), false);
+});
+
+test('a historical migration cannot submit a managed or archived player', () => {
+  for (const flags of [{isManagedProfile: true}, {managedPlayerArchived: true}]) {
+    assert.equal(shouldGrandfatherSubmission(flags, new Date()), false);
+    assert.equal(buildPublicProfileProjection('p', {...flags, profileVerified: true}), null);
+  }
+});
+
+test('erasure takes precedence over prior publication and approval', () => {
+  for (const minor of [false, true]) {
+    const player = {role: 'joueur', nom: 'Test', profilePublic: true,
+      profileVerified: true, minorProfileApproved: minor, profileSubmittedAt: new Date()};
+    assert.equal(buildPublicProfileProjection('p', player, minor).profileState, 'published');
+    assert.equal(buildPublicProfileProjection('p', {...player, accountErasurePending: true}, minor), null);
+  }
+});
 
 test('minor birth dates cannot produce any public directory projection', () => {
   const profile = {

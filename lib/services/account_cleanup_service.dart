@@ -116,11 +116,19 @@ class AccountCleanupService {
     // must not turn a completed deletion into an error.
     try {
       await NotificationService.clearCurrentUserToken(clearServer: false);
-    } catch (_) {}
+    } catch (error) {
+      AppLogger.warning(
+        'Post-deletion notification cleanup failed (${error.runtimeType})',
+        source: 'account/cleanup_push',
+      );
+    }
     try {
       await _auth.signOut();
     } catch (error) {
-      AppLogger.debug('AccountCleanup post-deletion signOut error: $error');
+      AppLogger.error(
+        'Post-deletion sign-out failed (${error.runtimeType})',
+        source: 'account/cleanup_auth',
+      );
     }
     try {
       if (Get.isRegistered<UserController>()) {
@@ -128,7 +136,12 @@ class AccountCleanupService {
       } else {
         EmailLinkHandler.resetForNewSession();
       }
-    } catch (_) {}
+    } catch (error) {
+      AppLogger.error(
+        'Post-deletion session cleanup failed (${error.runtimeType})',
+        source: 'account/cleanup_session',
+      );
+    }
     if (deletionPending) {
       throw AccountCleanupException(
         message: 'settingsAccountDeletionPendingMessage'.tr,

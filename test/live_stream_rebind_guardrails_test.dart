@@ -85,13 +85,17 @@ void main() {
     });
   });
 
-  // Meme forme, meme manque : ces deux flux relachent leur handle mais
-  // n'ont pas de rebranchement. Documente ici pour que la dette soit visible
-  // plutot que de se redecouvrir dans les journaux de production.
+  test('les offres bornent les reprises et contrôlent la session', () {
+    final source = read('lib/controller/offre_controller.dart');
+    expect(source, contains('unawaited(_scheduleRebind());'));
+    expect(source, contains('if (_retryCount >= 3) return;'));
+    expect(source, contains('_current(generation)'));
+  });
+
+  // Le flux de conversation conserve sa propre stratégie de récupération.
   group('la meme dette, ailleurs', () {
     const pending = <String, String>{
       'lib/controller/chat_controller.dart': 'chat/conversation_watch',
-      'lib/controller/offre_controller.dart': 'offres/watch',
     };
 
     test('les flux encore sans rebranchement sont nommes', () {

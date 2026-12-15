@@ -28,7 +28,6 @@ import {
   resolveThumbnailDownloadUrl,
 } from "./storage_download_url";
 import {REGION} from "./function_runtime";
-import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
 import {
   createUploadSession,
   finalizeUpload,
@@ -1005,13 +1004,8 @@ export const optimizeMp4Video = onObjectFinalized(
       console.log("⬆️ Upload optimisé…");
       const currentVideoData = (await videoRef.get()).data();
       if (!optimizationCanProceed(currentVideoData, optimizationContext)) return null;
-      const subjectUid = videoSubjectUid(currentVideoData);
-      const subjectSnap = subjectUid ?
-        await db.collection("users").doc(subjectUid).get() : null;
-      const videoCacheControl = subjectSnap?.exists &&
-        publicVideoAudience(subjectSnap.data(), currentVideoData ?? {}) ?
-        "public,max-age=86400" :
-        "private, no-store";
+      // Consent can change after publication. Shared caches cannot revoke a stored response.
+      const videoCacheControl = "private, no-store";
       const [uploaded] = await bucket.upload(optimizedFile, {
         destination: filePath,
         preconditionOpts: {ifGenerationMatch: sourceGeneration},
@@ -1326,6 +1320,7 @@ export {
   enrollClubPlayer,
   proposeClubLink,
   confirmClubLink,
+  confirmedSquadName,
   contestClubLink,
   endClubLink,
   // Une video deposee par un club ne vaut pas consentement du joueur : il
@@ -1367,3 +1362,9 @@ export {syncVideoAudience} from "./profile_access_sync";
 /* -------------------------------------------------------------------------- */
 
 export {createUploadSession, finalizeUpload, requestThumbnailUploadUrl};
+
+export {revokeRestrictedVideoLinks} from "./video_media_revocation";
+export {
+  opportunityParticipation, cleanupOfferRelations, cleanupEventRelations,
+  migrateNewOfferRelations, migrateNewEventRelations, migrateExistingOpportunityRelations,
+} from "./opportunity_participation";

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {mock} from 'node:test';
 import {createRequire} from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -17,7 +18,12 @@ export async function checkManagedPlayers(check) {
     throw new Error('Emulator required');
   }
 
-  const {db} = require('../../functions/lib/firebase.js');
+  const {db, storage, auth} = require('../../functions/lib/firebase.js');
+  const {changeManagedAccountRole, withdrawManagedMinorConsent, updateManagedAccountProfile} =
+    require('../../functions/lib/admin_account_actions.js');
+  const {refreshUserSearchFields} = require('../../functions/lib/user_search_fields.js');
+  const {syncPublicProfile} = require('../../functions/lib/public_profile_projection.js');
+  const {createUploadSession} = require('../../functions/lib/upload_session.js');
   const {
     declareManagedPlayer,
     submitManagedPlayerDeclaration,
@@ -75,15 +81,35 @@ export async function checkManagedPlayers(check) {
 
   let adultUid;
   let adultDeclarationId;
+  const upload = () => createUploadSession.run({
+    auth: {uid: CLUB, token: {email_verified: true}},
+    data: {playerUid: adultUid, fileSizeBytes: 120, contentType: 'video/mp4'},
+  });
+  await check('poste et nationalité valides sont obligatoires', 'allow', async () => {
+    for (const facts of [{}, {positionCodes: ['ST']}, {positionCodes: ['???'], nationalities: ['ML']}]) {
+      await assert.rejects(declareManagedPlayer.run(declareRequest(CLUB, adultBirthDate, facts)),
+        {code: 'invalid-argument'});
+    }
+  });
   await check('une structure habilitee declare un joueur gere adulte', 'allow', async () => {
-    const result = await declareManagedPlayer.run(declareRequest(CLUB, adultBirthDate));
+    const request = declareRequest(CLUB, adultBirthDate);
+    request.data.requestId = 'same-form-after-timeout';
+    const result = await declareManagedPlayer.run(request);
+    const retry = await declareManagedPlayer.run(request);
+    assert.deepEqual(retry.data, result.data);
+    await assert.rejects(declareManagedPlayer.run({
+      ...request, data: {...request.data, birthDate: minorBirthDate},
+    }), {code: 'already-exists'});
     adultUid = result.data.managedPlayerUid;
     adultDeclarationId = result.data.declarationId;
     assert.equal(result.data.status, 'pending_review');
 
     const player = await db.collection('users').doc(adultUid).get();
     assert.equal(player.get('isManagedProfile'), true);
+    assert.equal(player.get('followersList'), undefined);
+    assert.equal(player.get('followingsList'), undefined);
     assert.equal(player.get('managedByClubUid'), CLUB);
+    assert.equal(player.get('currentClubName'), 'Academie Integration');
     assert.equal(player.get('createdByAdmin'), true);
     assert.equal(player.get('isMinorProfile'), false);
     assert.equal(player.get('profileSubmittedAt') ?? null, null);
@@ -93,6 +119,48 @@ export async function checkManagedPlayers(check) {
       .doc(adultDeclarationId).get();
     assert.equal(declaration.get('status'), 'pending_review');
     assert.deepEqual(declaration.get('declaredFacts').positionCodes, ['ST']);
+    await syncPublicProfile(adultUid);
+    assert.equal((await db.doc('public_profiles/' + adultUid).get()).exists, false);
+    await assert.rejects(upload(), {code: 'failed-precondition'});
+  });
+
+  await check('un changement de rôle ne peut pas détacher un effectif actif', 'allow', async () => {
+    const stub = mock.method(auth, 'getUser', async () => {
+      throw Object.assign(new Error('No Auth record'), {code: 'auth/user-not-found'});
+    });
+    try {
+      for (const uid of [CLUB, adultUid]) {
+        await assert.rejects(changeManagedAccountRole.run({
+          auth: {uid: 'admin_operator_1', token: {admin: true}},
+          data: {uid, newRole: 'fan'},
+        }), {code: 'failed-precondition'});
+      }
+    } finally { stub.mock.restore(); }
+  });
+
+  await check('une suspension interrompt aussi les corrections en cours', 'allow', async () => {
+    await db.doc('users/' + CLUB).update({authDisabled: true});
+    try {
+      await assert.rejects(submitManagedPlayerDeclaration.run({
+        auth: {uid: CLUB, token: {}},
+        data: {playerUid: adultUid, replacesDeclarationId: adultDeclarationId,
+          declaredFacts: {positionCodes: ['AM'], nationalities: ['ML']}},
+      }), {code: 'permission-denied'});
+      assert.equal((await db.doc('managed_player_declarations/' + adultDeclarationId).get()).get('status'), 'pending_review');
+    } finally { await db.doc('users/' + CLUB).update({authDisabled: false}); }
+  });
+
+  await check('une ancienne fiche incomplète doit être corrigée avant validation', 'allow', async () => {
+    await db.doc('managed_player_declarations/' + adultDeclarationId).update({declaredFacts: {}});
+    await assert.rejects(reviewManagedPlayerDeclaration.run({
+      auth: {uid: 'admin_operator_1', token: {admin: true}},
+      data: {declarationId: adultDeclarationId, decision: 'approve'},
+    }), {code: 'failed-precondition'});
+    await assert.rejects(submitManagedPlayerDeclaration.run({
+      auth: {uid: CLUB, token: {}},
+      data: {playerUid: adultUid, replacesDeclarationId: adultDeclarationId,
+        declaredFacts: {positionCodes: ['AM']}},
+    }), {code: 'invalid-argument'});
   });
 
   // 'allow' avec l'erreur verifiee a la main : assertFails n'accepte qu'un
@@ -134,6 +202,30 @@ export async function checkManagedPlayers(check) {
     assert.equal(result.data.status, 'pending_review');
   });
 
+  await check('une correction en attente invalide la revue précédente', 'allow', async () => {
+    const previous = adultDeclarationId;
+    const correction = {
+      auth: {uid: CLUB, token: {}},
+      data: {playerUid: adultUid, replacesDeclarationId: previous, requestId: 'same-correction-after-timeout',
+        declaredFacts: {positionCodes: ['AM'], nationalities: ['ML'], heightCm: 180}},
+    };
+    const result = await submitManagedPlayerDeclaration.run(correction);
+    adultDeclarationId = result.data.declarationId;
+    assert.notEqual(adultDeclarationId, previous);
+    assert.equal((await db.doc('managed_player_declarations/' + previous).get()).get('status'), 'withdrawn');
+    assert.deepEqual((await submitManagedPlayerDeclaration.run(correction)).data, result.data);
+    await assert.rejects(submitManagedPlayerDeclaration.run({
+      ...correction, data: {...correction.data, declaredFacts: {...correction.data.declaredFacts, heightCm: 190}},
+    }), {code: 'already-exists'});
+    await assert.rejects(submitManagedPlayerDeclaration.run({
+      ...correction, data: {...correction.data, requestId: 'another-independent-edit'},
+    }), {code: 'failed-precondition'});
+    await assert.rejects(reviewManagedPlayerDeclaration.run({
+      auth: {uid: 'admin_operator_1', token: {admin: true}},
+      data: {declarationId: previous, decision: 'approve'},
+    }), {code: 'failed-precondition'});
+  });
+
   await check(
     'une structure tierce ne corrige pas un joueur qu elle ne gere pas',
     'deny',
@@ -155,16 +247,59 @@ export async function checkManagedPlayers(check) {
       assert.deepEqual(player.get('positionCodes'), ['AM']);
       assert.equal(player.get('profileSubmissionRequired'), false);
       assert.ok(player.get('profileSubmittedAt') != null);
+      assert.equal(player.get('currentClubName'), 'Academie Integration');
       assert.equal(player.get('profileVerificationStatus'), 'unverified');
+      await refreshUserSearchFields(adultUid);
+      await syncPublicProfile(adultUid);
+      const published = await db.doc('public_profiles/' + adultUid).get();
+      assert.equal(published.get('isSearchable'), true);
+      assert.equal(published.get('birthYear'), 1999);
+      assert.equal(published.get('birthDate'), undefined);
     },
   );
+
+  await check('une correction approuvée retire le badge sans masquer le joueur', 'allow', async () => {
+    await db.doc('users/' + adultUid).update({
+      profileVerified: true, profileVerificationStatus: 'verified',
+      profileVerifiedBy: 'admin_operator_1', profileVerifiedAt: new Date(),
+    });
+    const correction = await submitManagedPlayerDeclaration.run({
+      auth: {uid: CLUB, token: {}},
+      data: {playerUid: adultUid, declaredFacts: {
+        positionCodes: ['AM'], nationalities: ['ML'], currentClubLevel: 'academy',
+      }},
+    });
+    await reviewManagedPlayerDeclaration.run({
+      auth: {uid: 'admin_operator_1', token: {admin: true}},
+      data: {declarationId: correction.data.declarationId, decision: 'approve'},
+    });
+    await syncPublicProfile(adultUid);
+    const published = await db.doc('public_profiles/' + adultUid).get();
+    assert.equal(published.get('profileState'), 'published');
+    assert.equal(published.get('currentClubLevel'), 'academy');
+    assert.equal(published.get('profileVerified'), false);
+    assert.equal(published.get('isSearchable'), true);
+  });
+
+  await check('le club peut réserver une vidéo pour son joueur validé', 'allow', async () => {
+    const stub = mock.method(storage, 'bucket', () => ({
+      file: () => ({createResumableUpload: async () => ['https://example.invalid/upload']}),
+    }));
+    try {
+      const session = await upload();
+      const video = await db.doc('videos/' + session.sessionId).get();
+      assert.equal(video.get('uid'), CLUB);
+      assert.equal(video.get('playerUid'), adultUid);
+      assert.equal(video.get('playerConsentRequired'), undefined);
+    } finally { stub.mock.restore(); }
+  });
 
   // Reproduit le bug trouve a la relecture : sans readProfileAccess /
   // writeProfileAccess dans archiveManagedPlayer, une video deja publiee
   // restait visible indefiniment, rien d'autre ne la retouchant jamais une
   // fois le profil de son sujet desactive.
   await db.collection('videos').doc('integration-managed-video-1').set({
-    uid: adultUid, playerUid: adultUid, status: 'ready',
+    uid: CLUB, playerUid: adultUid, status: 'ready',
     publicFeedVisible: true,
   });
 
@@ -177,6 +312,19 @@ export async function checkManagedPlayers(check) {
     assert.equal(player.get('managedPlayerArchived'), true);
     assert.equal(player.get('authDisabled'), true);
     assert.equal(player.get('estActif'), false);
+    assert.equal(player.get('isSearchable'), false);
+    assert.equal((await db.doc('public_profiles/' + adultUid).get()).exists, false);
+    await syncPublicProfile(adultUid);
+    assert.equal((await db.doc('public_profiles/' + adultUid).get()).exists, false);
+    const legacy = db.doc('public_profiles/' + adultUid);
+    await legacy.set({uid: adultUid, profileState: 'withheld', profileWithholdReason: 'account_disabled'});
+    await archiveManagedPlayer.run({
+      auth: {uid: CLUB, token: {}}, data: {playerUid: adultUid},
+    });
+    assert.equal((await legacy.get()).exists, false);
+    const archived = await db.doc('users/' + adultUid).get();
+    assert.deepEqual(archived.get('managedPlayerArchivedAt'), player.get('managedPlayerArchivedAt'));
+    await assert.rejects(upload(), {code: 'permission-denied'});
 
     const video = await db.collection('videos')
       .doc('integration-managed-video-1').get();
@@ -194,7 +342,7 @@ export async function checkManagedPlayers(check) {
   let minorDeclarationId;
   await check('une structure declare un joueur gere mineur', 'allow', async () => {
     const result = await declareManagedPlayer.run(
-      declareRequest(OTHER_CLUB, minorBirthDate, {positionCodes: ['GK']}));
+      declareRequest(OTHER_CLUB, minorBirthDate, {positionCodes: ['GK'], nationalities: ['ML']}));
     minorUid = result.data.managedPlayerUid;
     minorDeclarationId = result.data.declarationId;
     const player = await db.collection('users').doc(minorUid).get();
@@ -243,4 +391,41 @@ export async function checkManagedPlayers(check) {
       assert.equal(consent.get('recordedByAdminUid'), 'admin_operator_1');
     },
   );
+  await check('un retrait parental bloque aussi une correction déjà ouverte', 'allow', async () => {
+    const admin = {uid: 'admin_operator_1', token: {admin: true}};
+    const guardianConsent = {
+      guardianName: 'Parent Test', relationship: 'parent', method: 'written_confirmation',
+      evidenceReference: 'DOC-456', mediaAllowed: true, confirmed: true,
+    };
+    const correction = await submitManagedPlayerDeclaration.run({
+      auth: {uid: OTHER_CLUB, token: {}},
+      data: {playerUid: minorUid, declaredFacts: {positionCodes: ['AM'], nationalities: ['ML']}},
+    });
+    const approve = () => reviewManagedPlayerDeclaration.run({
+      auth: admin, data: {declarationId: correction.data.declarationId, decision: 'approve', guardianConsent},
+    });
+    const card = db.doc('managed_player_declarations/' + minorDeclarationId);
+    const player = db.doc('users/' + minorUid);
+    const missingAuth = mock.method(auth, 'getUser', async () => {
+      throw Object.assign(new Error('No Auth record'), {code: 'auth/user-not-found'});
+    });
+    const bucket = mock.method(storage, 'bucket', () => ({
+      name: 'demo-adfoot.appspot.com', getFiles: async () => [[]],
+      file: () => ({delete: async () => {}}),
+    }));
+    try {
+      await withdrawManagedMinorConsent.run({auth: admin, data: {uid: minorUid}});
+      assert.equal((await card.get()).get('mediaAllowed'), false);
+      await assert.rejects(approve(), {code: 'failed-precondition'});
+      assert.equal((await player.get()).get('minorProfileApproved'), false);
+      await updateManagedAccountProfile.run({auth: admin, data: {uid: minorUid, patch: {guardianConsent}}});
+      assert.equal((await card.get()).get('mediaAllowed'), true);
+      await player.update({authDisabled: true, authDisabledBy: admin.uid});
+      await assert.rejects(approve(), {code: 'failed-precondition'});
+      assert.equal((await player.get()).get('authDisabled'), true);
+    } finally {
+      missingAuth.mock.restore();
+      bucket.mock.restore();
+    }
+  });
 }

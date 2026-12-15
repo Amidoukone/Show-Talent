@@ -28,11 +28,12 @@
  * politique globale.
  */
 
+import {accountUnavailable} from "./account_access";
 import {HttpsError} from "firebase-functions/v2/https";
 
 import {db} from "./firebase";
 import {resolveCallableAuth} from "./callable_auth";
-import {normalizeRole} from "./admin_account_support";
+import {isActiveAdminProfile, normalizeRole} from "./admin_account_support";
 
 /** Collection des rattachements club-joueur. */
 export const CLUB_LINKS_COLLECTION = "player_club_links";
@@ -219,17 +220,17 @@ export async function assertEnrollerCaller(
 ): Promise<EnrollerContext> {
   const {uid, token} = await resolveCallableAuth(request);
 
-  if (hasAdminClaim(token as Record<string, unknown> | null)) {
+  const snapshot = await db.collection("users").doc(uid).get();
+  if (hasAdminClaim(token) && isActiveAdminProfile(snapshot.data())) {
     return {uid, isAdmin: true, clubUid: null, enrollment: null};
   }
 
-  const snapshot = await db.collection("users").doc(uid).get();
   if (!snapshot.exists) {
     throw new HttpsError("permission-denied", "Compte introuvable.");
   }
 
   const userData = snapshot.data() ?? {};
-  if (userData["authDisabled"] === true) {
+  if (accountUnavailable(userData)) {
     throw new HttpsError("permission-denied", "Compte inactif.");
   }
 

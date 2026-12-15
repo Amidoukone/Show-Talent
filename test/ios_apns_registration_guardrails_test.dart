@@ -41,11 +41,12 @@ void main() {
       );
     });
 
-    test('il est appele apres l\'enregistrement des plugins', () {
-      final register = appDelegate.indexOf('GeneratedPluginRegistrant.register');
-      final apns = appDelegate.indexOf('registerForRemoteNotifications()');
-      expect(register, isNonNegative);
-      expect(apns, greaterThan(register));
+    test('les plugins sont inscrits sur le moteur Flutter implicite', () {
+      final hook = appDelegate.split('func didInitializeImplicitFlutterEngine(');
+      expect(hook, hasLength(2));
+      expect(hook.last, contains(
+        'GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)',
+      ));
     });
 
     test('il est differe d\'un tour de boucle', () {

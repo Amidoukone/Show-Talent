@@ -234,6 +234,27 @@ async function listTtlStates(projectId, accessToken) {
   return states;
 }
 
+// Single-field collection-group indexes are returned by fields.get, not by
+// the composite index list. Account erasure depends on both receipt fields.
+export async function checkGroupFields(overrides, getField) {
+  const problems = [];
+  for (const {collectionGroup, fieldPath, indexes = []} of overrides) {
+    const required = indexes.filter((item) => item.queryScope === 'COLLECTION_GROUP');
+    if (!required.length) continue;
+    const field = await getField(collectionGroup, fieldPath);
+    for (const item of required) {
+      const found = (field.indexConfig?.indexes ?? []).find((index) =>
+        index.queryScope === item.queryScope &&
+        index.fields?.some((entry) => entry.fieldPath === fieldPath &&
+          entry.order === item.order && entry.arrayConfig === item.arrayConfig));
+      if (found?.state !== 'READY') {
+        problems.push(`${collectionGroup}/${fieldPath} (${found?.state ?? 'ABSENT'})`);
+      }
+    }
+  }
+  return problems;
+}
+
 async function main() {
   if (typeof fetch !== 'function') {
     throw new Error('This script requires Node.js 18+ with global fetch.');
@@ -259,6 +280,13 @@ async function main() {
   );
   const localIndexes = localFile.indexes ?? [];
   const localOverrides = localFile.fieldOverrides ?? [];
+  const groupProblems = await checkGroupFields(localOverrides, (group, field) =>
+    fetchJson(`https://firestore.googleapis.com/v1/projects/${projectId}` +
+      `/databases/(default)/collectionGroups/${encodeURIComponent(group)}/fields/${encodeURIComponent(field)}`,
+    accessToken));
+  if (groupProblems.length) {
+    throw new Error(`Single-field group indexes not ready: ${groupProblems.join(', ')}`);
+  }
 
   const deployedIndexes = await listDeployedIndexes(projectId, accessToken);
   const deployedByKey = new Map();
@@ -350,7 +378,7 @@ async function main() {
   );
 }
 
-main().catch((error) => {
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) main().catch((error) => {
   console.error(error?.stack || error?.message || String(error));
   process.exit(1);
 });

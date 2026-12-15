@@ -1,67 +1,60 @@
-// Generates site_pub/firebase-auth-domains.generated.js, the hostname ->
-// expected Firebase Web API key map that auth-action.js uses to refuse an
-// action link whose apiKey belongs to a different project than the one this
-// exact domain serves. Never committed (see .gitignore): the real values are
-// fetched live through the authenticated Firebase CLI, the same way
-// deploy-functions-safe.ps1 never stores a secret on disk either.
-//
-// Run before every hosting deploy -- see package.json's
-// hosting:marketing:deploy:* scripts, which call this first.
+// Generate the per-domain Firebase keys for links issued by the web, Android and iOS apps.
+// Firebase Hosting invokes this hook with its actual target project before deployment.
 import {execFileSync} from 'node:child_process';
 import {writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {resolve, dirname} from 'node:path';
+import {createRequire} from 'node:module';
 import {HOSTING_ENVIRONMENTS} from './hosting-domains.mjs';
 
-function fetchWebApiKey(environment) {
-  const raw = execFileSync(
-    'firebase.cmd',
-    ['apps:sdkconfig', 'web', environment.webAppId, '--project', environment.alias],
-    {encoding: 'utf8', shell: true},
-  );
-  // The CLI prints a JS assignment (`const firebaseConfig = {...};`) to
-  // stdout, not bare JSON -- unlike its -o file form, which this command
-  // avoids so the key never touches disk outside the generated output below.
-  const match = raw.match(/\{[\s\S]*\}/);
-  if (!match) {
-    throw new Error(`Could not parse apps:sdkconfig output for ${environment.alias}`);
+const require = createRequire(import.meta.url);
+const cli = resolve(dirname(require.resolve('firebase-tools/package.json')), 'lib/bin/firebase.js');
+
+function sdkConfig(project, platform, appId) {
+  const stdout = execFileSync(process.execPath, [cli, 'apps:sdkconfig', platform, appId,
+    '--project', project, '--json', '--non-interactive'], {encoding: 'utf8'});
+  return JSON.parse(stdout).result;
+}
+
+function iosField(xml, name) {
+  return xml.match(new RegExp('<key>' + name + '</key>\\s*<string>([^<]+)</string>'))?.[1];
+}
+
+function projectKeys(environment) {
+  const {alias, webAppId, androidAppId, iosAppId} = environment;
+  const web = sdkConfig(alias, 'web', webAppId).sdkConfig;
+  const android = JSON.parse(sdkConfig(alias, 'android', androidAppId).fileContents);
+  const ios = sdkConfig(alias, 'ios', iosAppId).fileContents;
+  const client = android.client.find(app => app.client_info.mobilesdk_app_id === androidAppId);
+  const androidKeys = client?.api_key?.map(key => key.current_key);
+  const iosKey = iosField(ios, 'API_KEY');
+  if (web.projectId !== alias || android.project_info.project_id !== alias ||
+      iosField(ios, 'PROJECT_ID') !== alias || iosField(ios, 'GOOGLE_APP_ID') !== iosAppId ||
+      !web.apiKey || !iosKey || !androidKeys?.length || androidKeys.some(key => !key)) {
+    throw new Error('Incomplete or inconsistent Firebase app configuration for ' + alias);
   }
-  const config = JSON.parse(match[0]);
-  if (!config.apiKey) {
-    throw new Error(`No apiKey in apps:sdkconfig output for ${environment.alias}`);
-  }
-  return {apiKey: config.apiKey, projectId: config.projectId};
+  return {projectId: alias, apiKey: web.apiKey, mobileApiKeys: [...new Set([...androidKeys, iosKey])]};
 }
 
 const domains = {};
-const skipped = [];
-for (const environment of Object.values(HOSTING_ENVIRONMENTS)) {
-  // Non-fatal per environment: a deploy running with credentials scoped to
-  // only one project (a plausible least-privilege CI setup, even though
-  // today's hosting deploys are run by hand) must still be able to produce
-  // a usable file for the domains it CAN authenticate against, rather than
-  // aborting the whole deploy over a project it was never asked to touch.
-  try {
-    const {apiKey, projectId} = fetchWebApiKey(environment);
-    for (const hostname of environment.hostnames) {
-      domains[hostname] = {apiKey, projectId};
-    }
-  } catch (error) {
-    skipped.push(environment.alias);
-    console.warn(`Skipping ${environment.alias}: ${error.message}`);
-  }
+const hostingHook = process.argv[2] === '--hosting';
+const target = hostingHook ? Object.keys(HOSTING_ENVIRONMENTS).find(
+  name => HOSTING_ENVIRONMENTS[name].alias === process.env.GCLOUD_PROJECT,
+) : process.argv[2];
+if (hostingHook && !target) throw new Error('Unknown Firebase Hosting project.');
+if (target && !Object.hasOwn(HOSTING_ENVIRONMENTS, target)) {
+  throw new Error('Unknown Hosting environment.');
+}
+const environments = target ? [HOSTING_ENVIRONMENTS[target]] : Object.values(HOSTING_ENVIRONMENTS);
+for (const environment of environments) {
+  const keys = projectKeys(environment);
+  for (const hostname of environment.hostnames) domains[hostname] = keys;
 }
 
-if (Object.keys(domains).length === 0) {
-  throw new Error('Could not fetch a Web API key for any project -- nothing to write.');
-}
-
-const outPath = resolve('site_pub/firebase-auth-domains.generated.js');
+const outPath = resolve(target === 'staging' && process.env.ADFOOT_STAGING_SITE ||
+  'site_pub', 'firebase-auth-domains.generated.js');
 const banner = '// Generated by scripts/generate-auth-action-domain-config.mjs. Do not commit, do not edit by hand.\n';
 writeFileSync(
   outPath,
   `${banner}window.__ADFOOT_AUTH_DOMAINS__ = ${JSON.stringify(domains, null, 2)};\n`,
 );
 console.log(`Wrote ${outPath} for: ${Object.keys(domains).join(', ')}`);
-if (skipped.length > 0) {
-  console.warn(`Incomplete: no key for ${skipped.join(', ')} -- those hostnames fail open until this is rerun with access to them.`);
-}

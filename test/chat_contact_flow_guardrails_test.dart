@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   group('Chat contact flow guardrails', () {
     test(
-      'profile and event entry points use the guided first contact flow',
+      'profile and event entry points carry context to Support',
       () {
         final profileScreen = File(
           'lib/screens/profile_screen.dart',
@@ -14,12 +14,11 @@ void main() {
           'lib/screens/event_detail_screen.dart',
         ).readAsStringSync();
 
-        expect(profileScreen, contains('ContactIntakeSheet'));
-        expect(profileScreen, contains('startGuidedConversation'));
-        expect(profileScreen, contains('findExistingConversationId'));
-
-        expect(eventScreen, contains('ContactIntakeSheet'));
-        expect(eventScreen, contains('startGuidedConversation'));
+        final chat = File('lib/screens/chat_screen.dart').readAsStringSync();
+        expect(chat, contains('policy.supportFor(sender.uid)'));
+        expect(chat, contains('otherUserId: uid,'));
+        expect(chat, contains('otherUser: support,'));
+        expect(profileScreen, contains('ContactContext.profile('));
         expect(eventScreen, contains('ContactContext.event('));
       },
     );

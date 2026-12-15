@@ -55,6 +55,7 @@ class ManagedPlayerDeclaration {
     this.reviewedAt,
     this.rejectionReason,
     this.archived = false,
+    this.mediaAllowed = true,
   });
 
   final String id;
@@ -77,6 +78,14 @@ class ManagedPlayerDeclaration {
   /// recente : la structure ne peut pas relire users/{uid} pour le savoir
   /// autrement, cette collection est tout ce qu'elle peut interroger.
   final bool archived;
+
+  // Older declarations have no media flag. The upload service always
+  // rechecks the current consent when reserving and finalizing a video.
+  final bool mediaAllowed;
+
+  bool get needsCompletion =>
+      declaredFacts.positionCodes.isEmpty ||
+      declaredFacts.nationalities.isEmpty;
 
   static DateTime? _readDate(Object? value) {
     if (value is Timestamp) return value.toDate();
@@ -102,6 +111,7 @@ class ManagedPlayerDeclaration {
       reviewedAt: _readDate(map['reviewedAt']),
       rejectionReason: map['rejectionReason']?.toString(),
       archived: map['managedPlayerArchived'] == true,
+      mediaAllowed: map['mediaAllowed'] != false,
     );
   }
 }

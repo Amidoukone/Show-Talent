@@ -33,10 +33,16 @@ test('optimization cannot downgrade a finished submission', () => {
 test('the public audience respects account state, privacy and video consent', () => {
   const adult = {isMinorProfile:false};
   assert.equal(publicVideoAudience(adult,{}),true);
-  for (const change of [{authDisabled:true},{estActif:false},{profilePublic:false},{isMinorProfile:true}]) {
+  for (const change of [{authDisabled:true},{estActif:false},{profilePublic:false},{isMinorProfile:true},
+    {accountErasurePending:true},{managedPlayerArchived:true}]) {
     assert.equal(publicVideoAudience({...adult,...change},{}),false);
   }
   assert.equal(publicVideoAudience(adult,{playerConsentRequired:true,playerConsentAt:null}),false);
+  const managed = {...adult, isManagedProfile: true};
+  assert.equal(publicVideoAudience(managed, {}), false);
+  assert.equal(publicVideoAudience({...managed, profileSubmittedAt: new Date()}, {}), true);
+  assert.equal(publicVideoAudience(adult, {playerConsentRequired: true,
+    playerConsentAt: new Date(), playerConsentDecision: 'refused'}), false);
   // Even without a submitted public profile, related videos need a sync.
   const unsubmitted = {...adult, profileSubmissionRequired: true};
   for (const change of [{authDisabled:true},{estActif:false},{profilePublic:false}]) {

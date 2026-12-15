@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   group('Chat first-contact integration guardrails', () {
     test(
-        'first contact entry points keep the existing-conversation fallback before guided creation',
+        'public contacts use Support and never reopen a peer conversation',
         () {
       final profileScreen =
           File('lib/screens/profile_screen.dart').readAsStringSync();
@@ -16,21 +16,14 @@ void main() {
       final selectUserScreen =
           File('lib/screens/select_user_screen.dart').readAsStringSync();
 
-      expect(profileScreen, contains('findExistingConversationId('));
-      expect(profileScreen, contains('startGuidedConversation('));
-      expect(profileScreen, contains('ContactIntakeSheet('));
-      expect(profileScreen, contains('ChatScreen('));
-
-      expect(eventScreen, contains('findExistingConversationId('));
-      expect(eventScreen, contains('startGuidedConversation('));
-      expect(eventScreen, contains('ContactIntakeSheet('));
-      expect(eventScreen, contains('ChatScreen('));
-
-      expect(offerScreen, contains('findExistingConversationId('));
-      expect(offerScreen, contains('startGuidedConversation('));
-      expect(offerScreen, contains('ContactIntakeSheet('));
-      expect(offerScreen, contains('ContactContext.offer('));
-      expect(offerScreen, contains('ChatScreen('));
+      for (final screen in [profileScreen, eventScreen, offerScreen]) {
+        expect(screen, contains('ChatScreen.openSupport('));
+        expect(screen, isNot(contains('findExistingConversationId(')));
+        expect(screen, isNot(contains('startGuidedConversation(')));
+        expect(screen, isNot(contains('ContactIntakeSheet(')));
+        expect(screen, isNot(contains('ChatScreen(')));
+      }
+      expect('ChatScreen.openSupport('.allMatches(eventScreen), hasLength(2));
 
       expect(selectUserScreen, contains('findExistingConversationId('));
       expect(selectUserScreen, contains('startGuidedConversation('));

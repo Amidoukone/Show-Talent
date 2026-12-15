@@ -1,3 +1,4 @@
+import 'package:adfoot/services/opportunity_participation.dart';
 import 'dart:io';
 
 import 'package:adfoot/models/event.dart';
@@ -34,7 +35,9 @@ class EventFeedPage {
 }
 
 class EventLiveBatch {
+  final Object? boundary;
   const EventLiveBatch({
+    this.boundary,
     required this.events,
     required this.cursor,
     required this.fetchedCount,
@@ -113,9 +116,14 @@ class EventRepository {
     int limit = defaultPageSize,
     EventQueryFilter filter = const EventQueryFilter(),
   }) {
-    return _buildQuery(filter).limit(limit).snapshots().map((snapshot) {
+    return _buildQuery(filter).limit(limit).snapshots().asyncMap((snapshot) async {
+      final last = snapshot.docs.lastOrNull;
       return EventLiveBatch(
-        events: _eventsFromDocs(snapshot.docs),
+        boundary: last == null ? null : (
+          last.id, last.data()['createdAt'],
+          filter.endingAfter == null ? null : last.data()['dateFin'],
+        ),
+        events: await _eventsFromDocs(snapshot.docs),
         cursor: snapshot.docs.isEmpty
             ? null
             : EventFeedCursor._(snapshot.docs.last),
@@ -137,7 +145,7 @@ class EventRepository {
 
     final snapshot = await query.get();
     return EventFeedPage(
-      events: _eventsFromDocs(snapshot.docs),
+      events: await _eventsFromDocs(snapshot.docs),
       cursor: snapshot.docs.isEmpty
           ? startAfter
           : EventFeedCursor._(snapshot.docs.last),
@@ -170,33 +178,36 @@ class EventRepository {
     if (viewer.uid == event.organisateur.uid) return;
 
     final docRef = _eventsCollection.doc(event.id);
+    return OpportunityParticipation.update(
+      docRef,
+      action: 'view',
+      knownPrivate: event.privateParticipantCount != null,
+      writeLegacy: (txn, snap) {
+        final data = snap.data();
+        if (data == null) return;
 
-    await _firestore.runTransaction((txn) async {
-      final snap = await txn.get(docRef);
-      final data = snap.data();
-      if (data == null) return;
+        final rawOrganiser = data['organisateur'];
+        final organiserMap = rawOrganiser is Map
+            ? Map<String, dynamic>.from(rawOrganiser)
+            : null;
+        final organiserId = organiserMap?['uid']?.toString();
 
-      final rawOrganiser = data['organisateur'];
-      final organiserMap = rawOrganiser is Map
-          ? Map<String, dynamic>.from(rawOrganiser)
-          : null;
-      final organiserId = organiserMap?['uid']?.toString();
+        final viewedByRaw = data['viewedBy'];
+        final viewedBy = viewedByRaw is List
+            ? viewedByRaw.map((entry) => entry.toString()).toList()
+            : <String>[];
 
-      final viewedByRaw = data['viewedBy'];
-      final viewedBy = viewedByRaw is List
-          ? viewedByRaw.map((entry) => entry.toString()).toList()
-          : <String>[];
+        if (viewer.uid == organiserId || viewedBy.contains(viewer.uid)) {
+          return;
+        }
 
-      if (viewer.uid == organiserId || viewedBy.contains(viewer.uid)) {
-        return;
-      }
-
-      txn.update(docRef, {
-        'views': FieldValue.increment(1),
-        'viewedBy': FieldValue.arrayUnion([viewer.uid]),
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
+        txn.update(docRef, {
+          'views': FieldValue.increment(1),
+          'viewedBy': FieldValue.arrayUnion([viewer.uid]),
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      },
+    );
   }
 
   /// Les champs qu'une mise a jour ne doit jamais reecrire.
@@ -317,7 +328,50 @@ class EventRepository {
       return null;
     }
 
-    return Event.fromDoc(doc);
+    final event = Event.fromDoc(doc);
+    final scoped = await OpportunityParticipation.read('events', [doc]);
+    event.participationUnavailable = event.privateParticipantCount != null && !scoped.containsKey(doc.id);
+    event.participants.addAll(scoped[doc.id] ?? []);
+    return event;
+  }
+
+  Future<void> selectParticipant({
+    required String eventId,
+    required String organizerUid,
+    required AppUser player,
+    required bool selected,
+  }) {
+    final ref = _eventsCollection.doc(eventId);
+    return OpportunityParticipation.update(
+      ref,
+      action: selected ? 'select' : 'unselect',
+      writePrivate: (kind, id, action) =>
+          OpportunityParticipation.selectPlayer(kind, id, action, player.uid),
+      writeLegacy: (tx, snapshot) {
+        final data = snapshot.data();
+        if (data == null) throw StateError('Event unavailable');
+        final event = Event.fromDoc(snapshot);
+        if (event.organisateur.uid != organizerUid || event.estPublic ||
+            !event.isOpenForRegistration || player.uid.isEmpty ||
+            player.uid == organizerUid) {
+          throw StateError('Selection unavailable');
+        }
+        final rows = Event.participantRows(data);
+        final present = rows.any((row) => row['uid'] == player.uid);
+        if (present == selected) return;
+        if (selected) {
+          if (player.role != 'joueur' || player.isMinorProfile || event.isExpired ||
+              (event.capaciteMax != null && rows.length >= event.capaciteMax!)) {
+            throw StateError('Registration unavailable');
+          }
+          rows.add({'uid': player.uid, 'nom': player.nom, 'role': 'joueur',
+            'photoProfil': player.photoProfil});
+        } else {
+          rows.removeWhere((row) => row['uid'] == player.uid);
+        }
+        tx.update(ref, {'participants': rows, 'lastUpdated': FieldValue.serverTimestamp()});
+      },
+    );
   }
 
   Future<void> updateEventStatus({
@@ -338,146 +392,135 @@ class EventRepository {
   Future<void> registerParticipant({
     required String eventId,
     required AppUser participant,
-  }) {
+  }) async {
     final docRef = _eventsCollection.doc(eventId);
+    return OpportunityParticipation.update(
+      docRef,
+      action: 'join',
+      writeLegacy: (txn, snap) {
+        if (!snap.exists) {
+          throw EventRepositoryException(
+            code: 'not-found',
+            message: 'eventNotFoundMessage'.tr,
+          );
+        }
 
-    return _firestore.runTransaction((txn) async {
-      final snap = await txn.get(docRef);
-      if (!snap.exists) {
-        throw EventRepositoryException(
-          code: 'not-found',
-          message: 'eventNotFoundMessage'.tr,
+        final event = Event.fromDoc(snap);
+        final status = Event.normalizeStatus(event.statut);
+        if (status == 'ferme' || status == 'archive') {
+          throw EventRepositoryException(
+            code: 'event_closed',
+            message: 'eventNotOpenMessage'.tr,
+          );
+        }
+
+        // L'organisateur choisit lui-meme les participants : le formulaire le
+        // promet (eventFormOpenRegistrationSubtitle), et jusqu'ici seul
+        // l'ecran suivait cette promesse -- ni cette transaction ni la regle
+        // Firestore ne lisaient estPublic, si bien qu'un joueur pouvait
+        // s'auto-inscrire en appelant directement le repository.
+        if (!event.estPublic) {
+          throw EventRepositoryException(
+            code: 'selection_only',
+            message: 'eventSelectionOnlyMessage'.tr,
+          );
+        }
+
+        final alreadyRegistered = event.participants.any(
+          (p) => p.uid == participant.uid,
         );
-      }
+        if (alreadyRegistered) {
+          throw EventRepositoryException(
+            code: 'already_registered',
+            message: 'eventAlreadyRegisteredMessage'.tr,
+          );
+        }
 
-      final event = Event.fromDoc(snap);
-      final status = Event.normalizeStatus(event.statut);
-      if (status == 'ferme' || status == 'archive') {
-        throw EventRepositoryException(
-          code: 'event_closed',
-          message: 'eventNotOpenMessage'.tr,
-        );
-      }
+        if (event.capaciteMax != null &&
+            event.participants.length >= event.capaciteMax!) {
+          throw EventRepositoryException(
+            code: 'capacity_reached',
+            message: 'eventCapacityFullMessage'.tr,
+          );
+        }
 
-      // L'organisateur choisit lui-meme les participants : le formulaire le
-      // promet (eventFormOpenRegistrationSubtitle), et jusqu'ici seul
-      // l'ecran suivait cette promesse -- ni cette transaction ni la regle
-      // Firestore ne lisaient estPublic, si bien qu'un joueur pouvait
-      // s'auto-inscrire en appelant directement le repository.
-      if (!event.estPublic) {
-        throw EventRepositoryException(
-          code: 'selection_only',
-          message: 'eventSelectionOnlyMessage'.tr,
-        );
-      }
+        // The stored maps are carried over verbatim, never re-serialised
+        // through AppUser. Two reasons, and the second is the one that bites:
+        //
+        // - a round trip through the model rewrites every *other* participant's
+        //   embedded copy on each registration, so one person joining can
+        //   silently change what is recorded about everybody already in;
+        // - the Firestore rule now requires the new list to contain the old one
+        //   unchanged (`hasAll`), which is what stops a participant from
+        //   removing rivals. A lossy round trip — a legacy entry missing a field
+        //   the model defaults, a null the model drops — produces maps that no
+        //   longer compare equal, and the rule would reject a perfectly
+        //   legitimate registration.
+        //
+        // This mirrors what OfferRepository already does with `candidats`.
+        final participants = <Map<String, dynamic>>[
+          ...Event.participantRows(snap.data()!),
+          participant.toEmbeddedMap(),
+        ];
 
-      final alreadyRegistered = event.participants.any(
-        (p) => p.uid == participant.uid,
-      );
-      if (alreadyRegistered) {
-        throw EventRepositoryException(
-          code: 'already_registered',
-          message: 'eventAlreadyRegisteredMessage'.tr,
-        );
-      }
-
-      if (event.capaciteMax != null &&
-          event.participants.length >= event.capaciteMax!) {
-        throw EventRepositoryException(
-          code: 'capacity_reached',
-          message: 'eventCapacityFullMessage'.tr,
-        );
-      }
-
-      // The stored maps are carried over verbatim, never re-serialised
-      // through AppUser. Two reasons, and the second is the one that bites:
-      //
-      // - a round trip through the model rewrites every *other* participant's
-      //   embedded copy on each registration, so one person joining can
-      //   silently change what is recorded about everybody already in;
-      // - the Firestore rule now requires the new list to contain the old one
-      //   unchanged (`hasAll`), which is what stops a participant from
-      //   removing rivals. A lossy round trip — a legacy entry missing a field
-      //   the model defaults, a null the model drops — produces maps that no
-      //   longer compare equal, and the rule would reject a perfectly
-      //   legitimate registration.
-      //
-      // This mirrors what OfferRepository already does with `candidats`.
-      final participants = <Map<String, dynamic>>[
-        ..._extractParticipantMaps(snap.data()?['participants']),
-        participant.toEmbeddedMap(),
-      ];
-
-      txn.update(docRef, {
-        'participants': participants,
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
+        txn.update(docRef, {
+          'participants': participants,
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      },
+    );
   }
 
   Future<void> unregisterParticipant({
     required String eventId,
     required AppUser participant,
-  }) {
+  }) async {
     final docRef = _eventsCollection.doc(eventId);
+    return OpportunityParticipation.update(
+      docRef,
+      action: 'leave',
+      writeLegacy: (txn, snap) {
+        if (!snap.exists) {
+          throw EventRepositoryException(
+            code: 'not-found',
+            message: 'eventNotFoundMessage'.tr,
+          );
+        }
 
-    return _firestore.runTransaction((txn) async {
-      final snap = await txn.get(docRef);
-      if (!snap.exists) {
-        throw EventRepositoryException(
-          code: 'not-found',
-          message: 'eventNotFoundMessage'.tr,
+        final event = Event.fromDoc(snap);
+        final status = Event.normalizeStatus(event.statut);
+        if (status == 'ferme' || status == 'archive') {
+          throw EventRepositoryException(
+            code: 'event_closed',
+            message: 'eventNoLongerOpenMessage'.tr,
+          );
+        }
+
+        final isRegistered = event.participants.any(
+          (p) => p.uid == participant.uid,
         );
-      }
+        if (!isRegistered) {
+          throw EventRepositoryException(
+            code: 'not_registered',
+            message: 'eventNotRegisteredMessage'.tr,
+          );
+        }
 
-      final event = Event.fromDoc(snap);
-      final status = Event.normalizeStatus(event.statut);
-      if (status == 'ferme' || status == 'archive') {
-        throw EventRepositoryException(
-          code: 'event_closed',
-          message: 'eventNoLongerOpenMessage'.tr,
-        );
-      }
+        // Verbatim again, for the reasons on registerParticipant: the withdrawal
+        // rule requires the old list to contain the new one unchanged, so the
+        // entries that stay must be exactly the bytes that were stored.
+        final participants = Event.participantRows(snap.data()!)
+            .where((entry) => entry['uid']?.toString() != participant.uid)
+            .toList(growable: false);
 
-      final isRegistered = event.participants.any(
-        (p) => p.uid == participant.uid,
-      );
-      if (!isRegistered) {
-        throw EventRepositoryException(
-          code: 'not_registered',
-          message: 'eventNotRegisteredMessage'.tr,
-        );
-      }
-
-      // Verbatim again, for the reasons on registerParticipant: the withdrawal
-      // rule requires the old list to contain the new one unchanged, so the
-      // entries that stay must be exactly the bytes that were stored.
-      final participants = _extractParticipantMaps(snap.data()?['participants'])
-          .where((entry) => entry['uid']?.toString() != participant.uid)
-          .toList(growable: false);
-
-      txn.update(docRef, {
-        'participants': participants,
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
-    });
+        txn.update(docRef, {
+          'participants': participants,
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      },
+    );
   }
 
-  /// The stored participant maps, exactly as Firestore holds them.
-  ///
-  /// Mirrors `OfferRepository._extractCandidateMaps`. Reading them straight
-  /// off the snapshot instead of through [Event] is what keeps a write
-  /// byte-identical for every participant this call is not adding or removing.
-  static List<Map<String, dynamic>> _extractParticipantMaps(dynamic raw) {
-    if (raw is! List) {
-      return <Map<String, dynamic>>[];
-    }
-
-    return raw
-        .whereType<Map>()
-        .map((entry) => Map<String, dynamic>.from(entry))
-        .toList();
-  }
 
   /// Construit la requete du fil.
   ///
@@ -520,14 +563,18 @@ class EventRepository {
     return query;
   }
 
-  static List<Event> _eventsFromDocs(
+  static Future<List<Event>> _eventsFromDocs(
     Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-  ) {
+  ) async {
+    final scoped = await OpportunityParticipation.read('events', docs);
     final fetched = <Event>[];
 
     for (final doc in docs) {
       try {
-        fetched.add(Event.fromDoc(doc));
+        final event = Event.fromDoc(doc);
+        event.participationUnavailable = event.privateParticipantCount != null && !scoped.containsKey(doc.id);
+        event.participants.addAll(scoped[doc.id] ?? []);
+        fetched.add(event);
       } catch (error, stackTrace) {
         // Meme defaut que pour une offre, et meme correction : l'evenement
         // disparait de l'onglet sans que rien ne le dise. L'organisateur voit

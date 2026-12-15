@@ -12,6 +12,7 @@ import 'package:adfoot/models/user.dart';
 import 'package:adfoot/services/auth/auth_diagnostics.dart';
 import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/offers/offer_repository.dart';
+import 'package:adfoot/services/opportunity_participation.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
 
 import 'package:adfoot/services/app_logger.dart';
@@ -48,6 +49,14 @@ class OffreController extends GetxController {
   String? _activeAuthUid;
   String? _activeOffersQueryKey;
   bool _hasLoadedAdditionalPages = false;
+  int _generation = 0;
+  int _pageGeneration = 0;
+  int _retryCount = 0;
+  Set<String> _liveIds = {};
+  Object? _boundary;
+  bool _current(int generation) =>
+      generation == _generation && _activeAuthUid != null &&
+      _authSessionService.currentUser?.uid == _activeAuthUid;
 
   bool _isPermissionDenied(Object error) =>
       error is FirebaseException && error.code == 'permission-denied';
@@ -119,6 +128,7 @@ class OffreController extends GetxController {
 
   @override
   void onClose() {
+    _generation++;
     _authSub?.cancel();
     _offresSubscription?.cancel();
     super.onClose();
@@ -168,6 +178,19 @@ class OffreController extends GetxController {
       return;
     }
 
+    if (currentUid == null) {
+      unawaited(_stopOffresStream(clearData: true));
+      return;
+    }
+    if (_activeAuthUid != currentUid) {
+      _offres.value = const <Offre>[];
+    }
+    if (_activeAuthUid != currentUid || _activeOffersQueryKey != queryKey) {
+      _retryCount = 0;
+    }
+    final generation = ++_generation;
+    _liveIds = {};
+    _boundary = null;
     _activeAuthUid = currentUid;
     _activeOffersQueryKey = queryKey;
     _lastCursor = null;
@@ -183,9 +206,21 @@ class OffreController extends GetxController {
         .watchOffers(limit: _offerPageSize, filter: _activeFilter)
         .listen(
           (batch) {
+            if (!_current(generation)) return;
+            _retryCount = 0;
+            final boundary = batch.boundary ?? batch.offers.lastOrNull?.id;
+            if (boundary != _boundary) {
+              _boundary = boundary;
+              _pageGeneration++;
+              _isLoadingMore.value = false;
+              _hasLoadedAdditionalPages = false;
+            }
+            final previousIds = _liveIds;
+            _liveIds = batch.offers.map((row) => row.id).toSet();
             if (_hasLoadedAdditionalPages) {
               final mergedById = <String, Offre>{
-                for (final offer in _offres.value) offer.id: offer,
+                for (final offer in _offres.value)
+                  if (!previousIds.contains(offer.id)) offer.id: offer,
               };
               for (final offer in batch.offers) {
                 mergedById[offer.id] = offer;
@@ -201,22 +236,14 @@ class OffreController extends GetxController {
             _isLoading.value = false;
           },
           onError: (Object error, StackTrace stackTrace) {
-            // Dropped because the stream is finished, and holding the dead
-            // handle is what made this unrecoverable.
-            //
-            // `_fetchOffres` returns early while `_offresSubscription` is not
-            // null for the same uid and query, and unlike events it has no
-            // `forceRefresh` escape at all — so every later call was a no-op,
-            // including the one on each hourly token refresh. The Offres tab
-            // stayed on whatever it last held until the app was restarted.
-            //
-            // This is the symptom previously blamed on GetX disposing
-            // route-scoped controllers. These controllers are permanent; it
-            // was never that.
+            if (!_current(generation)) return;
+            // A failed asyncMap conversion need not terminate its upstream.
+            _offresSubscription?.cancel();
             _offresSubscription = null;
-
-            // And it was invisible: `developer.log` reaches the attached
-            // debugger only, never `client_logs` and never Crashlytics.
+            _generation++;
+            _isLoadingMore.value = false;
+            _hasMoreOffres.value = false;
+            _isLoading.value = false;
             AppLogger.error(
               'offers stream stopped; the tab will not refresh until it is '
               'rebound',
@@ -233,11 +260,19 @@ class OffreController extends GetxController {
               if (hasResolvedSession &&
                   _authSessionService.currentUser != null) {
                 unawaited(_handleProtectedAccessDenied());
+                return;
               }
             }
-            _isLoading.value = false;
+            unawaited(_scheduleRebind());
           },
         );
+  }
+
+  Future<void> _scheduleRebind() async {
+    if (_retryCount >= 3) return;
+    final generation = _generation;
+    await Future<void>.delayed(Duration(seconds: 2 * ++_retryCount));
+    if (_current(generation) && _offresSubscription == null) _fetchOffres();
   }
 
   Future<void> loadMoreOffres() async {
@@ -251,6 +286,10 @@ class OffreController extends GetxController {
       return;
     }
 
+    final generation = _generation;
+    final pageGeneration = _pageGeneration;
+    bool valid() => _current(generation) && pageGeneration == _pageGeneration;
+    if (!valid()) return;
     _isLoadingMore.value = true;
     try {
       final page = await _offerRepository.fetchOffersPage(
@@ -259,6 +298,7 @@ class OffreController extends GetxController {
         filter: _activeFilter,
       );
 
+      if (!valid()) return;
       final mergedById = <String, Offre>{
         for (final offer in _offres.value) offer.id: offer,
       };
@@ -275,6 +315,7 @@ class OffreController extends GetxController {
       _offres.value = _sortOffers(mergedById.values);
       update();
     } on FirebaseException catch (error, stackTrace) {
+      if (!valid()) return;
       AppLogger.warning(
         'Erreur pagination Firestore pour les offres: $error',
         source: 'OffreController.loadMoreOffres',
@@ -285,6 +326,7 @@ class OffreController extends GetxController {
         unawaited(_handleProtectedAccessDenied());
       }
     } catch (error, stackTrace) {
+      if (!valid()) return;
       AppLogger.warning(
         'Erreur pagination offres: $error',
         source: 'OffreController.loadMoreOffres',
@@ -292,12 +334,16 @@ class OffreController extends GetxController {
         stackTrace: stackTrace,
       );
     } finally {
-      _isLoadingMore.value = false;
+      if (valid()) _isLoadingMore.value = false;
     }
   }
 
   Future<void> _stopOffresStream({bool clearData = false}) async {
-    await _offresSubscription?.cancel();
+    _generation++;
+    _retryCount = 0;
+    _liveIds = {};
+    _boundary = null;
+    final previous = _offresSubscription;
     _offresSubscription = null;
     _activeAuthUid = null;
     _activeOffersQueryKey = null;
@@ -312,6 +358,7 @@ class OffreController extends GetxController {
       _isLoading.value = false;
       update();
     }
+    await previous?.cancel();
   }
 
   Future<void> incrementVues({
@@ -342,8 +389,12 @@ class OffreController extends GetxController {
     }
 
     try {
+      final generation = _generation;
       await _offerRepository.publishOffer(offre);
-      _insertLocalOffer(offre);
+      if (_authSessionService.currentUser?.uid != utilisateur.uid) {
+        return _sessionRevokedResponse();
+      }
+      if (_current(generation)) _insertLocalOffer(offre);
 
       final fanoutResult = await _notifierJoueurs(offre, utilisateur);
       if (!fanoutResult.success) {
@@ -428,8 +479,9 @@ class OffreController extends GetxController {
     }
 
     try {
+      final generation = _generation;
       await _offerRepository.updateOffer(offre);
-      _replaceLocalOffer(offre);
+      if (_current(generation)) _replaceLocalOffer(offre);
       return ActionResponse(
         success: true,
         code: 'updated',
@@ -492,13 +544,14 @@ class OffreController extends GetxController {
     }
 
     try {
+      final generation = _generation;
       await _offerRepository.updateStatus(
         offerId: offre.id,
         status: normalized,
       );
       offre.statut = normalized;
       offre.lastUpdated = DateTime.now();
-      _replaceLocalOffer(offre);
+      if (_current(generation)) _replaceLocalOffer(offre);
 
       return ActionResponse(
         success: true,
@@ -552,8 +605,9 @@ class OffreController extends GetxController {
     }
 
     try {
+      final generation = _generation;
       await _offerRepository.deleteOffer(offreId);
-      _removeLocalOffer(offreId);
+      if (_current(generation)) _removeLocalOffer(offreId);
       return ActionResponse(
         success: true,
         code: 'deleted',
@@ -601,11 +655,20 @@ class OffreController extends GetxController {
       );
     }
 
-    final previousCandidates = List<AppUser>.from(offre.candidats);
+    if (_authSessionService.currentUser?.uid != joueur.uid) {
+      return _sessionRevokedResponse();
+    }
+    final previousCandidates = ParticipationSnapshot(
+      offre.candidats,
+      offre.privateParticipantCount,
+    );
     _setLocalOfferCandidateState(offre, joueur, applied: true);
 
     try {
       await _offerRepository.applyToOffer(player: joueur, offer: offre);
+      if (_authSessionService.currentUser?.uid != joueur.uid) {
+        return _sessionRevokedResponse();
+      }
       _setLocalOfferCandidateState(offre, joueur, applied: true);
 
       return ActionResponse(
@@ -615,6 +678,9 @@ class OffreController extends GetxController {
         toast: ToastLevel.success,
       );
     } on OfferRepositoryException catch (e) {
+      if (_authSessionService.currentUser?.uid != joueur.uid) {
+        return _sessionRevokedResponse();
+      }
       if (e.code == 'already_applied') {
         _setLocalOfferCandidateState(offre, joueur, applied: true);
       } else {
@@ -622,6 +688,9 @@ class OffreController extends GetxController {
       }
       return _offerRepositoryExceptionResponse(e);
     } on FirebaseException catch (error, st) {
+      if (_authSessionService.currentUser?.uid != joueur.uid) {
+        return _sessionRevokedResponse();
+      }
       _restoreLocalOfferCandidates(offre, previousCandidates);
       AppLogger.warning(
         'Erreur lors de la postulation offre: $error',
@@ -664,11 +733,20 @@ class OffreController extends GetxController {
       );
     }
 
-    final previousCandidates = List<AppUser>.from(offre.candidats);
+    if (_authSessionService.currentUser?.uid != joueur.uid) {
+      return _sessionRevokedResponse();
+    }
+    final previousCandidates = ParticipationSnapshot(
+      offre.candidats,
+      offre.privateParticipantCount,
+    );
     _setLocalOfferCandidateState(offre, joueur, applied: false);
 
     try {
       await _offerRepository.withdrawFromOffer(player: joueur, offer: offre);
+      if (_authSessionService.currentUser?.uid != joueur.uid) {
+        return _sessionRevokedResponse();
+      }
       _setLocalOfferCandidateState(offre, joueur, applied: false);
 
       return ActionResponse(
@@ -678,6 +756,9 @@ class OffreController extends GetxController {
         toast: ToastLevel.success,
       );
     } on OfferRepositoryException catch (e) {
+      if (_authSessionService.currentUser?.uid != joueur.uid) {
+        return _sessionRevokedResponse();
+      }
       if (e.code == 'not_applied') {
         _setLocalOfferCandidateState(offre, joueur, applied: false);
       } else {
@@ -685,6 +766,9 @@ class OffreController extends GetxController {
       }
       return _offerRepositoryExceptionResponse(e);
     } on FirebaseException catch (error, st) {
+      if (_authSessionService.currentUser?.uid != joueur.uid) {
+        return _sessionRevokedResponse();
+      }
       _restoreLocalOfferCandidates(offre, previousCandidates);
       AppLogger.warning(
         'Erreur lors de la désinscription offre: $error',
@@ -728,19 +812,29 @@ class OffreController extends GetxController {
     AppUser player, {
     required bool applied,
   }) {
+    if (!_offres.value.any((row) => identical(row, offer))) return;
+    offer.privateParticipantCount = OpportunityParticipation.adjustedCount(
+      offer.privateParticipantCount,
+      wasPresent: offer.candidats.any((row) => row.uid == player.uid),
+      present: applied,
+    );
     offer.candidats.removeWhere((candidate) => candidate.uid == player.uid);
     if (applied) {
       offer.candidats.add(player);
     }
-    _replaceLocalOffer(offer);
+    _offres.value = List<Offre>.of(_offres.value);
+    update();
   }
 
   void _restoreLocalOfferCandidates(
     Offre offer,
-    List<AppUser> previousCandidates,
+    ParticipationSnapshot previousCandidates,
   ) {
-    offer.candidats = List<AppUser>.from(previousCandidates);
-    _replaceLocalOffer(offer);
+    if (!_offres.value.any((row) => identical(row, offer))) return;
+    offer.candidats = previousCandidates.players;
+    offer.privateParticipantCount = previousCandidates.total;
+    _offres.value = List<Offre>.of(_offres.value);
+    update();
   }
 
   /// Remplace l'entree locale par l'offre qui vient d'etre enregistree, sans
@@ -764,6 +858,8 @@ class OffreController extends GetxController {
     }
 
     final previous = existing[index];
+    offer.participationUnavailable = previous.participationUnavailable;
+    offer.privateParticipantCount = previous.privateParticipantCount;
     offer.candidats = previous.candidats;
     offer.vues = previous.vues;
     offer.viewedBy = previous.viewedBy;

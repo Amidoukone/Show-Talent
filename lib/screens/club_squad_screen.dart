@@ -11,6 +11,7 @@ import 'package:adfoot/screens/club_player_declaration_screen.dart';
 import 'package:adfoot/services/clubs/club_link_repository.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
+import 'package:adfoot/utils/football_vocabulary_labels.dart';
 import 'package:adfoot/widgets/ad_app_bar.dart';
 import 'package:adfoot/widgets/ad_button.dart';
 import 'package:adfoot/widgets/ad_state_panel.dart';
@@ -40,33 +41,13 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
   late final ClubLinkRepository _repository;
   late Stream<List<ClubLink>> _squad;
 
-  // Uniquement pour les rattachements confirmes : avant confirmation la
-  // fiche n'est pas publiee, et fetchConfirmedPlayerName renverrait
-  // simplement l'absence sans rien resoudre. Cache par uid pour ne lire
-  // chaque profil public qu'une fois par ouverture de l'ecran.
-  final Map<String, String?> _confirmedPlayerNames = {};
-  final Set<String> _pendingNameLookups = {};
+  final _names = <String, Stream<String?>>{};
 
   @override
   void initState() {
     super.initState();
     _repository = widget.repository ?? ClubLinkRepository();
     _squad = _repository.watchClubSquad(widget.club.uid);
-  }
-
-  void _ensureConfirmedPlayerName(String playerUid) {
-    if (_confirmedPlayerNames.containsKey(playerUid) ||
-        _pendingNameLookups.contains(playerUid)) {
-      return;
-    }
-    _pendingNameLookups.add(playerUid);
-    unawaited(
-      _repository.fetchConfirmedPlayerName(playerUid).then((name) {
-        _pendingNameLookups.remove(playerUid);
-        if (!mounted) return;
-        setState(() => _confirmedPlayerNames[playerUid] = name);
-      }),
-    );
   }
 
   bool get _canDeclare => widget.club.clubEnrollment.activeAt(DateTime.now());
@@ -127,21 +108,9 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
     final facts = link.status == ClubLinkStatus.confirmed
         ? link.confirmedFacts
         : link.declaredFacts;
-    final positions = facts.positionCodes
-        .map((position) => position.code)
-        .join(' · ');
-
-    // Le nom n'existe a cote de ce rattachement qu'une fois confirme : c'est
-    // la confirmation qui publie la fiche (voir le commentaire plus bas).
-    // Avant cela on ne montre que l'etat et les postes declares.
-    String? confirmedName;
-    if (link.status == ClubLinkStatus.confirmed) {
-      _ensureConfirmedPlayerName(link.playerUid);
-      confirmedName = _confirmedPlayerNames[link.playerUid];
-    }
-    final title =
-        confirmedName ??
-        (positions.isEmpty ? l10n.clubSquadNoPositions : positions);
+    final positions = facts.positionCodes.isEmpty
+        ? l10n.clubSquadNoPositions
+        : facts.positionCodes.map((position) => position.label(l10n)).join(' · ');
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -157,26 +126,22 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  // Avant confirmation ce document ne porte que
-                  // l'identifiant, pas l'identite : la fiche du joueur n'est
-                  // pas encore publiee, donc l'etat et les postes suffisent a
-                  // reconnaitre une ligne qu'on vient de saisir. Une fois
-                  // confirme, sa fiche est publique et confirmedName la
-                  // relit.
-                  title,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                if (confirmedName != null && positions.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    positions,
-                    style: const TextStyle(
-                      color: AdColors.onSurfaceMuted,
-                      fontSize: 12,
+                if (link.status == ClubLinkStatus.confirmed)
+                  StreamBuilder<String?>(
+                    key: ValueKey(link.id),
+                    stream: _names.putIfAbsent(
+                      link.id,
+                      () => _repository.watchConfirmedPlayerName(
+                        link.playerUid, linkId: link.id,
+                      ),
+                    ),
+                    builder: (context, name) => Text(
+                      name.data ?? (name.connectionState == ConnectionState.waiting
+                          ? '…' : l10n.mainProfileUnavailableTitle),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
-                ],
+                Text(positions, style: const TextStyle(color: AdColors.onSurfaceMuted)),
                 const SizedBox(height: 4),
                 Text(
                   _statusLabel(link.status, l10n),
@@ -265,11 +230,10 @@ class _ClubSquadScreenState extends State<ClubSquadScreen> {
                     );
                   }
 
-                  return ListView(
+                  return ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    children: squad
-                        .map((link) => _row(link, l10n))
-                        .toList(growable: false),
+                    itemCount: squad.length,
+                    itemBuilder: (_, index) => _row(squad[index], l10n),
                   );
                 },
               ),

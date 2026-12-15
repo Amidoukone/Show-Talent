@@ -4,6 +4,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:adfoot/config/app_environment.dart';
+import 'package:adfoot/services/app_logger.dart';
 import 'package:adfoot/services/callable_auth_guard.dart';
 import 'package:adfoot/services/client_logger.dart';
 
@@ -18,6 +19,19 @@ typedef VideoActionLogEmitter =
     Future<void> Function(Map<String, dynamic> payload);
 
 class VideoObservabilityService {
+  // Keep the initialized controller available for a manual retry. Platform
+  // errors can include signed media URLs, so report only their type.
+  static Future<void> tryAutoplay(Future<void> Function() play) async {
+    try {
+      await play();
+    } catch (error) {
+      AppLogger.warning(
+        'Video autoplay failed (${error.runtimeType})',
+        source: 'video/autoplay',
+      );
+    }
+  }
+
   VideoObservabilityService({
     this._logger,
     this._functions,

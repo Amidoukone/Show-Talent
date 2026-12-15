@@ -135,30 +135,30 @@ class ClubLinkRepository {
         });
   }
 
-  /// Le nom d'un joueur confirme, depuis sa projection publique.
-  ///
-  /// Reserve aux rattachements confirmes : avant confirmation la fiche n'est
-  /// pas publiee (voir le commentaire sur [watchClubSquad] et
-  /// hasSubmittedProfileForReview cote serveur), donc cette lecture renvoie
-  /// simplement l'absence plutot qu'une erreur de permission.
-  Future<String?> fetchConfirmedPlayerName(String playerUid) async {
-    if (playerUid.isEmpty) return null;
-    try {
-      final snapshot = await _firestore
-          .collection('public_profiles')
-          .doc(playerUid)
-          .get();
-      final nom = snapshot.data()?['nom'];
-      return nom is String && nom.trim().isNotEmpty ? nom.trim() : null;
-    } catch (error, stackTrace) {
-      AppLogger.warning(
-        'confirmed player name lookup failed',
-        source: 'ClubLinkRepository.fetchConfirmedPlayerName',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      return null;
-    }
+  /// La projection peut arriver après la confirmation du rattachement.
+  Stream<String?> watchConfirmedPlayerName(String playerUid, {String? linkId}) {
+    if (playerUid.isEmpty) return Stream.value(null);
+    return _firestore.collection('public_profiles').doc(playerUid)
+        .snapshots().asyncMap((doc) async {
+      final data = doc.data();
+      if (data?['profileState'] != 'withheld') {
+        final name = data?['nom'];
+        if (name is String && name.trim().isNotEmpty) return name.trim();
+      }
+      if (linkId == null || linkId.isEmpty) return null;
+      try {
+        final result = await CallableAuthGuard.callDataWithHttpFallback<Map<String, dynamic>>(
+          _functions.httpsCallable('confirmedSquadName'),
+          'confirmedSquadName',
+          {'linkId': linkId},
+        );
+        return result['nom'] as String?;
+      } catch (error) {
+        AppLogger.warning('Squad lookup failed (${error.runtimeType})',
+            source: 'club/squad_name');
+        return null;
+      }
+    }).distinct();
   }
 
   /// Declare un joueur qui n'a pas encore de compte.

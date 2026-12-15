@@ -46,6 +46,8 @@
         ".git",
         "firebase-debug.log",
         "firebase-debug.*.log",
+        ".env",
+        ".env.*",
         "*.local"
       ],
       "predeploy": [
@@ -56,6 +58,7 @@
   ],
   "hosting": {
     "target": "marketing",
+    "predeploy": ["node scripts/generate-auth-action-domain-config.mjs --hosting"],
     "public": "site_pub",
     "ignore": [
       "firebase.json",

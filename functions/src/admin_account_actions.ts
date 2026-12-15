@@ -2,8 +2,10 @@
 /* eslint-disable max-len */
 /* eslint-disable require-jsdoc */
 
+import {videoObjectPaths} from "./storage_download_url";
 import type {UserRecord} from "firebase-admin/auth";
-import {Timestamp} from "firebase-admin/firestore";
+import {erasePrivateParticipation} from "./opportunity_participation";
+import {FieldPath, Timestamp} from "firebase-admin/firestore";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 
@@ -218,50 +220,6 @@ function buildManagedAccountSummary(
   };
 }
 
-function extractStoragePathFromUrl(url: string): string | null {
-  const trimmed = url.trim();
-  if (!trimmed) return null;
-
-  if (trimmed.startsWith("gs://")) {
-    const withoutPrefix = trimmed.slice(5);
-    const slashIndex = withoutPrefix.indexOf("/");
-    if (slashIndex > 0 && slashIndex < withoutPrefix.length - 1) {
-      return withoutPrefix.slice(slashIndex + 1);
-    }
-    return null;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    const marker = "/o/";
-    const markerIndex = parsed.pathname.indexOf(marker);
-    if (markerIndex >= 0) {
-      return decodeURIComponent(parsed.pathname.slice(markerIndex + marker.length));
-    }
-  } catch (_) {
-    return null;
-  }
-
-  return null;
-}
-
-function addStoragePath(
-  value: unknown,
-  out: Set<string>,
-): void {
-  if (typeof value != "string") return;
-  const trimmed = value.trim();
-  if (!trimmed) return;
-
-  const directPath = trimmed.includes("://") ?
-    extractStoragePathFromUrl(trimmed) :
-    trimmed;
-
-  if (directPath) {
-    out.add(directPath);
-  }
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (
     typeof value === "object" &&
@@ -273,72 +231,13 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
-function collectVideoStoragePaths(data: Record<string, unknown>): string[] {
-  const paths = new Set<string>();
-
-  addStoragePath(data["storagePath"], paths);
-  addStoragePath(data["thumbnailPath"], paths);
-  addStoragePath(data["videoUrl"], paths);
-  addStoragePath(data["thumbnail"], paths);
-  addStoragePath(data["thumbnailUrl"], paths);
-
-  const addSourcePath = (source: unknown) => {
-    const sourceMap = asRecord(source);
-    if (!sourceMap) return;
-    addStoragePath(sourceMap["path"], paths);
-    addStoragePath(sourceMap["url"], paths);
-    addStoragePath(sourceMap["videoUrl"], paths);
-  };
-
-  if (Array.isArray(data["sources"])) {
-    for (const source of data["sources"]) {
-      addSourcePath(source);
-    }
-  }
-
-  const playback = asRecord(data["playback"]);
-  if (playback) {
-    addSourcePath(playback["sourceAsset"]);
-    addSourcePath(playback["fallback"]);
-
-    if (Array.isArray(playback["sources"])) {
-      for (const source of playback["sources"]) {
-        addSourcePath(source);
-      }
-    }
-  }
-
-  return [...paths];
-}
-
-async function queueStoragePurgeFailure(
-  uid: string, path: string, error: unknown,
-): Promise<void> {
-  await db.collection("storage_purge_failures").add({
-    uid,
-    path,
-    error: String(error),
-    queuedAt: fieldValue.serverTimestamp(),
-  });
-}
-
-async function deleteStoragePathIfPresent(
-  uid: string, path: string,
-): Promise<void> {
+async function deleteStoragePathIfPresent(uid: string, path: string): Promise<void> {
   try {
-    await storage.bucket().file(path).delete();
+    await storage.bucket().file(path).delete({ignoreNotFound: true});
   } catch (error) {
-    const code = (error as {code?: number | string}).code;
-    if (code === 404 || code === "404") return;
-    // The Firestore document about to be deleted is the only record of
-    // this path. Queue it durably now, before that reference is lost,
-    // instead of silently orphaning the object -- mirrors the
-    // not-found/other-error split in actions.ts's
-    // deleteStorageObjectIfExists, which this cannot reuse directly
-    // because it must never abort the wider account purge.
-    logger.warn("managed account asset deletion failed, queued for purge",
-      {uid, path, error});
-    await queueStoragePurgeFailure(uid, path, error);
+    if (Number((error as {code?: unknown}).code) === 404) return;
+    logger.error("Account media removal must be retried", {uid, path, error});
+    throw new HttpsError("unavailable", "Suppression des fichiers incomplete. Reessayez.");
   }
 }
 
@@ -371,7 +270,7 @@ async function deleteManagedVideos(uid: string): Promise<void> {
 
   for (const doc of videos) {
     refs.push(doc.ref);
-    const paths = collectVideoStoragePaths(doc.data());
+    const paths = await videoObjectPaths(doc.id);
     for (const path of paths) {
       await deleteStoragePathIfPresent(uid, path);
     }
@@ -395,7 +294,7 @@ export async function purgeMinorPublicMedia(
   const videos = await accountVideos(uid);
   const paths = new Set<string>([`profilePhotos/${uid}`]);
   for (const video of videos) {
-    for (const path of collectVideoStoragePaths(video.data())) paths.add(path);
+    for (const path of await videoObjectPaths(video.id)) paths.add(path);
   }
   const cvPath = cvObjectPath(userData.cvUrl, uid, storage.bucket().name);
   if (cvPath) paths.add(cvPath);
@@ -449,6 +348,27 @@ async function deleteOwnedDocs(
   }
 }
 
+// Older receipts duplicated account IDs. Restrict deletion to this subtree:
+// conversation messages also use the "messages" collection group.
+async function eraseLegacyReceipts(uid: string) {
+  for (const field of ["senderUid", "recipientUid"]) {
+    const query = db.collectionGroup("messages").where(field, "==", uid)
+      .orderBy(FieldPath.documentId()).select().limit(250);
+    let cursor: FirebaseFirestore.QueryDocumentSnapshot | undefined;
+    for (;;) {
+      const page: FirebaseFirestore.QuerySnapshot = await (
+        cursor ? query.startAfter(cursor) : query
+      ).get();
+      const refs = page.docs.filter((doc) =>
+        doc.ref.parent.parent?.parent.path === "push_message_receipts",
+      ).map((doc) => doc.ref);
+      if (refs.length) await deleteDocsInChunks(refs);
+      if (page.size < 250) break;
+      cursor = page.docs[page.size - 1];
+    }
+  }
+}
+
 async function deleteManagedConversations(uid: string): Promise<void> {
   const snapshot = await db
     .collection("conversations")
@@ -461,6 +381,7 @@ async function deleteManagedConversations(uid: string): Promise<void> {
     if (messageRefs.length > 0) {
       await deleteDocsInChunks(messageRefs);
     }
+    await db.recursiveDelete(db.collection("push_message_receipts").doc(conversationDoc.id));
     await conversationDoc.ref.delete();
   }
 }
@@ -561,6 +482,56 @@ async function cleanupFollowReferences(uid: string): Promise<void> {
   }
 }
 
+// Historical participants are maps, so Firestore cannot query their nested UID
+// with array-contains. Project just the relevant fields and page by document ID.
+async function eraseOpportunityReferences(uid: string, collection: string, fields: string[]) {
+  const query = db.collection(collection).orderBy(FieldPath.documentId())
+    .select(...fields, "viewedBy", "privateParticipation").limit(100);
+  const user = db.collection("users").doc(uid);
+  const progress = user.collection("server_jobs").doc("opportunity_erasure");
+  let cursor: string | undefined = (await progress.get()).get(collection);
+  for (;;) {
+    const page = await (cursor ? query.startAfter(cursor) : query).get();
+    await Promise.all(page.docs.map(async (doc) => {
+      if (doc.get("privateParticipation") === true) {
+        await erasePrivateParticipation(doc.ref, uid);
+        return;
+      }
+      const patch: FirebaseFirestore.UpdateData<FirebaseFirestore.DocumentData> = {};
+      for (const field of fields) {
+        const entries: unknown = doc.get(field);
+        if (!Array.isArray(entries)) continue;
+        const owned = entries.filter((entry) => entry === uid || entry?.uid === uid);
+        if (owned.length) patch[field] = fieldValue.arrayRemove(...owned);
+      }
+      if (Array.isArray(doc.get("viewedBy")) && doc.get("viewedBy").includes(uid)) {
+        patch.viewedBy = fieldValue.arrayRemove(uid);
+      }
+      if (Object.keys(patch).length) {
+        try {
+          await doc.ref.update(patch, {lastUpdateTime: doc.updateTime!});
+        } catch (error) {
+          const code = (error as {code?: number}).code;
+          if (code === 9) {
+            // Retry the scan with a fresh snapshot after a concurrent change.
+            throw new HttpsError("unavailable", "Effacement à reprendre.");
+          }
+          if (code !== 5) throw error;
+        }
+      }
+    }));
+    if (page.size < 100) return;
+    cursor = page.docs[page.docs.length - 1].id;
+    const lastId = cursor;
+    await db.runTransaction(async (tx) => {
+      const [profile, checkpoint] = await tx.getAll(user, progress);
+      if (profile.exists && (!checkpoint.get(collection) || checkpoint.get(collection) < lastId)) {
+        tx.set(progress, {[collection]: lastId}, {merge: true});
+      }
+    });
+  }
+}
+
 /**
  * Erases every document and storage object an account owns, then the account
  * document itself. Does NOT touch Firebase Auth — callers decide that.
@@ -578,19 +549,41 @@ async function cleanupFollowReferences(uid: string): Promise<void> {
  * @return {Promise<void>} Resolves once every owned document is gone.
  */
 export async function purgeAccountData(uid: string): Promise<void> {
+  const user = db.collection("users").doc(uid);
+  await db.runTransaction(async (tx) => {
+    if (!(await tx.get(user)).exists) return;
+    tx.update(user, {
+      accountErasurePending: true,
+      profilePublic: false,
+      isSearchable: false,
+    });
+    tx.delete(db.collection("public_profiles").doc(uid));
+  });
+  await Promise.all([
+    deleteOwnedDocs("push_campaigns", "senderUid", uid),
+    eraseLegacyReceipts(uid),
+    eraseOpportunityReferences(uid, "offres", ["candidats", "participants", "applications"]),
+    eraseOpportunityReferences(uid, "events", ["participants", "inscrits", "candidats"]),
+  ]);
   await deleteManagedVideos(uid);
-  await deleteOwnedDocs("offres", "recruteur.uid", uid);
-  const ownedEvents = await db
-    .collection("events")
-    .where("organisateur.uid", "==", uid)
-    .get();
-  if (!ownedEvents.empty) {
-    await Promise.all(
-      ownedEvents.docs.map((eventDoc) =>
-        deleteStoragePathIfPresent(uid, `eventFlyers/${eventDoc.id}`),
-      ),
-    );
-    await deleteDocsInChunks(ownedEvents.docs.map((doc) => doc.ref));
+  const bucket = storage.bucket();
+  const [offers, events] = await Promise.all([
+    db.collection("offres").where("recruteur.uid", "==", uid).get(),
+    db.collection("events").where("organisateur.uid", "==", uid).get(),
+  ]);
+  for (const offer of offers.docs) {
+    await Promise.all([
+      bucket.deleteFiles({prefix: `offerAttachments/${offer.id}/`}),
+      bucket.deleteFiles({prefix: `offres/${offer.id}/`}),
+    ]);
+    await db.recursiveDelete(offer.ref);
+  }
+  for (const event of events.docs) {
+    await Promise.all([
+      deleteStoragePathIfPresent(uid, `eventFlyers/${event.id}`),
+      bucket.deleteFiles({prefix: `eventFlyers/${event.id}/`}),
+    ]);
+    await db.recursiveDelete(event.ref);
   }
   await deleteManagedConversations(uid);
   await Promise.all([
@@ -669,11 +662,14 @@ export async function purgeAccountData(uid: string): Promise<void> {
         managedPlayerArchived: true,
         managedPlayerArchivedAt: fieldValue.serverTimestamp(),
         managedPlayerArchivedBy: "system",
+        profilePublic: false,
+        isSearchable: false,
         authDisabled: true,
         estActif: false,
         updatedAt: fieldValue.serverTimestamp(),
       };
       tx.update(playerRef, updates);
+      tx.delete(db.collection("public_profiles").doc(managedPlayerUid));
       writeProfileAccess(
         tx, managedPlayerUid, {...player.data(), ...updates}, related,
       );
@@ -1410,6 +1406,21 @@ export const changeManagedAccountRole = onCall(
       }
       const role = normalizeRole(String(current.get("role") ?? ""));
       if (role === nextRole) return role;
+      if (current.get("isManagedProfile") === true ||
+          current.get("accountErasurePending") === true) {
+        throw new HttpsError("failed-precondition",
+          "Ce profil ne peut pas changer de rôle.");
+      }
+      if (role === "club") {
+        const roster = await tx.get(db.collection("users")
+          .where("managedByClubUid", "==", uid)
+          .where("isManagedProfile", "==", true)
+          .where("managedPlayerArchived", "==", false).limit(1));
+        if (!roster.empty) {
+          throw new HttpsError("failed-precondition",
+            "Ce club gère encore des joueurs. Vérifiez son effectif.");
+        }
+      }
       const openLinks = await tx.get(db.collection("player_club_links")
         .where(role === "club" ? "clubUid" : "playerUid", "==", uid)
         .where("status", "in", OPEN_LINK_STATUSES).limit(1));
@@ -1475,6 +1486,28 @@ export const changeManagedAccountRole = onCall(
     };
   },
 );
+
+/**
+ * Mirror the current permission on the approved card used by the club,
+ * including when a newer sports correction is still pending.
+ * @param {FirebaseFirestore.Transaction} tx Profile transaction.
+ * @param {string} uid Managed player's identifier.
+ * @param {boolean} allowed Current permission for video uploads.
+ */
+async function syncManagedMediaPermission(
+  tx: FirebaseFirestore.Transaction, uid: string, allowed: boolean,
+) {
+  const approvals = await tx.get(db.collection("managed_player_declarations")
+    .where("managedPlayerUid", "==", uid)
+    .where("status", "==", "approved")
+    .select("declaredAt", "mediaAllowed"));
+  const latest = approvals.docs.sort((a, b) =>
+    (b.get("declaredAt")?.toMillis() ?? 0) - (a.get("declaredAt")?.toMillis() ?? 0) ||
+    b.id.localeCompare(a.id))[0];
+  if (latest && latest.get("mediaAllowed") !== allowed) {
+    tx.update(latest.ref, {mediaAllowed: allowed, updatedAt: fieldValue.serverTimestamp()});
+  }
+}
 
 export const updateManagedAccountProfile = onCall(
   LOW_CPU_CALLABLE_OPTIONS,
@@ -1637,6 +1670,11 @@ export const updateManagedAccountProfile = onCall(
       }
 
       if (updates["profileVerified"] === true) {
+        if (freshData.isManagedProfile === true &&
+            (freshData.profileSubmittedAt == null || freshData.managedPlayerArchived === true)) {
+          throw new HttpsError("failed-precondition",
+            "Validez d’abord la déclaration active dans Joueurs gérés.");
+        }
         // Mirrors AppUser.canBeProfileVerifiedByAdmin on the client: that
         // check only gates which button the admin UI shows, and Admin SDK
         // writes bypass Security Rules entirely, so without this the
@@ -1700,6 +1738,10 @@ export const updateManagedAccountProfile = onCall(
         delete mainDocUpdates["profileVerificationNote"];
       }
 
+      if (freshData.isManagedProfile === true && (guardianConsent || birthDateChanged)) {
+        await syncManagedMediaPermission(tx, uid, !isMinor ||
+          (guardianConsent?.mediaAllowed ?? freshData.minorMediaConsentApproved === true));
+      }
       tx.set(target.userRef, {
         ...mainDocUpdates,
         updatedByAdmin: adminUid,
@@ -1803,6 +1845,9 @@ export const withdrawManagedMinorConsent = onCall(
         );
       }
 
+      if (userData.isManagedProfile === true) {
+        await syncManagedMediaPermission(tx, uid, false);
+      }
       tx.set(target.userRef, {
         minorProfileApproved: false,
         minorMediaConsentApproved: false,

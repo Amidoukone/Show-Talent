@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
 
 import 'package:adfoot/l10n/generated/app_localizations.dart';
 import 'package:adfoot/models/football_vocabulary.dart';
@@ -27,10 +28,13 @@ import 'package:adfoot/widgets/country_picker_sheet.dart';
 /// son accord signé avec Adfoot, d'avoir recueilli l'accord parental pour
 /// tout mineur qu'elle déclare.
 class ManagedPlayersScreen extends StatefulWidget {
-  const ManagedPlayersScreen({this.clubUid, this.repository, super.key});
+  const ManagedPlayersScreen({
+    required this.clubUid,
+    this.repository,
+    super.key,
+  });
 
-  /// uid de la structure connectée ; résolu depuis la session si omis.
-  final String? clubUid;
+  final String clubUid;
 
   /// Injectable pour les tests ; l'écran construit le sien par défaut.
   final ManagedPlayerRepository? repository;
@@ -40,38 +44,55 @@ class ManagedPlayersScreen extends StatefulWidget {
 }
 
 class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
-  late final ManagedPlayerRepository _repository;
-  String _busyPlayerUid = '';
+  late ManagedPlayerRepository _repository;
+  late Stream<List<ManagedPlayerDeclaration>> _declarations;
+  final _archiving = <String>{};
 
   @override
   void initState() {
     super.initState();
     _repository = widget.repository ?? ManagedPlayerRepository();
+    _declarations = _repository.watchDeclarations(_clubUid);
   }
 
-  String get _clubUid => widget.clubUid ?? '';
+  @override
+  void didUpdateWidget(ManagedPlayersScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository ||
+        oldWidget.clubUid != widget.clubUid) {
+      _repository = widget.repository ?? ManagedPlayerRepository();
+      _declarations = _repository.watchDeclarations(_clubUid);
+    }
+  }
 
-  /// Une ligne par joueur : la plus récente de ses déclarations, puisque
-  /// [ManagedPlayerRepository.watchDeclarations] en porte une par
-  /// correction, jamais une réécriture.
-  List<ManagedPlayerDeclaration> _latestPerPlayer(
-    List<ManagedPlayerDeclaration> declarations,
-  ) {
-    final byPlayer = <String, ManagedPlayerDeclaration>{};
+  String get _clubUid => widget.clubUid;
+
+  /// Les déclarations arrivent de la plus récente à la plus ancienne.
+  /// Une correction conserve la dernière fiche approuvée jusqu'à la décision.
+  List<({ManagedPlayerDeclaration latest, ManagedPlayerDeclaration? approved})>
+  _roster(List<ManagedPlayerDeclaration> declarations) {
+    final latest = <String, ManagedPlayerDeclaration>{};
+    final approved = <String, ManagedPlayerDeclaration>{};
+    final archived = <String>{};
     for (final declaration in declarations) {
-      final existing = byPlayer[declaration.managedPlayerUid];
-      if (existing == null ||
-          (declaration.declaredAt != null &&
-              (existing.declaredAt == null ||
-                  declaration.declaredAt!.isAfter(existing.declaredAt!)))) {
-        byPlayer[declaration.managedPlayerUid] = declaration;
+      final uid = declaration.managedPlayerUid;
+      if (uid.isEmpty) continue;
+      if (declaration.archived) archived.add(uid);
+      latest.putIfAbsent(uid, () => declaration);
+      if (declaration.status == ManagedPlayerDeclarationStatus.approved) {
+        approved.putIfAbsent(uid, () => declaration);
       }
     }
-    return byPlayer.values.toList(growable: false);
+    return [
+      for (final entry in latest.entries)
+        if (!archived.contains(entry.key) &&
+            entry.value.status != ManagedPlayerDeclarationStatus.withdrawn)
+          (latest: entry.value, approved: approved[entry.key]),
+    ];
   }
 
   Future<void> _openForm({ManagedPlayerDeclaration? toCorrect}) async {
-    final submitted = await Navigator.of(context).push<bool>(
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => _ManagedPlayerFormScreen(
           repository: _repository,
@@ -79,7 +100,6 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
         ),
       ),
     );
-    if (submitted == true && mounted) setState(() {});
   }
 
   /// Ouvre le depot video sur un joueur gere deja approuve.
@@ -92,7 +112,8 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
   Future<void> _addVideo(ManagedPlayerDeclaration declaration) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => AddVideo(declaredPlayerUid: declaration.managedPlayerUid),
+        builder: (_) =>
+            AddVideo(declaredPlayerUid: declaration.managedPlayerUid),
       ),
     );
   }
@@ -108,36 +129,54 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
       confirmLabel: l10n.managedPlayersArchiveConfirmAction,
       danger: true,
     );
-    if (!confirmed || !mounted) return;
+    if (!confirmed ||
+        !mounted ||
+        declaration.clubUid != _clubUid ||
+        _archiving.contains(declaration.managedPlayerUid)) {
+      return;
+    }
 
-    setState(() => _busyPlayerUid = declaration.managedPlayerUid);
+    setState(() => _archiving.add(declaration.managedPlayerUid));
     try {
       final response = await _repository.archivePlayer(
         playerUid: declaration.managedPlayerUid,
       );
-      if (!mounted) return;
+      if (!mounted || declaration.clubUid != _clubUid) return;
       if (response.success) {
-        AdFeedback.success(l10n.managedPlayersArchiveSuccessTitle, response.message);
+        AdFeedback.success(
+          l10n.managedPlayersArchiveSuccessTitle,
+          response.message,
+        );
       } else {
-        AdFeedback.error(l10n.managedPlayersActionFailedTitle, response.message);
+        AdFeedback.error(
+          l10n.managedPlayersActionFailedTitle,
+          response.message,
+        );
       }
     } finally {
-      if (mounted) setState(() => _busyPlayerUid = '');
+      if (mounted) {
+        setState(() => _archiving.remove(declaration.managedPlayerUid));
+      }
     }
   }
 
-  String _statusLabel(AppLocalizations l10n, ManagedPlayerDeclaration declaration) {
-    // L'archivage prime sur le statut d'examen : "Valide" resterait vrai
-    // historiquement, mais ne decrit plus l'etat courant du joueur une
-    // fois sa gestion terminee.
-    if (declaration.archived) return l10n.managedPlayersStatusArchived;
+  String _statusLabel(
+    AppLocalizations l10n,
+    ManagedPlayerDeclaration declaration,
+    bool hasApproval,
+  ) {
+    if (declaration.needsCompletion) return l10n.managedPlayerIncomplete;
     switch (declaration.status) {
       case ManagedPlayerDeclarationStatus.pendingReview:
-        return l10n.managedPlayersStatusPending;
+        return hasApproval
+            ? l10n.managedPlayerCorrectionPending
+            : l10n.managedPlayersStatusPending;
       case ManagedPlayerDeclarationStatus.approved:
         return l10n.managedPlayersStatusApproved;
       case ManagedPlayerDeclarationStatus.rejected:
-        return l10n.managedPlayersStatusRejected;
+        return hasApproval
+            ? l10n.managedPlayerCorrectionRejected
+            : l10n.managedPlayersStatusRejected;
       case ManagedPlayerDeclarationStatus.withdrawn:
       case ManagedPlayerDeclarationStatus.unknown:
         return '';
@@ -145,7 +184,7 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
   }
 
   Color _statusColor(ManagedPlayerDeclaration declaration) {
-    if (declaration.archived) return AdColors.onSurfaceMuted;
+    if (declaration.needsCompletion) return AdColors.warning;
     switch (declaration.status) {
       case ManagedPlayerDeclarationStatus.pendingReview:
         return AdColors.warning;
@@ -164,7 +203,10 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
     final l10n = AppLocalizations.of(context)!;
 
     return Scaffold(
-      appBar: AdAppBar(title: l10n.managedPlayersTitle, showBottomDivider: true),
+      appBar: AdAppBar(
+        title: l10n.managedPlayersTitle,
+        showBottomDivider: true,
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _openForm(),
         icon: const Icon(Icons.person_add_outlined),
@@ -172,25 +214,26 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
       ),
       body: SafeArea(
         child: StreamBuilder<List<ManagedPlayerDeclaration>>(
-          stream: _repository.watchDeclarations(_clubUid),
+          key: ValueKey(_clubUid),
+          stream: _declarations,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return AdStatePanel(
                 icon: Icons.error_outline,
                 title: l10n.managedPlayersLoadErrorTitle,
                 message: l10n.managedPlayersLoadErrorMessage,
+                action: TextButton(
+                  onPressed: () => setState(() {
+                    _declarations = _repository.watchDeclarations(_clubUid);
+                  }),
+                  child: Text(l10n.commonRetry),
+                ),
               );
             }
             if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            final players = _latestPerPlayer(snapshot.data!)
-              ..sort((a, b) {
-                final left = a.declaredAt;
-                final right = b.declaredAt;
-                if (left == null || right == null) return 0;
-                return right.compareTo(left);
-              });
+            final players = _roster(snapshot.data!);
             if (players.isEmpty) {
               return AdStatePanel(
                 icon: Icons.groups_outlined,
@@ -207,8 +250,18 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
               ),
               itemCount: players.length,
               itemBuilder: (context, index) {
-                final declaration = players[index];
-                final busy = _busyPlayerUid == declaration.managedPlayerUid;
+                final declaration = players[index].latest;
+                final approved = players[index].approved;
+                final facts = declaration.declaredFacts;
+                final summary = [
+                  ...facts.nationalities.map((code) => countryLabel(code)),
+                  if (facts.strongFoot != null) facts.strongFoot!.label(l10n),
+                  if (facts.currentClubLevel != null)
+                    facts.currentClubLevel!.label(l10n),
+                  if (facts.heightCm != null) '${facts.heightCm} cm',
+                  if (facts.weightKg != null) '${facts.weightKg} kg',
+                ];
+                final busy = _archiving.contains(declaration.managedPlayerUid);
                 return Card(
                   margin: const EdgeInsets.only(bottom: AdSpacing.sm),
                   color: AdColors.surfaceCard,
@@ -225,31 +278,69 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
                           children: [
                             Expanded(
                               child: Text(
-                                declaration.managedPlayerNom ?? '—',
-                                style: const TextStyle(fontWeight: FontWeight.w700),
+                                [
+                                  declaration.managedPlayerNom ?? '—',
+                                  if (declaration
+                                      .declaredFacts
+                                      .positionCodes
+                                      .isNotEmpty)
+                                    declaration.declaredFacts.positionCodes
+                                        .map((position) => position.label(l10n))
+                                        .join(' · '),
+                                ].join('\n'),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: AdSpacing.sm,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _statusColor(declaration).withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(AdRadius.sm),
-                              ),
-                              child: Text(
-                                _statusLabel(l10n, declaration),
-                                style: TextStyle(
-                                  color: _statusColor(declaration),
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 12,
+                            Flexible(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AdSpacing.sm,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _statusColor(declaration)
+                                      .withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(
+                                    AdRadius.sm,
+                                  ),
+                                ),
+                                child: Text(
+                                  _statusLabel(
+                                    l10n,
+                                    declaration,
+                                    approved != null,
+                                  ),
+                                  style: TextStyle(
+                                    color: _statusColor(declaration),
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
                             ),
                           ],
                         ),
-                        if (declaration.status == ManagedPlayerDeclarationStatus.rejected &&
+                        if (summary.isNotEmpty) Text(summary.join(' · ')),
+                        if (declaration.needsCompletion)
+                          Text(
+                            [
+                              if (facts.positionCodes.isEmpty)
+                                l10n.managedPlayerMissingPosition,
+                              if (facts.nationalities.isEmpty)
+                                l10n.managedPlayerMissingNationality,
+                            ].join(' · '),
+                            style: const TextStyle(color: AdColors.warning),
+                          )
+                        else if (approved == null &&
+                            declaration.status ==
+                                ManagedPlayerDeclarationStatus.pendingReview)
+                          Text(l10n.managedPlayerWaitingVideo)
+                        else if (approved?.mediaAllowed == false)
+                          Text(l10n.managedPlayerNoMediaConsent),
+                        if (declaration.status ==
+                                ManagedPlayerDeclarationStatus.rejected &&
                             declaration.rejectionReason != null) ...[
                           const SizedBox(height: 4),
                           Text(
@@ -260,32 +351,43 @@ class _ManagedPlayersScreenState extends State<ManagedPlayersScreen> {
                             ),
                           ),
                         ],
-                        if (!declaration.archived) ...[
-                          const SizedBox(height: AdSpacing.sm),
-                          Wrap(
-                            spacing: AdSpacing.sm,
-                            children: [
-                              if (declaration.status ==
-                                  ManagedPlayerDeclarationStatus.approved)
-                                TextButton.icon(
-                                  onPressed: busy ? null : () => _addVideo(declaration),
-                                  icon: const Icon(Icons.video_call_outlined, size: 18),
-                                  label: Text(l10n.clubSquadAddVideoAction),
-                                ),
-                              TextButton(
+
+                        const SizedBox(height: AdSpacing.sm),
+                        Wrap(
+                          spacing: AdSpacing.sm,
+                          children: [
+                            if (approved != null && approved.mediaAllowed)
+                              TextButton.icon(
                                 onPressed: busy
                                     ? null
-                                    : () => _openForm(toCorrect: declaration),
-                                child: Text(l10n.managedPlayersCorrectAction),
+                                    : () => _addVideo(declaration),
+                                icon: const Icon(
+                                  Icons.video_call_outlined,
+                                  size: 18,
+                                ),
+                                label: Text(l10n.clubSquadAddVideoAction),
                               ),
-                              TextButton(
-                                onPressed: busy ? null : () => _archive(l10n, declaration),
-                                style: TextButton.styleFrom(foregroundColor: AdColors.error),
-                                child: Text(l10n.managedPlayersArchiveAction),
+                            TextButton(
+                              onPressed: busy
+                                  ? null
+                                  : () => _openForm(toCorrect: declaration),
+                              child: Text(
+                                declaration.needsCompletion
+                                    ? l10n.managedPlayerCompleteAction
+                                    : l10n.managedPlayersCorrectAction,
                               ),
-                            ],
-                          ),
-                        ],
+                            ),
+                            TextButton(
+                              onPressed: busy
+                                  ? null
+                                  : () => _archive(l10n, declaration),
+                              style: TextButton.styleFrom(
+                                foregroundColor: AdColors.error,
+                              ),
+                              child: Text(l10n.managedPlayersArchiveAction),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -317,8 +419,11 @@ class _ManagedPlayerFormScreen extends StatefulWidget {
 }
 
 class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
-  final _formKey = GlobalKey<FormState>();
+  bool _showErrors = false;
+  ClubLevel? _level;
   final _nameController = TextEditingController();
+  // Keep the key until this form closes, including after a network timeout.
+  late final String _requestId = const Uuid().v4();
   final _heightController = TextEditingController();
   final _weightController = TextEditingController();
 
@@ -327,6 +432,7 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
   StrongFoot? _strongFoot;
   DateTime? _birthDate;
   bool _busy = false;
+  bool _unconfirmed = false;
 
   bool get _isCorrection => widget.existing != null;
 
@@ -339,6 +445,7 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
       _positions.addAll(existing.declaredFacts.positionCodes);
       _nationalities.addAll(existing.declaredFacts.nationalities);
       _strongFoot = existing.declaredFacts.strongFoot;
+      _level = existing.declaredFacts.currentClubLevel;
       if (existing.declaredFacts.heightCm != null) {
         _heightController.text = existing.declaredFacts.heightCm.toString();
       }
@@ -407,8 +514,11 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
   Map<String, dynamic> _declaredFacts() {
     return <String, dynamic>{
       if (_positions.isNotEmpty)
-        'positionCodes': _positions.map((position) => position.code).toList(growable: false),
+        'positionCodes': _positions
+            .map((position) => position.code)
+            .toList(growable: false),
       if (_nationalities.isNotEmpty) 'nationalities': _nationalities,
+      if (_level != null) 'currentClubLevel': _level!.code,
       if (_strongFoot != null) 'strongFoot': _strongFoot!.code,
       if (_intOrNull(_heightController.text) != null)
         'heightCm': _intOrNull(_heightController.text),
@@ -417,52 +527,68 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
     };
   }
 
-  Future<void> _submit(AppLocalizations l10n) async {
-    final existing = widget.existing;
-    if (existing != null) {
-      setState(() => _busy = true);
-      try {
-        final response = await widget.repository.submitCorrection(
-          playerUid: existing.managedPlayerUid,
-          declaredFacts: _declaredFacts(),
-        );
-        if (!mounted) return;
-        if (response.success) {
-          AdFeedback.success(l10n.managedPlayerFormSuccessTitle, response.message);
-          Navigator.of(context).pop(true);
-          return;
-        }
-        AdFeedback.error(l10n.managedPlayerFormFailedTitle, response.message);
-      } finally {
-        if (mounted) setState(() => _busy = false);
-      }
-      return;
+  List<String> _errors(AppLocalizations l10n) {
+    final name = _nameController.text.trim();
+    bool invalidSize(String raw, int min, int max) {
+      if (raw.trim().isEmpty) return false;
+      final value = _intOrNull(raw);
+      return value == null || value < min || value > max;
     }
 
-    if (!(_formKey.currentState?.validate() ?? false)) return;
-    final birthDate = _birthDate;
-    if (birthDate == null) {
-      AdFeedback.error(
-        l10n.managedPlayerFormFailedTitle,
+    return [
+      if (!_isCorrection && name.isEmpty) l10n.managedPlayerFormNameRequired,
+      if (!_isCorrection && containsContactDetails(name))
+        l10n.editProfileContactDetailsValidator,
+      if (!_isCorrection && _birthDate == null)
         l10n.managedPlayerFormBirthDateRequired,
-      );
+      if (_positions.isEmpty) l10n.managedPlayerMissingPosition,
+      if (_nationalities.isEmpty) l10n.managedPlayerMissingNationality,
+      if (invalidSize(_heightController.text, 120, 230))
+        l10n.managedPlayerHeightError,
+      if (invalidSize(_weightController.text, 30, 150))
+        l10n.managedPlayerWeightError,
+    ];
+  }
+
+  Future<void> _submit(AppLocalizations l10n) async {
+    if (_busy) return;
+    if (_errors(l10n).isNotEmpty) {
+      setState(() => _showErrors = true);
       return;
     }
-
+    final existing = widget.existing;
     setState(() => _busy = true);
     try {
-      final response = await widget.repository.declarePlayer(
-        nom: _nameController.text,
-        birthDate: birthDate,
-        declaredFacts: _declaredFacts(),
-      );
+      final response = existing == null
+          ? await widget.repository.declarePlayer(
+              requestId: _requestId,
+              nom: _nameController.text,
+              birthDate: _birthDate!,
+              declaredFacts: _declaredFacts(),
+            )
+          : await widget.repository.submitCorrection(
+              requestId: _requestId,
+              playerUid: existing.managedPlayerUid,
+              replacesDeclarationId:
+                  existing.status ==
+                      ManagedPlayerDeclarationStatus.pendingReview
+                  ? existing.id
+                  : null,
+              declaredFacts: _declaredFacts(),
+            );
       if (!mounted) return;
       if (response.success) {
-        AdFeedback.success(l10n.managedPlayerFormSuccessTitle, response.message);
+        AdFeedback.success(
+          l10n.managedPlayerFormSuccessTitle,
+          response.message,
+        );
         Navigator.of(context).pop(true);
-        return;
+      } else {
+        setState(() => _unconfirmed = response.retriable);
+        if (!_unconfirmed) {
+          AdFeedback.error(l10n.managedPlayerFormFailedTitle, response.message);
+        }
       }
-      AdFeedback.error(l10n.managedPlayerFormFailedTitle, response.message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -482,11 +608,18 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
       ),
       body: SafeArea(
         child: Form(
-          key: _formKey,
+          onChanged: () {
+            if (_showErrors) setState(() {});
+          },
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              if (!_isCorrection)
+              if (_isCorrection)
+                Text(
+                  _nameController.text,
+                  style: Theme.of(context).textTheme.titleMedium,
+                )
+              else
                 AdSectionCard(
                   title: l10n.managedPlayerFormIdentitySectionTitle,
                   subtitle: l10n.managedPlayerFormIdentitySectionSubtitle,
@@ -499,16 +632,8 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                           labelText: l10n.managedPlayerFormNameLabel,
                           border: const OutlineInputBorder(),
                         ),
-                        validator: (value) {
-                          final text = (value ?? '').trim();
-                          if (text.isEmpty) {
-                            return l10n.managedPlayerFormNameRequired;
-                          }
-                          if (containsContactDetails(text)) {
-                            return l10n.editProfileContactDetailsValidator;
-                          }
-                          return null;
-                        },
+                        maxLength: 120,
+                        enabled: !_busy,
                       ),
                       const SizedBox(height: 12),
                       OutlinedButton.icon(
@@ -544,7 +669,7 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                     ],
                   ),
                 ),
-              if (!_isCorrection) const SizedBox(height: 16),
+              const SizedBox(height: 16),
               AdSectionCard(
                 title: l10n.managedPlayerFormFootballSectionTitle,
                 subtitle: l10n.managedPlayerFormFootballSectionSubtitle,
@@ -553,7 +678,7 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      l10n.profilePositionsLabel,
+                      l10n.advancedFormPositionsRequiredLabel,
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 8),
@@ -564,13 +689,15 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                         return FilterChip(
                           label: Text(position.label(l10n)),
                           selected: _positions.contains(position),
-                          onSelected: _busy ? null : (_) => _togglePosition(position),
+                          onSelected: _busy
+                              ? null
+                              : (_) => _togglePosition(position),
                         );
                       }).toList(),
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      l10n.profileNationalitiesLabel,
+                      l10n.advancedFormNationalitiesRequiredLabel,
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     const SizedBox(height: 8),
@@ -583,7 +710,9 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                             label: Text(countryLabel(code)),
                             onDeleted: _busy
                                 ? null
-                                : () => setState(() => _nationalities.remove(code)),
+                                : () => setState(
+                                    () => _nationalities.remove(code),
+                                  ),
                           ),
                         ),
                         if (_nationalities.length < 3)
@@ -595,7 +724,30 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                       ],
                     ),
                     const SizedBox(height: 16),
+                    DropdownButtonFormField<ClubLevel>(
+                      isExpanded: true,
+                      initialValue: _level,
+                      decoration: InputDecoration(
+                        labelText: l10n.advancedFormClubLevelFieldLabel,
+                        border: const OutlineInputBorder(),
+                      ),
+                      items: [
+                        for (final level in ClubLevel.values)
+                          DropdownMenuItem(
+                            value: level,
+                            child: Text(
+                              level.label(l10n),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(() => _level = value),
+                    ),
+                    const SizedBox(height: 12),
                     DropdownButtonFormField<StrongFoot>(
+                      isExpanded: true,
                       initialValue: _strongFoot,
                       decoration: InputDecoration(
                         labelText: l10n.profileStrongFootLabel,
@@ -609,7 +761,9 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                             ),
                           )
                           .toList(),
-                      onChanged: _busy ? null : (value) => setState(() => _strongFoot = value),
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(() => _strongFoot = value),
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -619,7 +773,7 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                             controller: _heightController,
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
-                              labelText: l10n.profileHeightLabel,
+                              labelText: l10n.advancedFormHeightFieldLabel,
                               border: const OutlineInputBorder(),
                             ),
                           ),
@@ -630,7 +784,7 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                             controller: _weightController,
                             keyboardType: TextInputType.number,
                             decoration: InputDecoration(
-                              labelText: l10n.profileWeightLabel,
+                              labelText: l10n.advancedFormWeightFieldLabel,
                               border: const OutlineInputBorder(),
                             ),
                           ),
@@ -641,6 +795,20 @@ class _ManagedPlayerFormScreenState extends State<_ManagedPlayerFormScreen> {
                 ),
               ),
               const SizedBox(height: 24),
+              if (_showErrors)
+                for (final error in _errors(l10n))
+                  Text(
+                    '• $error',
+                    style: const TextStyle(color: AdColors.error),
+                  ),
+              if (_unconfirmed)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    l10n.managedPlayerSubmissionUnconfirmed,
+                    style: const TextStyle(color: AdColors.warning),
+                  ),
+                ),
               AdButton(
                 label: _isCorrection
                     ? l10n.managedPlayerFormCorrectAction

@@ -87,7 +87,14 @@ class Event {
   DateTime? archivedAt;
   DateTime? lastUpdated;
 
+  // Local read state only. Never serialize to the public document.
+  bool participationUnavailable = false;
+  // Le total privé inclut aussi les autres joueurs, absents de la liste locale.
+  int? privateParticipantCount;
+  int get participantCount => privateParticipantCount ?? participants.length;
+
   Event({
+    this.privateParticipantCount,
     required this.id,
     required this.titre,
     required this.description,
@@ -161,6 +168,13 @@ class Event {
     return null;
   }
 
+  static List<Map<String, dynamic>> participantRows(Map<String, dynamic> map) {
+    if (map['privateParticipation'] == true) return [];
+    final rows = _readFirst(map, ['participants', 'inscrits', 'candidats']);
+    if (rows is! List) return [];
+    return rows.whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList();
+  }
+
   static dynamic _readFirst(Map<String, dynamic> map, List<String> keys) {
     for (final key in keys) {
       if (map.containsKey(key) && map[key] != null) {
@@ -179,7 +193,7 @@ class Event {
     return null;
   }
 
-  int get nbParticipants => participants.length;
+  int get nbParticipants => participantCount;
 
   bool get isExpired => dateFin.isBefore(DateTime.now());
 
@@ -223,14 +237,6 @@ class Event {
     Map<String, dynamic> map, {
     String? fallbackId,
   }) {
-    final rawParticipants =
-        _readFirst(map, ['participants', 'inscrits', 'candidats']);
-    final participantMaps = rawParticipants is List
-        ? rawParticipants
-            .whereType<Map>()
-            .map((entry) => Map<String, dynamic>.from(entry))
-            .toList()
-        : const <Map<String, dynamic>>[];
 
     final rawOrganisateur =
         _readFirst(map, ['organisateur', 'owner', 'author', 'recruteur']);
@@ -275,6 +281,8 @@ class Event {
     final resolvedId = rawId.isNotEmpty ? rawId : (fallbackId ?? '');
 
     return Event(
+      privateParticipantCount: map['privateParticipation'] == true
+          ? (map['participantCount'] as num?)?.toInt() ?? 0 : null,
       id: resolvedId,
       titre: _readFirst(map, ['titre', 'title', 'nom'])?.toString() ?? '',
       description:
@@ -288,7 +296,7 @@ class Event {
         _readFirst(map, ['dateFin', 'endDate', 'expirationDate']),
       ),
       organisateur: AppUser.fromEmbeddedMap(organisateurMap),
-      participants: participantMaps.map(AppUser.fromEmbeddedMap).toList(),
+      participants: participantRows(map).map(AppUser.fromEmbeddedMap).toList(),
       statut: normalizeStatus(
         _readFirst(map, ['statut', 'status'])?.toString() ?? 'ouvert',
       ),

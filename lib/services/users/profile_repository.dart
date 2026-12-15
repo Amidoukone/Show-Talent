@@ -398,7 +398,14 @@ class ProfileRepository {
     final source = includePrivateFields
         ? _usersCollection
         : _publicProfilesCollection;
-    final doc = await _getWithRetry(source.doc(uid));
+    final ref = source.doc(uid);
+    var doc = await _getWithRetry(ref);
+    // Projection creation is asynchronous after a club link or invitation.
+    // Retry absence only, never bypass an explicit withheld projection.
+    if (!includePrivateFields && !doc.exists) {
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      doc = await _getWithRetry(ref, source: Source.server);
+    }
     if (!doc.exists) {
       return null;
     }

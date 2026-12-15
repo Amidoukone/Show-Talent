@@ -3,7 +3,22 @@ import {createRequire} from 'node:module';
 import test from 'node:test';
 
 const require = createRequire(import.meta.url);
-const {toBirthYear} = require('../../functions/lib/user_search_fields.js');
+const {toBirthYear, contactAgeChanged} = require('../../functions/lib/user_search_fields.js');
+const {Timestamp} = createRequire(new URL('../../functions/package.json', import.meta.url))('firebase-admin/firestore');
+
+test('contact updates skip unchanged dates, preserving transitions and ambiguous data', () => {
+  const snapshot = (date, exists = true) => ({exists, get: key => key === 'birthDate' ? date : undefined});
+  const changed = (a, b) => contactAgeChanged({before: snapshot(a), after: snapshot(b)});
+  assert.equal(changed(undefined, undefined), false);
+  assert.equal(changed('2003-10-05', '2003-10-05'), false);
+  assert.equal(changed(new Timestamp(123, 1), new Timestamp(123, 1)), false);
+  assert.equal(changed(new Timestamp(123, 1), new Timestamp(123, 2)), true);
+  assert.equal(changed('2003-10-05', undefined), true);
+  assert.equal(changed(undefined, '2003-10-05'), true);
+  assert.equal(changed(123, 123), true);
+  assert.equal(contactAgeChanged({before: snapshot(undefined, false), after: snapshot()}), true);
+  assert.equal(contactAgeChanged({before: snapshot(), after: snapshot(undefined, false)}), true);
+});
 const {
   isUnderEighteen,
   parseManagedBirthDate,

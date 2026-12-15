@@ -235,8 +235,8 @@ void main() {
         expect(screen, isNot(contains('AdFeedback.success(')));
         expect(screen, contains('response.message'));
         expect(screen, contains('ContactContext.offer('));
-        expect(screen, contains('startGuidedConversation('));
-        expect(screen, contains('findExistingConversationId('));
+        expect(screen, contains('ChatScreen.openSupport('));
+        expect(screen, isNot(contains('findExistingConversationId(')));
         expect(screen, contains('filteredOut: true'));
         expect(screen, contains('_resetFilters()'));
         expect(screen, contains("arguments: {'tab': 0}"));
@@ -294,7 +294,9 @@ void main() {
       expect(controller, contains("e.code == 'not_applied'"));
       expect(controller, contains('fetchOffersPage('));
       expect(controller, isNot(contains('runTransaction')));
-      expect(repository, contains('runTransaction'));
+      expect(repository, contains('OpportunityParticipation.update('));
+      expect(File('lib/services/opportunity_participation.dart').readAsStringSync(),
+          contains('runTransaction<bool>'));
       expect(repository, contains('class OfferFeedCursor'));
       expect(repository, contains('class OfferQueryFilter'));
       expect(repository, contains('Stream<OfferLiveBatch> watchOffers'));
@@ -307,7 +309,7 @@ void main() {
       expect(repository, contains('startAfterDocument'));
       expect(repository, contains("'statut'"));
       expect(repository, contains("'dateFin'"));
-      expect(repository, contains('_extractCandidateMaps'));
+      expect(repository, contains('Offre.candidateRows(data)'));
       expect(repository, contains("payload.remove('pieceJointeUrl')"));
       expect(
         repository,

@@ -73,14 +73,15 @@
     "users:search-fields:check:production": "node .\\scripts\\refresh-user-search-fields.mjs --environment production",
     "users:search-fields:refresh:production": "node .\\scripts\\refresh-user-search-fields.mjs --environment production --apply",
     "auth-action:domains:generate": "node scripts/generate-auth-action-domain-config.mjs",
-    "hosting:marketing:deploy:staging": "npm run auth-action:domains:generate && firebase.cmd deploy --only hosting:marketing --project staging",
-    "hosting:marketing:deploy:production": "npm run auth-action:domains:generate && firebase.cmd deploy --only hosting:marketing --project production",
+    "hosting:marketing:deploy:staging": "node scripts/deploy-staging-hosting.mjs",
+    "hosting:marketing:deploy:production": "firebase deploy --only hosting:marketing --project production",
     "site:images:hash": "node scripts/hash-site-images.mjs",
     "site:images:check": "node scripts/hash-site-images.mjs --check",
     "rules:test": "npm --prefix functions run build && firebase emulators:exec --only firestore --project demo-adfoot \"node test/rules/firestore-rules.test.mjs\"",
     "rules:test:storage": "firebase emulators:exec --only firestore,storage --project demo-adfoot \"node test/rules/storage-rules.test.mjs\"",
     "rules:test:regressions": "npm --prefix functions run build && firebase emulators:exec --only firestore,storage --project demo-adfoot \"node test/rules/predeployment-regressions.integration.mjs\"",
-    "rules:test:all": "npm run rules:test && npm run rules:test:storage && npm run rules:test:regressions",
+    "rules:test:transition": "firebase emulators:exec --only firestore --project demo-adfoot \"node test/rules/firestore-transition-rules.test.mjs\"",
+    "rules:test:all": "npm run rules:test && npm run rules:test:transition && npm run rules:test:storage && npm run rules:test:regressions",
     "release:version:check": "node scripts/check-store-version.mjs",
     "push:ios:list:production": "node .\\scripts\\check-ios-push-delivery.mjs --environment production --list",
     "push:ios:check:production": "node .\\scripts\\check-ios-push-delivery.mjs --environment production",
@@ -97,9 +98,25 @@
   "dependencies": {
     "firebase-admin": "^13.10.0"
   },
+  "overrides": {
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "1.14.7"
+    },
+    "firebase-tools": {
+      "tar": "8.0.2"
+    },
+    "@google-cloud/pubsub@5": {
+      "@opentelemetry/core": "2.8.0"
+    },
+    "google-gax@5": {
+      "rimraf": "6.1.4"
+    },
+    "glob@10": "14.0.9",
+    "uuid@9": "11.1.1"
+  },
   "devDependencies": {
-    "@firebase/rules-unit-testing": "^4.0.1",
-    "firebase": "^11.10.0",
-    "firebase-tools": "15.30.0"
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "firebase": "^12.19.0",
+    "firebase-tools": "15.39.0"
   }
 }

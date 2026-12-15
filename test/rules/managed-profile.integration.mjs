@@ -12,6 +12,7 @@ export async function checkManagedProfiles(check) {
   const {provisionManagedAccount} = require('../../functions/lib/managed_accounts.js');
   const email = require('../../functions/lib/email_delivery.js');
   const uid = 'audit_managed_player';
+  await db.collection('users').doc('audit_admin').set({role: 'admin', authDisabled: false});
   const peer = 'audit_managed_peer';
   const user = db.collection('users').doc(uid);
   const privateContact = user.collection('private').doc('contact');

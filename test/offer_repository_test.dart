@@ -53,6 +53,21 @@ Offre _offer({
 
 void main() {
   group('OfferRepository', () {
+    test('first application preserves the original rows from applications', () async {
+      final firestore = FakeFirebaseFirestore();
+      final repository = OfferRepository(firestore: firestore);
+      final offer = _offer();
+      await repository.publishOffer(offer);
+      final ref = firestore.doc('offres/offer-1');
+      final original = {'uid': 'older', 'historicalField': 'preserved'};
+      await ref.update({'candidats': FieldValue.delete(), 'applications': [original]});
+      final player = _user('current', 'joueur');
+      await repository.applyToOffer(player: player, offer: offer);
+      expect((await ref.get()).data()!['candidats'], [original, player.toEmbeddedMap()]);
+      await repository.withdrawFromOffer(player: player, offer: offer);
+      expect((await ref.get()).data()!['candidats'], [original]);
+    });
+
     test('publishOffer normalizes status and omits empty attachment', () async {
       final firestore = FakeFirebaseFirestore();
       final repository = OfferRepository(firestore: firestore);

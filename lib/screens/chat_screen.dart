@@ -64,11 +64,74 @@ class ChatUi {
 class ChatScreen extends StatefulWidget {
   final String conversationId;
   final AppUser otherUser;
+  final String initialDraft;
+
+  static bool _openingSupport = false;
+
+  static Future<void> openSupport(
+    AppUser sender,
+    AppLocalizations l10n, {
+    ContactContext? source,
+    bool protectedProfile = false,
+  }) async {
+    if (_openingSupport) return;
+    if (sender.isMinorProfile || sender.isManagedProfile ||
+        (protectedProfile && !sender.isVerifiedRecruiter)) {
+      AdFeedback.info(l10n.messagingMediatedTitle, l10n.messagingMediatedMessage);
+      return;
+    }
+    if (!sender.allowMessages) {
+      AdFeedback.warning(
+        l10n.profileMessagingDisabledTitle,
+        l10n.profileMessagingDisabledSenderMessage,
+      );
+      return;
+    }
+    _openingSupport = true;
+    final route = Get.currentRoute;
+    try {
+      final policy = await MessagingPolicyService().fetch();
+      final uid = policy.supportFor(sender.uid);
+      if (uid == null) {
+        throw ChatFlowException(l10n.selectUserConversationUnavailableMessage);
+      }
+      final users = Get.find<UserController>();
+      await users.ensurePublicUsers([uid]);
+      final support = users.usersCache[uid];
+      if (support == null || support.uid != uid || !support.allowMessages) {
+        throw ChatFlowException(l10n.selectUserConversationUnavailableMessage);
+      }
+      if (route != Get.currentRoute) return;
+      final id = await Get.find<ChatController>().createOrGetConversation(
+        currentUserId: sender.uid,
+        otherUserId: uid,
+        currentUserName: sender.nom,
+        otherUserName: support.nom,
+      );
+      if (route != Get.currentRoute) return;
+      final title = protectedProfile ? null : source?.normalizedTitle;
+      await Get.to(() => ChatScreen(
+        conversationId: id,
+        otherUser: support,
+        initialDraft: title == null ? '' : '${source!.displayLabel} — $title\n',
+      ));
+    } on ChatFlowException catch (error) {
+      AdFeedback.error(l10n.profileMessagingErrorTitle, error.message);
+    } catch (error, stackTrace) {
+      AppLogger.warning('Support unavailable', source: 'ChatScreen.openSupport',
+          error: error, stackTrace: stackTrace);
+      AdFeedback.error(l10n.profileMessagingErrorTitle,
+          l10n.selectUserConversationUnavailableMessage);
+    } finally {
+      _openingSupport = false;
+    }
+  }
 
   const ChatScreen({
     super.key,
     required this.conversationId,
     required this.otherUser,
+    this.initialDraft = '',
   });
 
   @override
@@ -119,6 +182,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    messageController.text = widget.initialDraft;
     MessagingPolicyService().policyNotifier.addListener(_policyChanged);
     WidgetsBinding.instance.addObserver(this);
 
@@ -295,7 +359,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     return Obx(() {
       final isBlockedPair = _blockController.isBlocked(otherUser.uid);
-      final allowedPair = MessagingPolicyService().cached.canOpenConversationWith(otherUser.uid, senderUid: currentUser.uid);
+      final allowedPair = MessagingPolicyService().cached.isSupportConversation(
+        currentUser.uid,
+        otherUser.uid,
+      );
       final canMessage =
           allowedPair && currentUser.allowMessages && otherUser.allowMessages && !isBlockedPair;
       final disabledHint = !allowedPair ? l10n.messagingMediatedMessage : isBlockedPair
@@ -741,7 +808,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // message qui n'a rien a voir avec la vraie raison et qui pousse
       // l'utilisateur a se reconnecter pour rien.
       final policy = await MessagingPolicyService().fetch();
-      if (!policy.canOpenConversationWith(recipientId, senderUid: senderId)) {
+      if (!policy.isSupportConversation(senderId, recipientId)) {
         AdFeedback.info(l10n.messagingMediatedTitle, l10n.messagingMediatedMessage);
         return;
       }

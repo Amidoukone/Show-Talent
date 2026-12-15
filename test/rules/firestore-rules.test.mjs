@@ -193,6 +193,12 @@ const minor = env.authenticatedContext(MINOR).firestore();
 // admin/scripts/create_admin_account.mjs, donc l'exiger decrit la realite
 // plutot qu'elle ne la contraint.
 const admin = env.authenticatedContext(ADMIN, {admin: true}).firestore();
+await env.withSecurityRulesDisabled(async (ctx) => {
+  await setDoc(doc(ctx.firestore(), 'users', 'erasing_admin'),
+    {...embedded('erasing_admin', 'admin'), accountErasurePending: true});
+});
+await check('une suppression en cours ferme les listes administratives', 'deny', () =>
+  getDocs(collection(env.authenticatedContext('erasing_admin', {admin: true}).firestore(), 'users')));
 
 const rivalRow = embedded(RIVAL, 'joueur');
 const playerRow = embedded(PLAYER, 'joueur');
@@ -207,6 +213,36 @@ await env.withSecurityRulesDisabled(async (ctx) => {
 });
 await syncPublicProfile(PLAYER);
 await syncPublicProfile(RECRUITER);
+
+for (const [id, flags, video] of [
+  ['archived_player', {managedPlayerArchived: true, profileSubmittedAt: new Date()}, {}],
+  ['pending_managed', {isManagedProfile: true, profileVerified: true}, {}],
+  ['withdrawn_consent', {}, {playerConsentRequired: true, playerConsentDecision: 'refused', playerConsentAt: new Date()}],
+]) {
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), 'users', id), {...embedded(id, 'joueur'),
+      authDisabled: false, isMinorProfile: false, profilePublic: true, ...flags});
+    await setDoc(doc(ctx.firestore(), 'videos', id), {uid: PLAYER, playerUid: id, status: 'ready', ...video});
+  });
+  await check('lecture publique interdite ' + id, 'deny', () =>
+    getDoc(doc(env.unauthenticatedContext().firestore(), 'videos', id)));
+}
+
+await check('une fiche masquee ne devient pas une preuve de publication', 'allow', async () => {
+  const uid = 'legacy_withheld';
+  await env.withSecurityRulesDisabled(async ctx => {
+    await setDoc(doc(ctx.firestore(), 'users', uid), {
+      role: 'joueur', isMinorProfile: false, authDisabled: false, profilePublic: true,
+    });
+  });
+  await syncPublicProfile(uid);
+  const first = await getDoc(doc(admin, 'public_profiles', uid));
+  assert.equal(first.data()?.profileState, 'withheld');
+  await syncPublicProfile(uid);
+  const second = await getDoc(doc(admin, 'public_profiles', uid));
+  assert.deepEqual(second.data(), first.data());
+  assert.equal((await getDoc(doc(admin, 'users', uid))).data().profileSubmittedAt, undefined);
+});
 
 // La porte de publication, prouvee par la vraie fonction et non par un
 // document seme a la main : un compte cree et actif qui n'a jamais soumis son
@@ -305,6 +341,22 @@ await check('un mineur ne peut pas se declarer adulte', 'deny', () =>
 
 /* ---------------- Offer candidates ---------------- */
 
+for (const [collection, roster, alias, owner, status] of [
+  ['offres', 'candidats', 'applications', 'recruteur', 'ouverte'],
+  ['events', 'participants', 'inscrits', 'organisateur', 'ouvert'],
+]) {
+  const id = 'legacy-roster';
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), collection, id), {
+      statut: status, [owner]: embedded(RECRUITER, 'recruteur'), [alias]: [rivalRow],
+    });
+  });
+  await check(collection + ' conserve les inscriptions historiques au premier ajout', 'allow', () =>
+    updateDoc(doc(player, collection, id), {[roster]: [rivalRow, playerRow], lastUpdated: serverTimestamp()}));
+  await check(collection + ' conserve les autres inscrits historiques au retrait', 'allow', () =>
+    updateDoc(doc(player, collection, id), {[roster]: [rivalRow], lastUpdated: serverTimestamp()}));
+}
+
 await check('un joueur postule (s\'ajoute lui-meme)', 'allow', () =>
   updateDoc(doc(player, 'offres', OFFER), {
     candidats: [rivalRow, playerRow],
@@ -373,6 +425,21 @@ await check('un lecteur gonfle le compteur de vues', 'deny', () =>
   }));
 
 /* ---------------- Event participants ---------------- */
+
+for (const [id, fields, expectation] of [
+  ['legacy-capacity-available', {capacity: '2'}, 'allow'],
+  ['legacy-capacity-full', {maxParticipants: '1'}, 'deny'],
+  ['legacy-selection-only', {isPublic: false}, 'deny'],
+]) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'events', id), {
+      statut: 'ouvert', organisateur: embedded(RECRUITER, 'recruteur'), inscrits: [rivalRow], ...fields,
+    });
+  });
+  await check(id, expectation, () => updateDoc(doc(player, 'events', id), {
+    participants: [rivalRow, playerRow], lastUpdated: serverTimestamp(),
+  }));
+}
 
 await check('un joueur s\'inscrit a un evenement', 'allow', () =>
   updateDoc(doc(player, 'events', EVENT), {

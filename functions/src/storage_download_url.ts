@@ -76,6 +76,24 @@ export function buildStorageDownloadUrl(
 }
 
 /**
+ * @param {string} id Video document ID.
+ * @return {string[]} Supported thumbnail paths.
+ */
+function videoThumbnailPaths(id: string): string[] {
+  return ["jpg", "jpeg", "png"].map((ext) => `thumbnails/thumbnail_${id}.${ext}`);
+}
+
+/**
+ * Enumerates the storage namespace owned by one video, including orphan renditions.
+ * @param {string} id Video document ID.
+ * @return {Promise<string[]>} Object paths belonging to that document.
+ */
+export async function videoObjectPaths(id: string): Promise<string[]> {
+  const [files] = await storage.bucket().getFiles({prefix: `mp4/${id}/`});
+  return [`videos/${id}.mp4`, ...videoThumbnailPaths(id), ...files.map((file) => file.name)];
+}
+
+/**
  * Locates a video's still, wherever it ended up.
  *
  * The document's own `thumbnailPath` is authoritative when the object is
@@ -94,17 +112,12 @@ export async function resolveThumbnailObjectPath(
 ): Promise<string> {
   const bucket = storage.bucket(bucketName);
 
-  if (typeof thumbnailPath === "string" && thumbnailPath.trim()) {
-    const recorded = thumbnailPath.trim();
-    const [exists] = await bucket.file(recorded).exists();
-    if (exists) return recorded;
+  const candidates = videoThumbnailPaths(videoId);
+  if (thumbnailPath && candidates.includes(thumbnailPath)) {
+    candidates.splice(candidates.indexOf(thumbnailPath), 1);
+    candidates.unshift(thumbnailPath);
   }
-
-  for (const candidate of [
-    `thumbnails/thumbnail_${videoId}.jpg`,
-    `thumbnails/thumbnail_${videoId}.jpeg`,
-    `thumbnails/thumbnail_${videoId}.png`,
-  ]) {
+  for (const candidate of candidates) {
     const [exists] = await bucket.file(candidate).exists();
     if (exists) return candidate;
   }

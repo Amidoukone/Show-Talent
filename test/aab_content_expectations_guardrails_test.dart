@@ -13,11 +13,9 @@ import 'package:flutter_test/flutter_test.dart';
 /// previous release's Dart snapshot with a correct manifest; nothing read the
 /// artifact. Now something does — and this test keeps what it reads honest.
 void main() {
-  final expectations =
-      jsonDecode(
-            File('scripts/aab-content-expectations.json').readAsStringSync(),
-          )
-          as Map<String, dynamic>;
+  final expectations = jsonDecode(
+    File('scripts/aab-content-expectations.json').readAsStringSync(),
+  ) as Map<String, dynamic>;
 
   List<Map<String, dynamic>> entries(String key) =>
       ((expectations[key] as List<dynamic>?) ?? <dynamic>[])
@@ -90,6 +88,12 @@ void main() {
     expect(build, contains('check-aab-contents.ps1'));
     expect(build, contains(r'[switch]$SkipContentCheck'));
     expect(build, contains(r'if ($LASTEXITCODE -ne 0)'));
+    final check = build.indexOf(r'& $contentCheckScript -Path $aabPath');
+    expect(check, isNonNegative);
+    expect(
+      build.indexOf(r'Copy-Item -LiteralPath $aabPath'),
+      greaterThan(check),
+    );
   });
 
   test('the bundle check searches all three Dart string encodings', () {

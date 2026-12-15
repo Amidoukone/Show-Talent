@@ -273,8 +273,7 @@ class NotificationService {
       return false;
     }
 
-    await UserRepository().saveFcmToken(user.uid, token);
-    return true;
+    return UserRepository().saveFcmToken(user.uid, token);
   }
 
   /// Clears server-side and/or local FCM registration on sign-out or deletion.
@@ -288,18 +287,33 @@ class NotificationService {
       token = await FirebaseMessaging.instance
           .getToken()
           .timeout(const Duration(seconds: 3));
-    } catch (_) {}
+    } catch (error) {
+      AppLogger.warning(
+        'Token lookup failed during sign-out (${error.runtimeType})',
+        source: 'notifications/token_lookup',
+      );
+    }
 
     // Telling the server which token to detach and deleting the local token
     // are independent of each other -- only the lookup above feeds both.
     await Future.wait<void>([
       if (clearServer)
-        UserRepository().clearFcmToken(token: token).catchError((_) {}),
+        UserRepository().clearFcmToken(token: token).catchError((Object error) {
+          AppLogger.error(
+            'Device detachment unavailable (${error.runtimeType})',
+            source: 'notifications/token_detach',
+          );
+        }),
       if (!kIsWeb)
         FirebaseMessaging.instance
             .deleteToken()
             .timeout(const Duration(seconds: 3))
-            .catchError((_) {}),
+            .catchError((Object error) {
+              AppLogger.error(
+                'Local token deletion failed (${error.runtimeType})',
+                source: 'notifications/token_delete',
+              );
+            }),
     ]);
   }
 

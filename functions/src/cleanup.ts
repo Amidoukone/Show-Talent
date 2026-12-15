@@ -877,8 +877,9 @@ export const cleanupDeletedConversationMessages = onDocumentDeleted(
   async (event) => {
     const conversationId = event.params.conversationId;
     if (!conversationId) return;
-    await db.recursiveDelete(
-      db.collection("conversations").doc(conversationId).collection("messages"),
-    );
+    await Promise.all([
+      db.recursiveDelete(db.collection("conversations").doc(conversationId).collection("messages")),
+      db.recursiveDelete(db.collection("push_message_receipts").doc(conversationId)),
+    ]);
   },
 );

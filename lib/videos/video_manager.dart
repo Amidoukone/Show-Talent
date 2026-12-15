@@ -5,6 +5,7 @@ import 'dart:collection';
 import 'dart:io' show File;
 
 import 'package:adfoot/models/video.dart';
+import 'package:adfoot/services/video_observability_service.dart';
 import 'package:adfoot/utils/video_cache_manager.dart' as custom_cache;
 import 'package:adfoot/utils/video_source_selector.dart';
 import 'package:adfoot/videos/data/video_download_service.dart';
@@ -625,7 +626,7 @@ class VideoManager {
           await _enforceLimit(contextKey, activeUrl: activeUrl);
           _setLoadState(contextKey, url, VideoLoadState.ready);
           if (autoPlay && !v.isPlaying && canStartPlayback(contextKey, url)) {
-            await existing.controller.play().catchError((_) {});
+            await VideoObservabilityService.tryAutoplay(existing.controller.play);
           }
           return existing;
         }
@@ -646,7 +647,7 @@ class VideoManager {
             await _enforceLimit(contextKey, activeUrl: activeUrl);
             _setLoadState(contextKey, url, VideoLoadState.ready);
             if (autoPlay && !v.isPlaying && canStartPlayback(contextKey, url)) {
-              await player.controller.play().catchError((_) {});
+              await VideoObservabilityService.tryAutoplay(player.controller.play);
             }
             return player;
           }
@@ -857,7 +858,7 @@ class VideoManager {
           if (autoPlay &&
               !player.controller.value.isPlaying &&
               canStartPlayback(contextKey, url)) {
-            await player.controller.play().catchError((_) {});
+            await VideoObservabilityService.tryAutoplay(player.controller.play);
           }
 
           stopwatch.stop();

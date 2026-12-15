@@ -1,6 +1,7 @@
 // ignore_for_file: use_build_context_synchronously
 
 import 'dart:async';
+import 'package:adfoot/widgets/ad_dialogs.dart';
 
 import 'package:cached_video_player_plus/cached_video_player_plus.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
@@ -1635,12 +1636,13 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
     );
   }
 
-  /// Resolves the share link once, hands it to [send], and records the share
-  /// only when [send] reports it actually went out.
+  bool _sharing = false;
+
+  // Opening a destination is not evidence that a message was sent.
   Future<void> _dispatchShare(
     Future<bool> Function(String shareUrl) send,
   ) async {
-    if (_actions.isRunning(VideoAction.share)) return;
+    if (_sharing || _actions.isRunning(VideoAction.share)) return;
 
     final shareUrl = VideoShareLinks.buildVideoUrl(widget.video.id);
     if (shareUrl == null || shareUrl.isEmpty) {
@@ -1660,11 +1662,20 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
       return;
     }
 
+    final video = widget.video;
+    _sharing = true;
     try {
-      final sent = await send(shareUrl);
-      if (!sent) return;
-
-      await _actions.recordShare(video: widget.video);
+      final opened = await send(shareUrl);
+      if (!opened || !mounted || _isDisposed || video.id != widget.video.id) return;
+      final confirmed = await AdDialogs.confirm(
+        context: context,
+        title: VideoUiStrings.shareConfirmationTitle,
+        message: VideoUiStrings.shareConfirmationMessage,
+        confirmLabel: VideoUiStrings.shareSent,
+        cancelLabel: MaterialLocalizations.of(context).cancelButtonLabel,
+      );
+      if (!confirmed || !mounted || _isDisposed || video.id != widget.video.id) return;
+      await _actions.recordShare(video: video);
     } catch (error, stackTrace) {
       unawaited(
         _observability.logActionFailure(
@@ -1680,6 +1691,8 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
         ),
       );
       showErrorToast(VideoUiStrings.shareUnavailable);
+    } finally {
+      _sharing = false;
     }
   }
 
@@ -1741,8 +1754,7 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
   /// browser otherwise — the same pattern already proven by the agency's
   /// WhatsApp contact link (`AdfootSupport.openWhatsApp`). Neither path
   /// reports back whether the user actually went through with the share
-  /// once the app opened, so — exactly like `ShareResultStatus.unavailable`
-  /// above — a successful hand-off is counted as the share.
+  /// once the app opened. Ask the sender before recording the share.
   Future<bool> _launchExternalShareLink(Uri uri) async {
     try {
       return await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -1756,7 +1768,7 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
     if (mounted && !_isDisposed) {
       showSuccessToast(VideoUiStrings.shareLinkCopied);
     }
-    return true;
+    return false;
   }
 
   String _buildShareText(String shareUrl) {

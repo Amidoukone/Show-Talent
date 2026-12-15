@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:adfoot/l10n/generated/app_localizations.dart';
@@ -22,17 +24,25 @@ import 'package:adfoot/widgets/club_load_failure.dart';
 Future<AppUser?> showClubPlayerPicker(
   BuildContext context, {
   UserRepository? repository,
+  Set<String>? eventExcludedUids,
 }) {
   return showModalBottomSheet<AppUser>(
     context: context,
     isScrollControlled: true,
-    builder: (context) =>
-        _ClubPlayerPickerSheet(repository: repository ?? UserRepository()),
+    builder: (context) => _ClubPlayerPickerSheet(
+      eventExcludedUids: eventExcludedUids,
+      repository: repository ?? UserRepository(),
+    ),
   );
 }
 
 class _ClubPlayerPickerSheet extends StatefulWidget {
-  const _ClubPlayerPickerSheet({required this.repository});
+  const _ClubPlayerPickerSheet({
+    required this.repository,
+    this.eventExcludedUids,
+  });
+
+  final Set<String>? eventExcludedUids;
 
   final UserRepository repository;
 
@@ -42,7 +52,11 @@ class _ClubPlayerPickerSheet extends StatefulWidget {
 
 class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
   final _searchController = TextEditingController();
-  List<AppUser> _results = const <AppUser>[];
+  final _results = <String, AppUser>{};
+  PublicUserCursor? _cursor;
+  Timer? _debounce;
+  String _term = '';
+  bool _hasMore = false;
   bool _loading = true;
   bool _failed = false;
   int _searchGeneration = 0;
@@ -55,34 +69,70 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _search(String term) async {
-    final generation = ++_searchGeneration;
+  void _search(String value, {bool debounce = false}) {
+    final term = value.trim();
+    if (debounce && term == _term) return;
+    _debounce?.cancel();
+    _searchGeneration++;
+    setState(() {
+      _term = term;
+      _results.clear();
+      _cursor = null;
+      _loading = true;
+      _hasMore = false;
+      _failed = false;
+    });
+    if (debounce && term.isNotEmpty) {
+      _debounce = Timer(const Duration(milliseconds: 350), _fetchPage);
+    } else {
+      unawaited(_fetchPage());
+    }
+  }
+
+  void _continueSearch() {
+    if (_loading) return;
     setState(() {
       _loading = true;
       _failed = false;
     });
+    unawaited(_fetchPage());
+  }
+
+  Future<void> _fetchPage() async {
+    final generation = _searchGeneration;
     try {
       final page = await widget.repository.fetchPublicDirectoryPage(
-        search: term,
+        search: _term,
+        cursor: _cursor,
       );
       if (!mounted || generation != _searchGeneration) return;
+      final excluded = widget.eventExcludedUids;
+      final players = page.users
+          .where((user) => user.isPlayer)
+          .where((user) => !user.isMinorProfile)
+          .where(
+            (user) =>
+                excluded == null ||
+                (!user.isManagedProfile && !excluded.contains(user.uid)),
+          );
       setState(() {
-        // Un club déclare des joueurs : les autres rôles de l'annuaire
-        // n'ont rien à faire dans cette liste.
-        _results = page.users
-            .where((user) => user.isPlayer)
-            .toList(growable: false);
+        for (final player in players) {
+          _results[player.uid] = player;
+        }
+        // Le curseur dépend de la page brute, même si aucun joueur ne passe les filtres.
+        _cursor = page.cursor;
+        _hasMore = page.hasMore && _cursor != null;
         _loading = false;
       });
     } catch (_) {
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
         _failed = true;
-        _results = const <AppUser>[];
         _loading = false;
       });
     }
@@ -91,6 +141,7 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final players = _results.values.toList(growable: false);
 
     return Padding(
       padding: EdgeInsets.only(
@@ -114,7 +165,9 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    l10n.clubDeclarePickPlayerSubtitle,
+                    widget.eventExcludedUids == null
+                        ? l10n.clubDeclarePickPlayerSubtitle
+                        : l10n.eventSelectionHint,
                     style: const TextStyle(
                       color: AdColors.onSurfaceMuted,
                       fontSize: 13,
@@ -131,30 +184,26 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
                       border: const OutlineInputBorder(),
                     ),
                     onSubmitted: _search,
-                    onChanged: (value) {
-                      if (value.trim().isEmpty) _search('');
-                    },
+                    onChanged: (value) => _search(value, debounce: true),
                   ),
                 ],
               ),
             ),
-            if (_loading)
+            if (_loading && players.isEmpty)
               const Expanded(child: Center(child: CircularProgressIndicator()))
-            else if (_failed)
+            else if (_failed && players.isEmpty)
               Expanded(
-                child: Center(
-                  child: ClubLoadFailure(
-                    onRetry: () => _search(_searchController.text),
-                  ),
-                ),
+                child: Center(child: ClubLoadFailure(onRetry: _continueSearch)),
               )
-            else if (_results.isEmpty)
+            else if (players.isEmpty && !_hasMore)
               Expanded(
                 child: Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                      l10n.clubDeclarePickPlayerEmpty,
+                      widget.eventExcludedUids == null
+                          ? l10n.clubDeclarePickPlayerEmpty
+                          : l10n.eventSelectionEmpty,
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: AdColors.onSurfaceMuted),
                     ),
@@ -164,10 +213,24 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
             else
               Expanded(
                 child: ListView.separated(
-                  itemCount: _results.length,
+                  key: ValueKey(_searchGeneration),
+                  itemCount: players.length + (_hasMore ? 1 : 0),
                   separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (context, index) {
-                    final player = _results[index];
+                    if (index == players.length) {
+                      if (_failed) {
+                        return ClubLoadFailure(onRetry: _continueSearch);
+                      }
+                      return Center(
+                        child: _loading
+                            ? const CircularProgressIndicator()
+                            : TextButton(
+                                onPressed: _continueSearch,
+                                child: Text(l10n.talentSearchLoadMore),
+                              ),
+                      );
+                    }
+                    final player = players[index];
                     return ListTile(
                       leading: AdAvatar(
                         radius: 22,
@@ -178,7 +241,7 @@ class _ClubPlayerPickerSheetState extends State<_ClubPlayerPickerSheet> {
                         fallback: Text(
                           player.nom.isEmpty
                               ? '?'
-                              : player.nom.substring(0, 1).toUpperCase(),
+                              : player.nom.characters.first.toUpperCase(),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),

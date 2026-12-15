@@ -1,6 +1,7 @@
 /* eslint-disable linebreak-style */
 /* eslint-disable max-len */
 
+import {createHash} from "node:crypto";
 import type {ApnsConfig} from "firebase-admin/messaging";
 import * as logger from "firebase-functions/logger";
 
@@ -15,23 +16,58 @@ export function pushTokenRef(uid: string) {
   return db.collection("user_push_tokens").doc(uid);
 }
 
+// FCM limits a multicast to 500 registration tokens.
+export const MAX_MULTICAST_TOKENS = 500;
+
+type Device = {id: string; token: string; platform: string; appVersion: string};
+
 /**
- * Read the private token, with a short-lived legacy fallback for migration.
- * @param {string} uid User ID.
- * @return {Promise<string>} Registration token, if any.
+ * Read modern registrations or the previous single-token format.
+ * @param {object} data User token document.
+ * @return {Device[]} Registered devices.
  */
-export async function getUserPushToken(uid: string): Promise<string> {
-  const [privateSnap, userSnap] = await Promise.all([
-    pushTokenRef(uid).get(),
-    db.collection("users").doc(uid).get(),
-  ]);
-  const privateToken = privateSnap.data()?.token;
-  if (typeof privateToken === "string" && privateToken.trim()) {
-    return privateToken.trim();
+export function registeredDevices(data?: FirebaseFirestore.DocumentData): Device[] {
+  if (Array.isArray(data?.devices)) return data.devices;
+  return typeof data?.token === "string" && data.token.trim() ?
+    [{id: "legacy", token: data.token.trim(), platform: data.platform ?? "unknown", appVersion: data.appVersion ?? ""}] : [];
+}
+
+/**
+ * Indexed lookup key with a fixed length even for long FCM tokens.
+ * @param {string} token FCM registration token.
+ * @return {string} Hex digest.
+ */
+export function tokenKey(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+/**
+ * Keep the historical primary-token fields readable during rollout.
+ * @param {object} tx Firestore transaction.
+ * @param {object} ref User token document.
+ * @param {Device[]} devices Registrations in last-seen order.
+ */
+export function storeDevices(tx: FirebaseFirestore.Transaction, ref: FirebaseFirestore.DocumentReference, devices: Device[]) {
+  if (!devices.length) {
+    tx.delete(ref);
+    return;
   }
-  // Compatibility only while migrateLegacyFcmTokens clears old documents.
-  const legacy = userSnap.data()?.fcmToken;
-  return typeof legacy === "string" ? legacy.trim() : "";
+  const last = devices[devices.length - 1];
+  tx.set(ref, {devices, installationIds: devices.filter((d) => d.id !== "legacy").map((d) => d.id),
+    tokenKeys: devices.map((d) => tokenKey(d.token)), token: last.token, platform: last.platform,
+    appVersion: last.appVersion, updatedAt: fieldValue.serverTimestamp()});
+}
+
+/**
+ * All devices of this user, including registrations predating migration.
+ * @param {string} uid Account ID.
+ * @return {Promise<string[]>} Current registration tokens.
+ */
+export async function getUserPushTokens(uid: string): Promise<string[]> {
+  const snap = await pushTokenRef(uid).get();
+  if (snap.exists) return registeredDevices(snap.data()).map((device) => device.token);
+  const legacy = (await db.collection("users").doc(uid).get()).get("fcmToken");
+  return typeof legacy === "string" && legacy.trim() ? [legacy.trim()] : [];
 }
 
 /**
@@ -158,11 +194,11 @@ export async function pruneUnregisteredToken(params: {
         return false;
       }
 
-      const privateStored = privateSnap.data()?.token;
+      const devices = registeredDevices(privateSnap.data());
       const legacyStored = snap.data()?.fcmToken;
       let pruned = false;
-      if (typeof privateStored === "string" && privateStored.trim() === token) {
-        transaction.delete(tokenRef);
+      if (devices.some((device) => device.token === token)) {
+        storeDevices(transaction, tokenRef, devices.filter((device) => device.token !== token));
         pruned = true;
       }
       if (typeof legacyStored === "string" && legacyStored.trim() === token) {

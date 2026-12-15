@@ -4,11 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('Account access guardrails', () {
-    test('firestore rules use authDisabled as the only hard access stop', () {
+    test('firestore rules deny disabled accounts and accounts undergoing erasure', () {
       final rules = File('firestore.rules').readAsStringSync();
 
       expect(rules, contains('function hasActiveAccount(uid) {'));
-      expect(rules, contains('userDoc(uid).data.authDisabled != true;'));
+      expect(rules, contains('userDoc(uid).data.authDisabled != true &&'));
+      expect(rules, contains('userDoc(uid).data.get("accountErasurePending", false) != true'));
       expect(rules.contains('hasEffectiveAppBlock'), isFalse);
       expect(rules.contains('request.resource.data.estBloque'), isFalse);
       expect(rules.contains('request.resource.data.blockedReason'), isFalse);

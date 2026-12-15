@@ -308,8 +308,6 @@ export async function provisionAccountCore(
         fieldValue.serverTimestamp(),
       followers: existingData.followers ?? 0,
       followings: existingData.followings ?? 0,
-      followersList: existingData.followersList ?? [],
-      followingsList: existingData.followingsList ?? [],
       profilePublic: existingData.profilePublic ?? true,
       allowMessages: isMinor ? false : existingData.allowMessages ?? true,
       minorProfileApproved: guardianApprovalRecorded,

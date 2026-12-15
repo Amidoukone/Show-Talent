@@ -269,7 +269,9 @@ void main() {
         expect(repository, contains('startAfterDocument'));
         expect(repository, contains("'statut'"));
         expect(repository, contains("'dateFin'"));
-        expect(repository, contains('runTransaction'));
+        expect(repository, contains('OpportunityParticipation.update('));
+        expect(File('lib/services/opportunity_participation.dart').readAsStringSync(),
+            contains('runTransaction<bool>'));
         expect(repository, contains('capacity_reached'));
         expect(repository, contains('already_registered'));
         expect(repository, contains('not_registered'));

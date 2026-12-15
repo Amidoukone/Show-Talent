@@ -2,6 +2,7 @@
 <html lang="fr">
   <head>
     <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Adfoot | Créer le mot de passe</title>
     <meta
@@ -23,11 +24,12 @@
         <strong>Mot de passe créé</strong>
         <span>Vous pouvez maintenant vous connecter à Adfoot.</span>
       </section>
-      <form id="reset-form" class="form" hidden>
+      <noscript>Activez JavaScript puis rouvrez le lien reçu par e-mail.</noscript>
+      <form id="reset-form" class="form" method="post" hidden>
         <label for="new-password">Nouveau mot de passe</label>
         <input
           id="new-password"
-          name="new-password"
+          disabled
           type="password"
           minlength="6"
           autocomplete="new-password"
@@ -36,13 +38,13 @@
         <label for="confirm-password">Confirmer le mot de passe</label>
         <input
           id="confirm-password"
-          name="confirm-password"
+          disabled
           type="password"
           minlength="6"
           autocomplete="new-password"
           required
         />
-        <button id="submit-password" class="btn btn-primary" type="submit">
+        <button id="submit-password" class="btn btn-primary" type="submit" disabled>
           Définir le mot de passe
         </button>
       </form>
