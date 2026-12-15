@@ -109,12 +109,12 @@ jobs:
           path: mobile-repo
       # Cross-repo checkout: the contract check reads files from the sibling
       # admin repo to catch drift a same-repo check can never see (that's the
-      # whole point of this gate). ADFOOT_CROSS_REPO_TOKEN needs at least
-      # read access to Amidoukone/Show_talent_web.
+      # whole point of this gate). The portal is public, so the read-only
+      # workflow token is sufficient.
       - uses: actions/checkout@v4
         with:
           repository: Amidoukone/Show_talent_web
-          token: ${{ secrets.ADFOOT_CROSS_REPO_TOKEN }}
+          persist-credentials: false
           path: admin-repo
       - shell: powershell
         working-directory: mobile-repo

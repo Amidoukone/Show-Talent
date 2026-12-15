@@ -25,7 +25,6 @@ import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { cert } from 'firebase-admin/app';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,6 +118,9 @@ function resolveCredentialsPath(args, projectId) {
 }
 
 async function getAccessToken(credentialsPath, expectedProjectId) {
+  // The Functions test job imports checkGroupFields without the root SDK.
+  // Only a live index check needs Firebase Admin credentials.
+  const { cert } = await import('firebase-admin/app');
   const serviceAccount = await readJsonFile(credentialsPath, 'service account');
   if (
     expectedProjectId &&
