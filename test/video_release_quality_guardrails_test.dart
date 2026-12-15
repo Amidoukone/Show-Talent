@@ -323,9 +323,10 @@ void main() {
       expect(functionsIndex, contains('videoSharePage'));
       expect(sharePage, contains('intent://'));
       expect(sharePage, contains('ANDROID_APP_DOWNLOAD_URL'));
-      expect(sharePage, contains("Ouvrir dans l'application"));
+      expect(sharePage, contains('Ouvrir dans l’application Adfoot'));
       expect(sharePage, contains('Vidéo de talent'));
-      expect(sharePage, contains('Télécharger l’application'));
+      expect(sharePage, contains('Installer sur Android'));
+      expect(sharePage, contains('Installer sur iPhone'));
       expect(sharePage, isNot(contains('Regarde cette video')));
       expect(sharePage, isNot(contains('Video de talent')));
       expect(publicIndex, contains('href="/styles.css"'));
@@ -347,8 +348,109 @@ void main() {
         expect(page, contains('href="https://apps.apple.com/app/adfoot/id6811051563"'));
       }
       expect(linkHandler, contains('VideoShareLinks.extractVideoId(link)'));
-      expect(linkHandler, contains("'videoId': videoId"));
+      expect(linkHandler, contains('PendingVideoLink.arm(videoId)'));
       expect(loginScreen, contains('_postLoginRouteArguments'));
+    });
+
+    // Un lien ouvert depuis WhatsApp, Facebook ou Instagram est charge dans
+    // la WebView de ces applications, qui ne rend jamais la main au systeme :
+    // la verification du domaine n'y est pas consultee, et sur iOS un
+    // Universal Link vers le domaine deja servi est ignore par construction.
+    // La page est donc le dernier endroit capable d'atteindre l'application,
+    // et elle le fait par schema -- resolu par nom et non par domaine.
+    //
+    // Les trois cotes doivent rester d'accord sur ce schema : le manifeste
+    // Android l'enregistre, l'Info.plist iOS l'enregistre, la page l'emet et
+    // l'application le lit.
+    test('the share page can hand a link back to the installed app', () {
+      final sharePage = File(
+        'functions/src/video_share_page.ts',
+      ).readAsStringSync();
+      final manifest = File(
+        'android/app/src/main/AndroidManifest.xml',
+      ).readAsStringSync();
+      final gradle = File('android/app/build.gradle').readAsStringSync();
+      final infoPlist = File('ios/Runner/Info.plist').readAsStringSync();
+      final releaseConfig = File(
+        'ios/Flutter/Release.xcconfig',
+      ).readAsStringSync();
+      final environment = File(
+        'lib/config/app_environment.dart',
+      ).readAsStringSync();
+      final shareLinks = File(
+        'lib/utils/video_share_links.dart',
+      ).readAsStringSync();
+
+      // La page tente l'ouverture, une seule fois, et seulement sur mobile.
+      expect(sharePage, contains('sessionStorage.setItem(key'));
+      expect(sharePage, contains('resolveAppLinkScheme()'));
+      expect(sharePage, contains('STAY_ON_WEB_PARAM'));
+      // Jamais pour un robot : une recuperation d'apercu doit rendre des
+      // balises meta, pas executer une redirection.
+      expect(sharePage, contains('navigator.maxTouchPoints'));
+
+      // Le schema est enregistre des deux cotes, et porte le suffixe
+      // d'environnement pour que deux builds installees cote a cote ne
+      // declenchent pas un selecteur d'application.
+      expect(manifest, contains(r'android:scheme="${adfootLinkScheme}"'));
+      expect(gradle, contains('manifestPlaceholders.adfootLinkScheme = "adfoot"'));
+      expect(
+        gradle,
+        contains('manifestPlaceholders.adfootLinkScheme = "adfoot-staging"'),
+      );
+      expect(infoPlist, contains('CFBundleURLSchemes'));
+      expect(infoPlist, contains(r'$(ADFOOT_LINK_SCHEME)'));
+      expect(releaseConfig, contains('ADFOOT_LINK_SCHEME=adfoot'));
+
+      // Et l'application lit ce que la page emet.
+      expect(environment, contains('static String get appLinkScheme'));
+      expect(shareLinks, contains('AppEnvironmentConfig.appLinkScheme'));
+      expect(shareLinks, contains('appLinkVideoHost'));
+    });
+
+    // L'apercu d'un lien partage est rendu pour cet usage, pas recupere de
+    // l'upload : la miniature produite par le telephone fait 512 px de cote
+    // le plus long, sous le seuil de 600x315 en dessous duquel le robot de
+    // Facebook -- celui que WhatsApp, Messenger et Instagram partagent --
+    // n'affiche plus la grande carte.
+    test('the shared link carries a purpose-built preview image', () {
+      final sharePage = File(
+        'functions/src/video_share_page.ts',
+      ).readAsStringSync();
+      final socialCard = File(
+        'functions/src/social_card.ts',
+      ).readAsStringSync();
+      final hosting = File('firebase.json').readAsStringSync();
+      final functionsIndex = File('functions/src/index.ts').readAsStringSync();
+      final ownedAssets = File('functions/src/actions.ts').readAsStringSync();
+      final storagePaths = File(
+        'functions/src/storage_download_url.ts',
+      ).readAsStringSync();
+
+      expect(socialCard, contains('export const SOCIAL_CARD_WIDTH = 1200'));
+      expect(socialCard, contains('export const SOCIAL_CARD_HEIGHT = 630'));
+      expect(
+        File('functions/assets/adfoot-badge.png').existsSync(),
+        isTrue,
+        reason: 'la marque superposee a la carte doit etre livree avec la '
+            'fonction qui la dessine',
+      );
+
+      // Les dimensions sont declarees, pour qu'un robot puisse composer sa
+      // carte avant d'avoir fini de telecharger l'image.
+      expect(sharePage, contains('og:image:width'));
+      expect(sharePage, contains('og:image:height'));
+      expect(sharePage, contains('og:image:secure_url'));
+      expect(sharePage, contains('summary_large_image'));
+
+      expect(hosting, contains('"source": "/v/*/card.jpg"'));
+      expect(hosting, contains('"functionId": "videoShareCard"'));
+      expect(functionsIndex, contains('videoShareCard'));
+
+      // Une carte porte une image de la video : elle doit disparaitre avec
+      // elle, et sa revocation doit suivre celle des autres objets.
+      expect(ownedAssets, contains('socialCardObjectPath(videoId)'));
+      expect(storagePaths, contains('socialCardObjectPath(id)'));
     });
 
     test('public site image references exist in hosting assets', () {

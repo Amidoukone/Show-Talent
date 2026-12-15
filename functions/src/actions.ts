@@ -11,6 +11,7 @@ import {MOBILE_CALLABLE_OPTIONS} from "./function_runtime";
 import {resolveCallableAuth} from "./callable_auth";
 import {normalizeNotificationText} from "./notification_text";
 import {videoConsentGranted, videoSubjectUid} from "./profile_access_sync";
+import {socialCardObjectPath} from "./social_card";
 import {
   APNS_ALERT_OPTIONS,
   getUserPushTokens,
@@ -173,6 +174,10 @@ function collectOwnedVideoAssetPaths(
     `thumbnails/thumbnail_${videoId}.jpg`,
     `thumbnails/thumbnail_${videoId}.jpeg`,
     `thumbnails/thumbnail_${videoId}.png`,
+    // The rendered social preview. Derived from the video, carries a frame of
+    // it, and is served from a public download URL -- so it has to leave with
+    // the video rather than outlive it in the bucket.
+    socialCardObjectPath(videoId),
   ]);
 
   const storagePath = getSafeStoragePath(data.storagePath, {
@@ -191,7 +196,7 @@ function collectOwnedVideoAssetPaths(
     paths.add(thumbnailPath);
   }
 
-  // Companion renditions live under `mp4/{videoId}/`, outside the four fixed
+  // Companion renditions live under `mp4/{videoId}/`, outside the fixed
   // paths above. Without this, an owner deleting their own video left every
   // extra rendition behind in the bucket forever -- billed, publicly
   // readable, and unreachable by anything but a manual sweep. The admin

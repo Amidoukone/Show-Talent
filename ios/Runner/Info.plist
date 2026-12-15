@@ -21,6 +21,33 @@
 	<string>Adfoot</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<!-- Le lien de partage adresse par schema, pour le seul cas qu'un
+	     Universal Link ne peut pas traiter.
+
+	     iOS ignore deliberement un Universal Link quand la page qui le
+	     demande est deja servie par le meme domaine : depuis
+	     https://adfoot.org/v/<id>, un lien vers https://adfoot.org/v/<id>
+	     ne rouvrira jamais l'application, quelle que soit la qualite du
+	     fichier apple-app-site-association. C'est exactement la situation
+	     du destinataire qui ouvre le lien dans le navigateur integre de
+	     WhatsApp.
+
+	     ADFOOT_LINK_SCHEME suit l'environnement, comme ADFOOT_LINK_HOST
+	     juste au-dessus dans les xcconfig : deux builds installes cote a
+	     cote ne doivent pas revendiquer le meme schema. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>$(ADFOOT_LINK_SCHEME)</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleShortVersionString</key>
 	<string>$(FLUTTER_BUILD_NAME)</string>
 	<key>CFBundleSignature</key>

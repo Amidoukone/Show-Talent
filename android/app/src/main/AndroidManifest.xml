@@ -74,6 +74,35 @@
                     android:pathPrefix="/v/" />
             </intent-filter>
 
+            <!-- Le meme lien, adresse par schema plutot que par domaine.
+
+                 Les App Links ci-dessus couvrent Chrome : le systeme a
+                 verifie adfoot.org et donne la main a l'application. Ils ne
+                 couvrent pas le cas le plus frequent, qui est un lien ouvert
+                 dans le navigateur integre de WhatsApp ou de Facebook : la
+                 page y est chargee dans une WebView qui ne rend jamais la
+                 main au systeme. Depuis cette page, `videoSharePage` ouvre
+                 `adfoot://v/<id>`, que seul ce filtre resout.
+
+                 Volontairement sans `autoVerify` : il n'y a pas de domaine a
+                 verifier, et un schema prive n'est de toute facon jamais une
+                 preuve de propriete -- c'est pourquoi il reste un repli et
+                 non le lien partage.
+
+                 Le schema porte le suffixe d'environnement
+                 (`adfoot-staging`, `adfoot-local`) : deux builds installes
+                 cote a cote qui revendiquent le meme schema font apparaitre
+                 un selecteur d'application, exactement le geste en trop que
+                 tout ceci sert a supprimer. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="${adfootLinkScheme}"
+                    android:host="v" />
+            </intent-filter>
+
         </activity>
 
         <meta-data

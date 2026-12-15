@@ -1296,7 +1296,7 @@ export {
 } from "./admin_contact_intake_actions";
 export {completeEmailVerification} from "./account_verification_actions";
 export {deleteOwnAccount} from "./account_deletion_actions";
-export {videoSharePage} from "./video_share_page";
+export {videoShareCard, videoSharePage} from "./video_share_page";
 export {createCvViewLink, cvViewPage, cleanupExpiredCvViewTickets} from "./cv_view";
 export {
   createPassportViewLink,

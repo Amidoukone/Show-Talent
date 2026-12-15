@@ -208,6 +208,14 @@ class VideoUiTranslations extends Translations {
     'shareToWhatsApp': 'Partager sur WhatsApp',
     'shareToTelegram': 'Partager sur Telegram',
     'shareToFacebook': 'Partager sur Facebook',
+    'shareDestinationFailed':
+        'Cette application n’a pas pu être ouverte. Essayez « Plus » ou copiez le lien.',
+    'shareNotPublicTitle': 'Vidéo pas encore publique',
+    'shareNotPublicMessage':
+        'Cette vidéo n’est pas visible publiquement, le lien partagé ne s’ouvrirait pour personne. Elle sera partageable une fois publiée.',
+    'sharedVideoUnavailableTitle': 'Vidéo indisponible',
+    'sharedVideoUnavailableMessage':
+        'La vidéo de ce lien n’est plus disponible. Voici le fil Adfoot.',
     'likeOffline': 'Impossible d’aimer la vidéo hors connexion.',
     'likeAdded': 'Mention J’aime ajoutée.',
     'likeRemoved': 'Mention J’aime retirée.',
@@ -955,6 +963,14 @@ class VideoUiTranslations extends Translations {
     'shareToWhatsApp': 'Share to WhatsApp',
     'shareToTelegram': 'Share to Telegram',
     'shareToFacebook': 'Share to Facebook',
+    'shareDestinationFailed':
+        'That app could not be opened. Try "More" or copy the link.',
+    'shareNotPublicTitle': 'Video not public yet',
+    'shareNotPublicMessage':
+        'This video is not publicly visible, so a shared link would open for nobody. It becomes shareable once published.',
+    'sharedVideoUnavailableTitle': 'Video unavailable',
+    'sharedVideoUnavailableMessage':
+        'The video from that link is no longer available. Here is the Adfoot feed.',
     'likeOffline': 'Unable to like the video while offline.',
     'likeAdded': 'Like added.',
     'likeRemoved': 'Like removed.',

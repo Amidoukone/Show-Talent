@@ -2,4 +2,5 @@
 
 APP_ENV=local
 ADFOOT_LINK_HOST=adfoot-staging.firebaseapp.com
+ADFOOT_LINK_SCHEME=adfoot-local
 PRODUCT_BUNDLE_IDENTIFIER=org.adfoot.app.local

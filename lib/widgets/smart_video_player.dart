@@ -1626,6 +1626,23 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
   /// The sheet needs a `BuildContext` and an anchor rect, so it stays here;
   /// the counter, the toast and the in-flight flag are the runner's.
   Future<void> _openShareOptions(BuildContext context) {
+    // A link to a video the server has kept out of the public audience opens
+    // "Vidéo indisponible" for everyone it is sent to, including the person
+    // who sent it. `videoSharePage` applies exactly this condition before it
+    // renders anything, and the app used to offer the share anyway.
+    //
+    // It is not a hypothetical state: a `ready` video leaves the public
+    // audience the moment the player it shows sets their profile private, is
+    // a minor, or is a managed player not published yet — and the owner goes
+    // on seeing it in their own profile, share button and all.
+    if (!_video.publicFeedVisible) {
+      AdFeedback.info(
+        VideoUiStrings.shareNotPublicTitle,
+        VideoUiStrings.shareNotPublicMessage,
+      );
+      return Future<void>.value();
+    }
+
     return showVideoShareOptions(
       context,
       onSystemShare: () => _dispatchShare(_shareViaSystemSheet),
@@ -1755,11 +1772,47 @@ class _SmartVideoPlayerState extends State<SmartVideoPlayer>
   /// WhatsApp contact link (`AdfootSupport.openWhatsApp`). Neither path
   /// reports back whether the user actually went through with the share
   /// once the app opened. Ask the sender before recording the share.
+  ///
+  /// A refusal used to be swallowed whole: `launchUrl` returning false, or
+  /// throwing because the handset has no activity able to open the link at
+  /// all, both came back here as a bare `false` with no log and no message.
+  /// The user tapped WhatsApp, the sheet closed, and nothing whatsoever
+  /// happened — on our side just as invisibly as on theirs. Both now say so.
   Future<bool> _launchExternalShareLink(Uri uri) async {
     try {
-      return await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened) {
+        _reportShareDestinationFailure(uri, 'share-destination-refused', null);
+      }
+      return opened;
+    } catch (error) {
+      _reportShareDestinationFailure(
+        uri,
+        'share-destination-exception',
+        error,
+      );
       return false;
+    }
+  }
+
+  void _reportShareDestinationFailure(Uri uri, String code, Object? error) {
+    unawaited(
+      _observability.logActionFailure(
+        action: 'shareVideo',
+        videoId: widget.video.id,
+        code: code,
+        message: error?.toString() ?? 'launchUrl returned false',
+        metadata: {
+          // The host, never the query: `wa.me`'s carries the whole message
+          // the user composed, caption included.
+          'destination': uri.host,
+          'contextKey': widget.contextKey,
+          'index': widget.currentIndex,
+        },
+      ),
+    );
+    if (mounted && !_isDisposed) {
+      showErrorToast(VideoUiStrings.shareDestinationFailed);
     }
   }
 

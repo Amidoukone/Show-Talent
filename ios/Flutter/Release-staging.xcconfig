@@ -2,6 +2,7 @@
 
 APP_ENV=staging
 ADFOOT_LINK_HOST=adfoot-staging.firebaseapp.com
+ADFOOT_LINK_SCHEME=adfoot-staging
 PRODUCT_BUNDLE_IDENTIFIER=org.adfoot.app.staging
 
 // Same reasoning as Release-production.xcconfig: this flavor is also

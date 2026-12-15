@@ -54,6 +54,9 @@ class AppEnvironmentConfig {
   static const String _videoShareBaseUrl = String.fromEnvironment(
     'VIDEO_SHARE_BASE_URL',
   );
+  static const String _appLinkScheme = String.fromEnvironment(
+    'APP_LINK_SCHEME',
+  );
   static const String _extraEmailAllowedHosts =
       String.fromEnvironment('EMAIL_LINK_ALLOWED_HOSTS');
   static const String _firebaseProjectId =
@@ -155,6 +158,42 @@ class AppEnvironmentConfig {
 
   static String get emailActionContinueHost =>
       _customEmailActionHost.trim().toLowerCase();
+
+  /// The private URL scheme this build registers with the OS.
+  ///
+  /// `https://adfoot.org/v/<id>` is the link that gets shared, and on a phone
+  /// where the app is installed and the domain is verified the OS hands it
+  /// straight to the app. That path covers Chrome and Safari; it does not
+  /// cover the in-app browsers a shared link is actually opened in most of
+  /// the time. WhatsApp, Facebook and Instagram load it inside their own
+  /// webview, and iOS deliberately ignores a Universal Link when the page
+  /// asking for it is already served from the same domain -- so from there,
+  /// an https link can never reach the app, however well the domain is
+  /// verified.
+  ///
+  /// A scheme the OS resolves by name and not by domain is the only thing
+  /// that works from inside a webview, which is why `videoSharePage` tries
+  /// `<scheme>://v/<id>` before falling back to the web player.
+  ///
+  /// One scheme per environment, because two installed builds claiming the
+  /// same scheme make the OS show an app chooser -- exactly the extra tap
+  /// this exists to remove. [AppEnvironment.production] keeps the bare
+  /// `adfoot`, which is the one the public share pages emit.
+  static String get appLinkScheme {
+    final configured = _appLinkScheme.trim().toLowerCase();
+    if (configured.isNotEmpty) {
+      return configured;
+    }
+
+    switch (environment) {
+      case AppEnvironment.production:
+        return 'adfoot';
+      case AppEnvironment.staging:
+        return 'adfoot-staging';
+      case AppEnvironment.local:
+        return 'adfoot-local';
+    }
+  }
 
   static Uri get videoShareBaseUri {
     final raw = _videoShareBaseUrl.trim();

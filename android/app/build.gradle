@@ -68,22 +68,30 @@ android {
         resValues true
     }
     productFlavors {
+        // `adfootLinkScheme` doit rester le miroir exact de
+        // AppEnvironmentConfig.appLinkScheme (lib/config/app_environment.dart),
+        // qui le derive de --dart-define=APP_ENV. Les deux decrivent le meme
+        // schema : l'un l'enregistre aupres du systeme, l'autre decide ce que
+        // l'application accepte de lire.
         local {
             dimension "environment"
             applicationIdSuffix ".local"
             resValue "string", "app_name", "Adfoot Local"
             manifestPlaceholders.adfootLinkHost = "adfoot-staging.firebaseapp.com"
+            manifestPlaceholders.adfootLinkScheme = "adfoot-local"
         }
         staging {
             dimension "environment"
             applicationIdSuffix ".staging"
             resValue "string", "app_name", "Adfoot Staging"
             manifestPlaceholders.adfootLinkHost = "adfoot-staging.firebaseapp.com"
+            manifestPlaceholders.adfootLinkScheme = "adfoot-staging"
         }
         production {
             dimension "environment"
             resValue "string", "app_name", "Adfoot"
             manifestPlaceholders.adfootLinkHost = "adfoot.org"
+            manifestPlaceholders.adfootLinkScheme = "adfoot"
         }
     }
 

@@ -21,6 +21,7 @@ import 'package:adfoot/services/route_intent.dart';
 import 'package:adfoot/theme/ad_colors.dart';
 import 'package:adfoot/theme/ad_tokens.dart';
 import 'package:adfoot/utils/video_ui_strings.dart';
+import 'package:adfoot/widgets/ad_feedback.dart';
 import 'package:adfoot/utils/video_search_matcher.dart';
 
 import 'package:adfoot/widgets/ad_agency_badge.dart';
@@ -156,6 +157,25 @@ class _HomeScreenState extends State<HomeScreen> {
     return index >= 0 ? index : 0;
   }
 
+  /// Says out loud that the requested video is not the one being shown.
+  ///
+  /// Every branch below that answers `0` lands the viewer on the top of the
+  /// feed instead of the video they asked for, and until now that happened
+  /// without a word: someone who tapped a recruiter's link on a named player
+  /// got a different player's video, with nothing to tell them the link had
+  /// not been honoured. The log entry that already existed only ever reached
+  /// us, never them.
+  void _announceFocusVideoUnavailable() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      AdFeedback.info(
+        VideoUiStrings.sharedVideoUnavailableTitle,
+        VideoUiStrings.sharedVideoUnavailableMessage,
+      );
+    });
+  }
+
   Future<int> _ensureFocusedVideoVisible(String? videoId) async {
     final targetId = videoId?.trim();
     if (targetId == null || targetId.isEmpty || _isSearchActive) {
@@ -172,7 +192,20 @@ class _HomeScreenState extends State<HomeScreen> {
       final video = await widget.homeFeedRepository.fetchReadyVideoById(
         targetId,
       );
-      if (!mounted || video == null) {
+      if (!mounted) {
+        return 0;
+      }
+      if (video == null) {
+        // Deleted, still in moderation, or refused to this viewer by the
+        // rules -- from here they are the same answer, and all three mean
+        // the link cannot be honoured.
+        _announceFocusVideoUnavailable();
+        return 0;
+      }
+      if (_isBlockedVideo(video)) {
+        // Blocked either way round. Putting it at the top of the feed would
+        // undo a decision the viewer made themselves.
+        _announceFocusVideoUnavailable();
         return 0;
       }
 
@@ -182,10 +215,14 @@ class _HomeScreenState extends State<HomeScreen> {
       videoController.replaceVideos([video, ...current], selectedIndex: 0);
       return 0;
     } catch (error, stackTrace) {
-      // Ce chemin est celui d'un appui sur une notification de
-      // moderation : la video demandee est introuvable, on rend 0, et
-      // l'utilisateur atterrit en haut du fil au lieu de sa video.
-      // Rien ne le lui dit, et rien ne nous le disait non plus.
+      // Ce chemin sert deux entrees : l'appui sur une notification de
+      // moderation et l'ouverture d'un lien de partage. Dans les deux cas la
+      // video demandee est introuvable, on rend 0, et l'utilisateur atterrit
+      // en haut du fil au lieu de sa video.
+      //
+      // Le journal ci-dessous nous le disait deja ; il ne le disait pas a la
+      // personne devant l'ecran, qui voyait simplement une autre video que
+      // celle du lien.
       AppLogger.error(
         'focused video lookup failed; the feed opened on its first '
         'video instead of the requested one: $error',
@@ -193,6 +230,7 @@ class _HomeScreenState extends State<HomeScreen> {
         error: error,
         stackTrace: stackTrace,
       );
+      _announceFocusVideoUnavailable();
       return 0;
     }
   }

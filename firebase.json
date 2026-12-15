@@ -285,6 +285,13 @@
         "destination": "/download/android/index.html"
       },
       {
+        "source": "/v/*/card.jpg",
+        "function": {
+          "functionId": "videoShareCard",
+          "region": "europe-west1"
+        }
+      },
+      {
         "source": "/v",
         "function": {
           "functionId": "videoSharePage",

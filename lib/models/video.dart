@@ -280,6 +280,20 @@ class Video {
   /// besoin de cette reponse.
   final String? playerConsentDecision;
 
+  /// Si le serveur a place cette video dans l'audience publique.
+  ///
+  /// Derive cote serveur par `publicVideoAudience()` a partir du profil du
+  /// joueur montre, et non du statut de la video : une video `ready` d'un
+  /// profil mis en prive, d'un mineur, ou d'un joueur gere non publie, reste
+  /// `ready` et sort pourtant de l'audience publique.
+  ///
+  /// C'est exactement la condition que `videoSharePage` applique avant de
+  /// rendre une page. Sans ce champ, l'application proposait de partager une
+  /// video dont le lien n'ouvrait, pour le destinataire, qu'un
+  /// « Video indisponible ». En lecture seule : il n'est jamais ecrit par le
+  /// client, et c'est pourquoi il est absent de [toMap].
+  final bool publicFeedVisible;
+
   Video({
     required this.id,
     required this.videoUrl,
@@ -299,6 +313,7 @@ class Video {
     this.sources = const [],
     this.playback,
     this.playerConsentDecision,
+    this.publicFeedVisible = false,
   }) : likes = List<String>.unmodifiable(likes),
        reports = List<String>.unmodifiable(reports);
 
@@ -342,6 +357,7 @@ class Video {
       sources: sources,
       playback: playback,
       playerConsentDecision: playerConsentDecision,
+      publicFeedVisible: publicFeedVisible,
     );
   }
 
@@ -541,6 +557,10 @@ class Video {
       playerConsentDecision: readString(map['playerConsentDecision']).isEmpty
           ? null
           : readString(map['playerConsentDecision']),
+      // `== true` et non `!= false` : un document qui ne porte pas encore le
+      // champ n'est pas publie, et le partage doit se taire plutot que de
+      // promettre un lien qui ouvrirait une page vide.
+      publicFeedVisible: map['publicFeedVisible'] == true,
     );
   }
 

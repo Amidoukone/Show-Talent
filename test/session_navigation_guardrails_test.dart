@@ -14,9 +14,22 @@ void main() {
     expect(source, contains('currentRoute == AppRoutes.login'));
     expect(source, contains('currentRoute == AppRoutes.verifyEmail'));
     expect(source, contains('currentRoute == AppRoutes.resetPassword'));
+    // The guard has to be consulted with the arguments the navigation will
+    // actually carry, not with a bare call that always answers the same way.
+    //
+    // `resolvedArguments` rather than `routeArguments` since a tapped share
+    // link survives the login screen: the held request is merged in just
+    // above, and a signed-out recipient's video would be dropped again if
+    // this check still read the raw, empty arguments.
     expect(
       source,
-      contains('if (!_shouldNavigateToMain(routeArguments: routeArguments))'),
+      contains('if (!_shouldNavigateToMain(routeArguments: resolvedArguments))'),
     );
+    expect(
+      source,
+      contains('await _safeOffAllNamed(AppRoutes.main, '
+          'arguments: resolvedArguments);'),
+    );
+    expect(source, contains('PendingVideoLink.consumeRouteArguments()'));
   });
 }

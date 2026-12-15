@@ -9,11 +9,28 @@ import * as logger from "firebase-functions/logger";
 import {db} from "./firebase";
 import {LOW_CPU_REGION_OPTIONS} from "./function_runtime";
 import {publicVideoAudience, videoSubjectUid} from "./profile_access_sync";
+import {
+  SOCIAL_CARD_HEIGHT,
+  SOCIAL_CARD_WIDTH,
+  readSocialCardBytes,
+} from "./social_card";
 
 const DEFAULT_SHARE_BASE_URL = "https://adfoot.org";
 const DEFAULT_ANDROID_PACKAGE_NAME = "org.adfoot.app";
 const DEFAULT_ANDROID_DOWNLOAD_PATH = "/download/android/";
+const DEFAULT_APP_LINK_SCHEME = "adfoot";
+const IOS_APP_ID = "6811051563";
+const IOS_APP_STORE_URL = `https://apps.apple.com/app/adfoot/id${IOS_APP_ID}`;
 const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{6,80}$/;
+
+/**
+ * Query flag that suppresses the automatic hand-off to the app.
+ *
+ * The page adds it to its own fallback URL, so a phone that bounced off a
+ * failed app launch does not try again on the way back, and a viewer who
+ * genuinely wants the web player can reach it by hand.
+ */
+const STAY_ON_WEB_PARAM = "web";
 
 type VideoShareViewModel = {
   id: string;
@@ -25,10 +42,13 @@ type VideoShareViewModel = {
   /** Playable URLs, lightest first. Empty when nothing is playable. */
   playbackUrls: string[];
   thumbnailUrl: string;
+  socialCardUrl: string;
   authorName: string;
   authorRole: string;
   androidIntentUrl: string;
   androidDownloadUrl: string;
+  appSchemeUrl: string;
+  stayOnWebUrl: string;
 };
 
 function getString(data: Record<string, unknown>, key: string): string {
@@ -150,20 +170,49 @@ function htmlEscape(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/**
+ * Escapes a value for a JavaScript string literal inside a `<script>` block.
+ *
+ * `htmlEscape` is the wrong tool there -- the HTML parser does not decode
+ * entities inside a classic script -- and `</script>` appearing in any
+ * interpolated value would close the block early. Only the app link and the
+ * canonical URL go through here, and both are built from a validated video
+ * id, but a sanitizer that depends on its inputs staying trustworthy is not
+ * a sanitizer.
+ *
+ * @param {string} value Raw value.
+ * @return {string} A safe JavaScript string literal, quotes included.
+ */
+function scriptStringEscape(value: string): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
 function truncate(value: string, maxLength: number): string {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (normalized.length <= maxLength) return normalized;
   return `${normalized.slice(0, Math.max(0, maxLength - 1)).trim()}...`;
 }
 
-function extractVideoId(path: string): string | null {
+/**
+ * The video id in `/v/{id}` and `/v/{id}/card.jpg`.
+ *
+ * @param {string} path Request path.
+ * @return {{videoId: string, wantsCard: boolean} | null} Parsed route.
+ */
+function parseSharePath(
+  path: string,
+): {videoId: string; wantsCard: boolean} | null {
   const cleanPath = path.split("?")[0] || "";
   const segments = cleanPath.split("/").filter(Boolean);
   if (segments.length < 2 || segments[0] !== "v") return null;
 
+  const wantsCard = segments.length > 2 && segments[2] === "card.jpg";
+  if (segments.length > 2 && !wantsCard) return null;
+
   try {
     const videoId = decodeURIComponent(segments[1]).trim();
-    return VIDEO_ID_PATTERN.test(videoId) ? videoId : null;
+    if (!VIDEO_ID_PATTERN.test(videoId)) return null;
+    return {videoId, wantsCard};
   } catch {
     return null;
   }
@@ -213,9 +262,33 @@ function resolveCanonicalUrl(videoId: string): string {
   return `${baseUrl}/v/${encodeURIComponent(videoId)}`;
 }
 
+function resolveSocialCardUrl(videoId: string): string {
+  return `${resolveCanonicalUrl(videoId)}/card.jpg`;
+}
+
 function resolveAndroidPackageName(): string {
   const configured = (process.env.ANDROID_PACKAGE_NAME || "").trim();
   return configured || DEFAULT_ANDROID_PACKAGE_NAME;
+}
+
+/**
+ * The private scheme the installed app registers, per environment.
+ *
+ * Mirror of `AppEnvironmentConfig.appLinkScheme` on the mobile side and of
+ * `manifestPlaceholders.adfootLinkScheme` in `android/app/build.gradle`. The
+ * three have to agree: this page is the only thing that ever emits the
+ * scheme, and the app is the only thing that answers it.
+ *
+ * @return {string} Scheme without the `://`.
+ */
+function resolveAppLinkScheme(): string {
+  const configured = (process.env.APP_LINK_SCHEME || "").trim().toLowerCase();
+  if (configured) return configured;
+
+  const projectId = (process.env.GCLOUD_PROJECT || "").trim();
+  if (projectId === "adfoot-staging") return "adfoot-staging";
+
+  return DEFAULT_APP_LINK_SCHEME;
 }
 
 function resolveAndroidDownloadUrl(): string {
@@ -242,11 +315,19 @@ function buildAndroidIntentUrl(
   return `intent://${target.host}${pathAndQuery}#Intent;scheme=https;package=${packageName};S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`;
 }
 
-async function buildViewModel(
+/**
+ * Loads a video and its subject, applying the public audience rule.
+ *
+ * Shared by the page and the card so the two can never answer differently:
+ * a preview image is a frame of the video, and must be refused in exactly
+ * the cases the video itself is.
+ *
+ * @param {string} videoId Video document id.
+ * @return {Promise<Record<string, unknown>[] | null>} `[video, owner]`, or null.
+ */
+async function loadPublicVideo(
   videoId: string,
-  canonicalUrl: string,
-  androidDownloadUrl: string
-): Promise<VideoShareViewModel | null> {
+): Promise<[Record<string, unknown>, Record<string, unknown>] | null> {
   const snap = await db.collection("videos").doc(videoId).get();
   const data = snap.data() as Record<string, unknown> | undefined;
   if (!snap.exists || !data || getString(data, "status") !== "ready") {
@@ -258,6 +339,17 @@ async function buildViewModel(
   if (!ownerUid || data.publicFeedVisible !== true) return null;
   const owner = (await db.collection("users").doc(ownerUid).get()).data();
   if (!owner || !publicVideoAudience(owner, data)) return null;
+  return [data, owner as Record<string, unknown>];
+}
+
+async function buildViewModel(
+  videoId: string,
+  canonicalUrl: string,
+  androidDownloadUrl: string
+): Promise<VideoShareViewModel | null> {
+  const loaded = await loadPublicVideo(videoId);
+  if (!loaded) return null;
+  const [data, owner] = loaded;
 
   const videoUrl = resolveVideoUrl(data);
   const playbackUrls = resolvePlaybackUrls(data);
@@ -281,6 +373,8 @@ async function buildViewModel(
     truncate(primaryText, 155) :
     "Regarde cette vidéo de talent football sur Adfoot.";
 
+  const stayOnWebUrl = `${canonicalUrl}?${STAY_ON_WEB_PARAM}=1`;
+
   return {
     id: videoId,
     canonicalUrl,
@@ -294,10 +388,13 @@ async function buildViewModel(
       playbackUrls :
       isHttpUrl(videoUrl) ? [videoUrl] : [],
     thumbnailUrl: isHttpUrl(thumbnailUrl) ? thumbnailUrl : "",
+    socialCardUrl: resolveSocialCardUrl(videoId),
     authorName: author.name,
     authorRole: author.role,
-    androidIntentUrl: buildAndroidIntentUrl(canonicalUrl, androidDownloadUrl),
+    androidIntentUrl: buildAndroidIntentUrl(canonicalUrl, stayOnWebUrl),
     androidDownloadUrl,
+    appSchemeUrl: `${resolveAppLinkScheme()}://v/${encodeURIComponent(videoId)}`,
+    stayOnWebUrl,
   };
 }
 
@@ -325,16 +422,76 @@ function renderNotFoundPage(): string {
 </html>`;
 }
 
+/**
+ * The one-shot attempt to hand this link to the installed app.
+ *
+ * Why the page has to do this at all: a verified App Link or Universal Link
+ * is resolved by the OS when a *browser* is asked to open the URL. The URL a
+ * recruiter actually taps is almost never opened by a browser -- WhatsApp,
+ * Facebook, Instagram and Messenger each load it inside their own webview,
+ * which keeps the navigation to itself. From in there, domain verification
+ * is never consulted, and on iOS a Universal Link pointing back at the
+ * domain currently being served is ignored by design. So the page is the
+ * last place that can still reach the app, and it does it by scheme:
+ * `adfoot://v/<id>` is resolved by name, not by domain, which is the one
+ * thing a webview will pass to the OS.
+ *
+ * Guarded three ways, because an auto-redirect that misfires is worse than
+ * none at all:
+ *
+ *  * never for a crawler -- a preview fetch must render meta tags, not run
+ *    a redirect, and bots are detected by the absence of a touch screen as
+ *    much as by user agent;
+ *  * once per page, recorded in `sessionStorage`, so bouncing off a failed
+ *    launch and coming back does not loop;
+ *  * never when `?web=1` is present, which is both the fallback URL the
+ *    attempt itself uses and the escape hatch for a viewer who wants the
+ *    web player.
+ *
+ * If the app is not installed nothing happens at all: an unhandled scheme is
+ * a no-op in every mobile browser, the page stays exactly where it is, and
+ * the buttons below are still there.
+ *
+ * @param {VideoShareViewModel} view The rendered video.
+ * @return {string} Inline script source.
+ */
+function handoffScript(view: VideoShareViewModel): string {
+  return `(function(){
+  try{
+    var canonical=${scriptStringEscape(view.canonicalUrl)};
+    var scheme=${scriptStringEscape(view.appSchemeUrl)};
+    var intentUrl=${scriptStringEscape(view.androidIntentUrl)};
+    var open=document.getElementById('open-app');
+    var ua=navigator.userAgent||'';
+    var isAndroid=/Android/i.test(ua);
+    var isIOS=/iPad|iPhone|iPod/i.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1);
+    if(!isAndroid&&!isIOS){
+      // Desktop: there is no Adfoot to open. Leaving the button visible
+      // offers something that cannot happen; the install links below are
+      // the honest answer there.
+      if(open){open.style.display='none';}
+      return;
+    }
+    var target=isAndroid?intentUrl:scheme;
+    if(open){open.setAttribute('href',target);}
+    var params=new URLSearchParams(window.location.search);
+    if(params.get('${STAY_ON_WEB_PARAM}'))return;
+    var key='adfoot-handoff:'+canonical;
+    if(sessionStorage.getItem(key))return;
+    sessionStorage.setItem(key,'1');
+    window.location.href=target;
+  }catch(e){/* the page works without this */}
+})();`;
+}
+
 function renderVideoPage(view: VideoShareViewModel): string {
   const title = htmlEscape(view.title);
   const description = htmlEscape(view.description);
   const canonicalUrl = htmlEscape(view.canonicalUrl);
-  const thumbnailMeta = view.thumbnailUrl ?
-    `<meta property="og:image" content="${htmlEscape(view.thumbnailUrl)}">
-  <meta name="twitter:image" content="${htmlEscape(view.thumbnailUrl)}">` :
-    "";
+  const socialCardUrl = htmlEscape(view.socialCardUrl);
   const videoMeta = view.videoUrl ?
     `<meta property="og:video" content="${htmlEscape(view.videoUrl)}">
+  <meta property="og:video:secure_url" content="${htmlEscape(view.videoUrl)}">
   <meta property="og:video:type" content="video/mp4">` :
     "";
   const posterAttr = view.thumbnailUrl ?
@@ -355,7 +512,6 @@ function renderVideoPage(view: VideoShareViewModel): string {
   const caption = view.caption ?
     htmlEscape(view.caption) :
     "Regarde cette vidéo sur Adfoot.";
-  const androidIntentUrl = htmlEscape(view.androidIntentUrl);
   const androidDownloadUrl = htmlEscape(view.androidDownloadUrl);
 
   return `<!doctype html>
@@ -387,13 +543,32 @@ function renderVideoPage(view: VideoShareViewModel): string {
   <meta property="og:title" content="${title}">
   <meta property="og:description" content="${description}">
   <meta property="og:url" content="${canonicalUrl}">
+  <meta property="og:locale" content="fr_FR">
   ${new URL(view.canonicalUrl).origin === DEFAULT_SHARE_BASE_URL ?
-    `<meta name="apple-itunes-app" content="app-id=6811051563, app-argument=${canonicalUrl}">` : ""}
-  ${thumbnailMeta}
+    `<meta name="apple-itunes-app" content="app-id=${IOS_APP_ID}, app-argument=${canonicalUrl}">` : ""}
+  <!--
+    The preview image is rendered for this purpose, not reused from the
+    upload. The still stored on the document comes off the phone at 512 px
+    and quality 50; Facebook's scraper — the one WhatsApp, Messenger and
+    Instagram all share — only renders the large card above 600x315 and asks
+    for 1200x630, so that still was being shown as a postage stamp next to a
+    bare URL. Most clips here are also shot portrait, which a 1.91:1 card can
+    only crop to a sliver. /card.jpg answers both: see social_card.ts.
+
+    Width and height are declared so a crawler can lay the card out before it
+    has finished downloading the image.
+  -->
+  <meta property="og:image" content="${socialCardUrl}">
+  <meta property="og:image:secure_url" content="${socialCardUrl}">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="${SOCIAL_CARD_WIDTH}">
+  <meta property="og:image:height" content="${SOCIAL_CARD_HEIGHT}">
+  <meta property="og:image:alt" content="${description}">
   ${videoMeta}
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${title}">
   <meta name="twitter:description" content="${description}">
+  <meta name="twitter:image" content="${socialCardUrl}">
   <meta name="theme-color" content="#2ED573">
   <link rel="icon" href="/favicon.ico">
   <style>${baseStyles()}</style>
@@ -413,14 +588,15 @@ function renderVideoPage(view: VideoShareViewModel): string {
           <small>${role}</small>
         </div>
         <div class="actions">
-          <a class="button" href="${androidIntentUrl}">Ouvrir dans l'application Android</a>
-          <a class="button button--secondary" href="${androidDownloadUrl}">Télécharger l’application Android</a>
-          <a class="button button--secondary" href="https://apps.apple.com/app/adfoot/id6811051563">Adfoot pour iPhone</a>
+          <a class="button" id="open-app" href="${htmlEscape(view.androidIntentUrl)}">Ouvrir dans l’application Adfoot</a>
+          <a class="button button--secondary" href="${androidDownloadUrl}">Installer sur Android</a>
+          <a class="button button--secondary" href="${IOS_APP_STORE_URL}">Installer sur iPhone</a>
         </div>
-        <p class="hint">Si Adfoot est installée sur ce téléphone, la vidéo s’ouvre directement dans l’application.</p>
+        <p class="hint">Adfoot déjà installée ? Le bouton ci-dessus ouvre la vidéo dans l’application. Sinon, installez-la et revenez sur ce lien.</p>
       </aside>
     </section>
   </main>
+  <script>${handoffScript(view)}</script>
 </body>
 </html>`;
 }
@@ -476,6 +652,64 @@ function sendHtml(
   response.send(html);
 }
 
+/**
+ * Serves `/v/{id}/card.jpg`.
+ *
+ * Rendered on first request and kept in Storage afterwards, so the cost is
+ * paid once per video rather than once per forwarded message. The audience
+ * check is the same one the page runs -- a preview image is a frame of the
+ * video, and has to disappear whenever the video does.
+ *
+ * @param {Response} response Outgoing response.
+ * @param {string} videoId Video document id.
+ * @param {boolean} headOnly Whether the request was a HEAD.
+ * @return {Promise<void>} Resolves once the response is sent.
+ */
+async function sendSocialCard(
+  response: Response,
+  videoId: string,
+  headOnly: boolean,
+): Promise<void> {
+  const loaded = await loadPublicVideo(videoId);
+  if (!loaded) {
+    response.status(404).set({
+      "Cache-Control": "public, max-age=60",
+      "X-Robots-Tag": "noindex, noarchive",
+    }).end();
+    return;
+  }
+
+  const bytes = await readSocialCardBytes(videoId, loaded[0]);
+  if (!bytes) {
+    // Nothing renderable. A crawler then falls back to the page's other
+    // signals rather than showing a broken image.
+    response.status(404).set({
+      "Cache-Control": "public, max-age=60",
+      "X-Robots-Tag": "noindex, noarchive",
+    }).end();
+    return;
+  }
+
+  response.status(200).set({
+    "Content-Type": "image/jpeg",
+    "Content-Length": String(bytes.length),
+    // Immutable by construction: the card is a frame of a video whose frames
+    // never change, and the only event that invalidates it -- the video being
+    // deleted or revoked -- removes this object and fails the audience check
+    // above.
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, noarchive",
+  });
+
+  if (headOnly) {
+    response.end();
+    return;
+  }
+
+  response.end(bytes);
+}
+
 export const videoSharePage = onRequest(
   {
     ...LOW_CPU_REGION_OPTIONS,
@@ -488,22 +722,27 @@ export const videoSharePage = onRequest(
       return;
     }
 
-    const videoId = extractVideoId(resolveRequestPath(request));
-    if (!videoId) {
+    const headOnly = request.method === "HEAD";
+    const route = parseSharePath(resolveRequestPath(request));
+    if (!route || route.wantsCard) {
+      // `/v/{id}/card.jpg` has its own function and its own hosting rewrite.
+      // Reaching this one means the rewrite order changed; answering 404
+      // rather than rendering a page keeps a broken route visible instead of
+      // serving HTML where a crawler asked for an image.
       sendHtml(
         response,
         404,
         renderNotFoundPage(),
         "public, max-age=60",
-        request.method === "HEAD"
+        headOnly
       );
       return;
     }
 
     try {
       const view = await buildViewModel(
-        videoId,
-        resolveCanonicalUrl(videoId),
+        route.videoId,
+        resolveCanonicalUrl(route.videoId),
         resolveAndroidDownloadUrl()
       );
       if (!view) {
@@ -512,7 +751,7 @@ export const videoSharePage = onRequest(
           404,
           renderNotFoundPage(),
           "public, max-age=60",
-          request.method === "HEAD"
+          headOnly
         );
         return;
       }
@@ -522,17 +761,56 @@ export const videoSharePage = onRequest(
         200,
         renderVideoPage(view),
         "private, no-store",
-        request.method === "HEAD"
+        headOnly
       );
     } catch (error) {
-      logger.error("video share page failed", {videoId, error});
-      sendHtml(
-        response,
-        500,
-        renderNotFoundPage(),
-        "no-store",
-        request.method === "HEAD"
-      );
+      logger.error("video share page failed", {videoId: route.videoId, error});
+      sendHtml(response, 500, renderNotFoundPage(), "no-store", headOnly);
+    }
+  }
+);
+
+/**
+ * Serves `/v/{id}/card.jpg`, the rendered social preview.
+ *
+ * A function of its own, not a branch of the page, because the two have
+ * opposite resource profiles. Rendering a card decodes a video frame and
+ * composes a 1200x630 JPEG; on the `gcf_gen1` CPU profile the page is
+ * deliberately pinned to, that takes long enough for a crawler to give up on
+ * the image. The page keeps its small, cheap instance and this one is sized
+ * for the work it actually does -- which happens once per video, not once
+ * per forwarded message, because the result is kept in Storage.
+ */
+export const videoShareCard = onRequest(
+  {
+    region: "europe-west1",
+    invoker: "public",
+    ingressSettings: "ALLOW_ALL",
+    memory: "1GiB",
+    cpu: 1,
+    timeoutSeconds: 120,
+    // One render per video, ever. A ceiling keeps a burst of first-time
+    // shares from opening an unbounded number of encoder instances.
+    maxInstances: 5,
+  },
+  async (request, response): Promise<void> => {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      response.status(405).set("Allow", "GET, HEAD").send("Method not allowed");
+      return;
+    }
+
+    const headOnly = request.method === "HEAD";
+    const route = parseSharePath(resolveRequestPath(request));
+    if (!route) {
+      response.status(404).set("Cache-Control", "public, max-age=60").end();
+      return;
+    }
+
+    try {
+      await sendSocialCard(response, route.videoId, headOnly);
+    } catch (error) {
+      logger.error("video share card failed", {videoId: route.videoId, error});
+      response.status(500).set("Cache-Control", "no-store").end();
     }
   }
 );

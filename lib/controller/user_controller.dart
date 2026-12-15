@@ -8,6 +8,7 @@ import 'package:adfoot/services/auth/auth_session_service.dart';
 import 'package:adfoot/services/auth/password_reset_flow.dart';
 import 'package:adfoot/services/email_link_handler.dart';
 import 'package:adfoot/services/notifications.dart';
+import 'package:adfoot/services/pending_video_link.dart';
 import 'package:adfoot/services/users/user_repository.dart';
 import 'package:adfoot/utils/auth_error_mapper.dart';
 import 'package:adfoot/widgets/ad_feedback.dart';
@@ -911,6 +912,20 @@ class UserController extends GetxController with WidgetsBindingObserver {
         );
         return;
       case AuthSessionDestination.main:
+        // A share link tapped while signed out can reach `main` through a
+        // navigation that carries no arguments at all -- this controller
+        // routes on `idTokenChanges`, not on the link, and that is the path
+        // taken after a sign-up or an email verification rather than a
+        // sign-in on `LoginScreen` (which forwards its own arguments). See
+        // [PendingVideoLink] for the three ways the request was lost.
+        //
+        // Consumed, so it is replayed exactly once. When the login screen did
+        // forward it, both describe the same video and the merge is a no-op.
+        final linkArguments = PendingVideoLink.consumeRouteArguments();
+        final resolvedArguments = linkArguments == null
+            ? routeArguments
+            : <String, dynamic>{...linkArguments, ...?routeArguments};
+
         final fallbackUser = _user.value?.uid == watchUid ? _user.value : null;
         final resolvedUser = snapshot.appUser ?? fallbackUser;
         _user.value = resolvedUser;
@@ -924,11 +939,11 @@ class UserController extends GetxController with WidgetsBindingObserver {
           return;
         }
 
-        if (!_shouldNavigateToMain(routeArguments: routeArguments)) {
+        if (!_shouldNavigateToMain(routeArguments: resolvedArguments)) {
           return;
         }
 
-        await _safeOffAllNamed(AppRoutes.main, arguments: routeArguments);
+        await _safeOffAllNamed(AppRoutes.main, arguments: resolvedArguments);
         return;
     }
   }

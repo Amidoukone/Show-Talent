@@ -132,6 +132,13 @@ class VideoUiStrings {
   static String get shareToWhatsApp => 'shareToWhatsApp'.tr;
   static String get shareToTelegram => 'shareToTelegram'.tr;
   static String get shareToFacebook => 'shareToFacebook'.tr;
+  static String get shareDestinationFailed => 'shareDestinationFailed'.tr;
+  static String get shareNotPublicTitle => 'shareNotPublicTitle'.tr;
+  static String get shareNotPublicMessage => 'shareNotPublicMessage'.tr;
+  static String get sharedVideoUnavailableTitle =>
+      'sharedVideoUnavailableTitle'.tr;
+  static String get sharedVideoUnavailableMessage =>
+      'sharedVideoUnavailableMessage'.tr;
   static String get likeOffline => 'likeOffline'.tr;
   static String get likeAdded => 'likeAdded'.tr;
   static String get likeRemoved => 'likeRemoved'.tr;

@@ -15,6 +15,7 @@ import '../config/app_routes.dart';
 import '../config/app_environment.dart';
 import '../utils/email_action_link_parser.dart';
 import '../utils/video_share_links.dart';
+import 'pending_video_link.dart';
 
 import 'package:adfoot/services/app_logger.dart';
 
@@ -414,13 +415,18 @@ class EmailLinkHandler {
     _lastVideoLinkKey = videoId;
     _lastVideoLinkAt = now;
 
-    final routeArguments = <String, dynamic>{
-      'tab': 0,
-      'refresh': true,
-      'videoId': videoId,
-      'autoplay': true,
-      'source': 'video_share_link',
-    };
+    final routeArguments = PendingVideoLink.buildRouteArguments(videoId);
+
+    // Armed before the session is resolved, not after it succeeds.
+    //
+    // `resolveSessionSafely` can answer `login` (the recipient of a shared
+    // link is usually signed out) or `verifyEmail`, and neither of those
+    // routes reads `videoId`. Holding it here is what lets the request be
+    // replayed on the far side of the sign-in instead of being dropped on
+    // the way through. The direct path below still passes the arguments as
+    // before, and consuming them there is what stops the video from being
+    // opened twice.
+    PendingVideoLink.arm(videoId);
 
     try {
       final snapshot = await _authSessionService.resolveSessionSafely(
@@ -481,6 +487,10 @@ class EmailLinkHandler {
     _handledOobCodes.clear();
     _lastVideoLinkKey = null;
     _lastVideoLinkAt = null;
+    // Signing out, or being evicted, ends the intent that a pending link
+    // belonged to. Replaying it into whatever session comes next would open
+    // a video nobody on this side of the sign-out asked for.
+    PendingVideoLink.clear();
     PasswordResetFlow.end();
   }
 
@@ -493,6 +503,7 @@ class EmailLinkHandler {
     _handledOobCodes.clear();
     _lastVideoLinkKey = null;
     _lastVideoLinkAt = null;
+    PendingVideoLink.clear();
     await _verifiedCtrl?.close();
     _verifiedCtrl = null;
   }

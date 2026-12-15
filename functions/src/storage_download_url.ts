@@ -4,6 +4,7 @@
 import {randomUUID} from "crypto";
 
 import {db, storage} from "./firebase";
+import {socialCardObjectPath} from "./social_card";
 
 type GcsUserMetadata = Record<string, string | undefined>;
 type GcsFileMetadata = {
@@ -90,7 +91,16 @@ function videoThumbnailPaths(id: string): string[] {
  */
 export async function videoObjectPaths(id: string): Promise<string[]> {
   const [files] = await storage.bucket().getFiles({prefix: `mp4/${id}/`});
-  return [`videos/${id}.mp4`, ...videoThumbnailPaths(id), ...files.map((file) => file.name)];
+  return [
+    `videos/${id}.mp4`,
+    ...videoThumbnailPaths(id),
+    // The rendered social preview holds a frame of the video, behind a public
+    // download token like every object above. A revocation that rotated the
+    // video and the still but not this one would leave a frame of a purged
+    // clip reachable by anyone who had kept the preview URL.
+    socialCardObjectPath(id),
+    ...files.map((file) => file.name),
+  ];
 }
 
 /**
